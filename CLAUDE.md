@@ -74,10 +74,11 @@ RLS policies are dormant by design. If you ever hand that client a user token, t
 need to resolve identity the issuer-aware way first, or they will match nothing.
 
 🔴 **The access token lives in page memory only — never in localStorage or sessionStorage**
-(security audit F6-04). `lib/auth/client-session.ts` holds it; it comes from the sign-in
-hand-off (`#access_token=`) or from the accounts API's httpOnly cookie (`/auth/session`), and
-start-up deletes the `ev_token` key older builds stored. Read it with `useSession()` and call
-APIs with `authFetch`, which renews on a 401 and retries once. Only a 401 from the session check
+(security audit F6-04). `lib/auth/client-session.ts` holds it; it comes from the accounts API's
+httpOnly cookie (`/auth/session`) only. A `#access_token=` in the address is stripped and never
+used (audit F6-05: it would sign the visitor into whoever made the link). Start-up deletes the
+`ev_token` key older builds stored. Read it with `useSession()` and call APIs with `authFetch`,
+which renews on a 401 and retries once. Only a 401 from the session check
 signs anyone out; a 5xx or network failure keeps the token. Do not add a storage read back.
 
 **Local sign-in needs no setup.** Under `next dev`, "Log in" opens `/dev-sign-in` (ev-ui

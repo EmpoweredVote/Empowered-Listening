@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
  * accounts API's httpOnly cookie (`/auth/session`).
  *
  * The tests plant a recognisable token in every place the old code could get
- * one (storage, the sign-in hand-off, the session reply) and then read every
+ * one (storage, the address, the session reply) and then read every
  * value in both storage areas. The first assertion of the first test is the
  * positive control: the scan does see a planted value.
  */
@@ -131,13 +131,20 @@ describe('Empowered Listening keeps the access token out of browser storage (aud
     expect(renders.slice(0, firstSettled).every((r) => r.loading)).toBe(true);
   });
 
-  it('takes the sign-in hand-off from the address, clears it, and stores nothing', async () => {
+  it('refuses a token in the address (audit F6-05)', async () => {
+    // A link holding someone else's token must not sign the visitor into that
+    // account. The cookie check answers 401: the visitor is not signed in.
     window.history.replaceState(null, '', `/#access_token=${SECRET}`);
     routes.unshift((url) => (url.endsWith('/auth/session') ? new Response(null, { status: 401 }) : undefined));
     const { last } = await mount();
     await settle(() => last().loading === false);
-    expect(last().token).toBe(SECRET);
+    expect(last().token).toBeNull();
+    expect(last().displayName).toBeNull();
+    const auth = await loadSession();
+    expect(auth.getAccessToken()).toBeNull();
     expect(window.location.hash).toBe('');
+    const sentSecret = vi.mocked(fetch).mock.calls.some(([, init]) => authHeader(init) === `Bearer ${SECRET}`);
+    expect(sentSecret).toBe(false);
     expect(holdsSecret()).toBe(false);
   });
 

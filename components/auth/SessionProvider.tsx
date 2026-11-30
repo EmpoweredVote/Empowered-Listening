@@ -39,8 +39,8 @@ async function fetchDisplayName(): Promise<string | null> {
  * Holds a live session token for the length of a debate.
  *
  * The token lives in memory (lib/auth/client-session.ts, security audit F6-04),
- * never in browser storage. On load it comes from the sign-in hand-off in the
- * address or from the accounts API's httpOnly cookie, and the stored
+ * never in browser storage. On load it comes from the accounts API's httpOnly
+ * cookie only (a token in the address is refused, audit F6-05), and the stored
  * `ev_token` older builds left behind is deleted.
  *
  * WorkOS AuthKit access tokens last minutes and a Lincoln-Douglas debate runs
@@ -121,7 +121,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const status = await initSession();
       startUnavailable = status === 'unavailable';
 
-      // A hand-off token can arrive already expired; ask the cookie instead.
+      // A token can arrive already expired; ask the cookie again.
       if (isTokenExpired(session.get())) await session.refresh();
 
       const displayName = session.get() ? await fetchDisplayName() : null;
