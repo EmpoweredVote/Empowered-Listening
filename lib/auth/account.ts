@@ -1,4 +1,5 @@
 import { cache } from 'react';
+import { ACCOUNTS_API_SERVER_BASE } from '@/lib/auth/accounts-api';
 
 export type AccountMe = {
   id: string;
@@ -9,7 +10,7 @@ export type AccountMe = {
 };
 
 export const getAccountMe = cache(async (accessToken: string): Promise<AccountMe> => {
-  const res = await fetch('https://api.empowered.vote/api/account/me', {
+  const res = await fetch(`${ACCOUNTS_API_SERVER_BASE}/account/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: 'include',
   });

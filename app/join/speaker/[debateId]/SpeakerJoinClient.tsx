@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useSession } from '@/components/auth/SessionProvider';
+import { authFetch, redirectToLogin } from '@/lib/auth/client-session';
 import { DebateRoom } from '@/components/debate/DebateRoom';
 import type { DebateSpeakerInfo } from '@/components/debate/ParticipantGrid';
 
@@ -17,16 +19,20 @@ type State =
 
 export function SpeakerJoinClient({ debateId, speakerId, speakers }: Props) {
   const [state, setState] = useState<State>({ status: 'loading' });
+  // Signed-in-ness, not the token itself: a timed renewal changes the token,
+  // and must not fetch a new room token and reconnect the room.
+  const { token, loading } = useSession();
+  const signedIn = !!token;
 
   useEffect(() => {
-    const ev = localStorage.getItem('ev_token');
-    if (!ev) {
-      window.location.href = `https://accounts.empowered.vote/login?redirect=${encodeURIComponent(window.location.href)}`;
+    if (loading) return;
+    if (!signedIn) {
+      redirectToLogin();
       return;
     }
-    fetch(`/api/debates/${debateId}/token`, {
+    authFetch(`/api/debates/${debateId}/token`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ev}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ speakerId }),
     })
       .then(r =>
@@ -36,7 +42,7 @@ export function SpeakerJoinClient({ debateId, speakerId, speakers }: Props) {
         setState({ status: 'ready', token: data.token, serverUrl: data.serverUrl }),
       )
       .catch((e: Error) => setState({ status: 'error', message: e.message }));
-  }, [debateId, speakerId]);
+  }, [debateId, speakerId, loading, signedIn]);
 
   if (state.status === 'loading') {
     return (

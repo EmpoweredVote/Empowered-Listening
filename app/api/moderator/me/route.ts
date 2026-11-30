@@ -9,9 +9,10 @@ export const runtime = 'nodejs';
  * Does the caller hold the listening_moderator role?
  *
  * This exists so the moderator UI can gate itself honestly.  It cannot be done
- * in `middleware.ts`: this app keeps its JWT in localStorage (`ev_token`) and
- * never in a cookie, so middleware — which sees only cookies and headers —
- * never learns who is asking.
+ * in `middleware.ts`: this app holds its JWT in page memory
+ * (lib/auth/client-session.ts) and sends it as a bearer header, never in a
+ * cookie of its own, so middleware — which sees only this app's cookies and
+ * headers — never learns who is asking.
  *
  * It is a convenience for rendering, not a security boundary.  Every moderator
  * route runs this same gate for itself, and the pages behind it already render

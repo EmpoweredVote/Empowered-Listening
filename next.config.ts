@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
 // Security headers (security audit 2026-12, F6-03 and F6-08). The static EV sites get
 // these from ev-infra's render.yaml; this is a Node web service, so it sets its own.
@@ -12,11 +13,21 @@ const SECURITY_HEADERS = [
   { key: 'X-Content-Type-Options', value: 'nosniff' },
 ];
 
-const nextConfig: NextConfig = {
-  serverExternalPackages: ['@livekit/rtc-node', '@livekit/rtc-ffi-bindings'],
-  async headers() {
-    return [{ source: '/:path*', headers: SECURITY_HEADERS }];
-  },
-};
+const DEFAULT_PAGE_EXTENSIONS = ['tsx', 'ts', 'jsx', 'js'];
 
-export default nextConfig;
+export default function config(phase: string): NextConfig {
+  return {
+    // Local development only (security audit F6-04): files named `*.dev.tsx` /
+    // `*.dev.ts` are pages and routes under `next dev` and nothing in any other
+    // phase, so `/dev-sign-in` and the `/dev-accounts-api` proxy are absent from
+    // a production build.
+    pageExtensions:
+      phase === PHASE_DEVELOPMENT_SERVER
+        ? [...DEFAULT_PAGE_EXTENSIONS, 'dev.tsx', 'dev.ts']
+        : DEFAULT_PAGE_EXTENSIONS,
+    serverExternalPackages: ['@livekit/rtc-node', '@livekit/rtc-ffi-bindings'],
+    async headers() {
+      return [{ source: '/:path*', headers: SECURITY_HEADERS }];
+    },
+  };
+}

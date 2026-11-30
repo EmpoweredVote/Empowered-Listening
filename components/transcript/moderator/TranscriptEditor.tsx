@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useRef, useState } from 'react';
+import { authFetch } from '@/lib/auth/client-session';
 
 export interface TranscriptEditorProps {
   entry: {
@@ -79,15 +80,12 @@ export function TranscriptEditor({ entry, speaker, editorName }: TranscriptEdito
     setErrorState(null);
 
     try {
-      const res = await fetch(
+      const res = await authFetch(
         `/api/moderator/debates/${entry.debate_id}/transcript/${entry.id}`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            // Authorization header is set by SessionProvider via localStorage token
-            Authorization: `Bearer ${localStorage.getItem('ev_token') ?? ''}`,
-          },
+          // authFetch adds the in-memory access token (lib/auth/client-session.ts).
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: textToSave }),
         },
       );

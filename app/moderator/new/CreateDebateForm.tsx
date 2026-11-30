@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { useSession } from '@/components/auth/SessionProvider';
+import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
+import { authFetch } from '@/lib/auth/client-session';
 
 interface FormState {
   topic: string;
@@ -17,14 +20,14 @@ export function CreateDebateForm() {
   const [moderatorDisplayName, setModeratorDisplayName] = useState('Moderator');
   const [state, setState] = useState<FormState>({ topic: '', affirmativeName: '', negativeName: '' });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const { token, loading } = useSession();
+  const signedIn = !!token;
 
   useEffect(() => {
-    const token = localStorage.getItem('ev_token');
+    if (loading) return;
     // No token rejects into the same .catch, so state is only set in callbacks.
-    const me = token
-      ? fetch('https://api.empowered.vote/api/account/me', {
-          headers: { Authorization: `Bearer ${token}` },
-        })
+    const me = signedIn
+      ? authFetch(`${ACCOUNTS_API_BASE}/account/me`)
       : Promise.reject(new Error('no token'));
     me
       .then(r => r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)))
@@ -33,16 +36,15 @@ export function CreateDebateForm() {
         setSubmitState('ready');
       })
       .catch(() => setSubmitState('account-unavailable'));
-  }, []);
+  }, [loading, signedIn]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitState('submitting');
     setErrorMsg(null);
-    const token = localStorage.getItem('ev_token');
-    const res = await fetch('/api/debates', {
+    const res = await authFetch('/api/debates', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...state, moderatorDisplayName }),
     });
     if (!res.ok) {

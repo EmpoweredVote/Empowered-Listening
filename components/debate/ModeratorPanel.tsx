@@ -2,6 +2,7 @@
 
 import React, { useRef, useState } from 'react';
 import { useDebateStore } from '@/store/debateStore';
+import { authFetch } from '@/lib/auth/client-session';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import {
   END_DEBATE_IDLE,
@@ -59,10 +60,9 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
   const negSpeaker = Object.values(speakers).find(s => s.role === 'negative');
 
   function post(path: string, body: unknown) {
-    const token = localStorage.getItem('ev_token');
-    return fetch(path, {
+    return authFetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
   }
@@ -267,10 +267,9 @@ function PrepButton({
     if (action === 'start') onPrepStart();
     else onPrepEnd();
 
-    const token = localStorage.getItem('ev_token');
-    const res = await fetch(`/api/debates/${debateId}/prep`, {
+    const res = await authFetch(`/api/debates/${debateId}/prep`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, speakerId: speaker.id }),
     });
     if (!res.ok) {

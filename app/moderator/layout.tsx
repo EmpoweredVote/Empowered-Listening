@@ -9,7 +9,7 @@ import { ModeratorGate } from '@/components/auth/ModeratorGate';
  *
  * The layout stays a server component so the pages it wraps still render on
  * the server; only the gate around them is client-side, because the token it
- * needs lives in localStorage.
+ * needs lives in page memory (lib/auth/client-session.ts).
  */
 export default function ModeratorLayout({ children }: { children: React.ReactNode }) {
   return <ModeratorGate>{children}</ModeratorGate>;
