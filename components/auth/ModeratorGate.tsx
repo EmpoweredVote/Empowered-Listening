@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { LoginButton } from '@/components/auth/LoginButton';
 import { authFetch } from '@/lib/auth/client-session';
+import { userIdFromToken } from '@/lib/auth/user-id';
 
 type GateState = 'checking' | 'allowed' | 'anonymous' | 'denied' | 'unreachable';
 type Answer = Exclude<GateState, 'checking'>;
@@ -41,34 +42,42 @@ function stateForStatus(status: number): Answer {
 export function ModeratorGate({ children }: { children: React.ReactNode }) {
   const { token, loading } = useSession();
 
-  // Tagged with the token it was fetched for, so an answer about any other
-  // token is ignored and the displayed state is derived rather than reset in
-  // an effect.  Same shape as the tier fetch in hooks/useUserRole.ts.
-  const [answer, setAnswer] = useState<{ token: string; state: Answer } | null>(null);
+  // Who is asking, not which token string they hold. The token is renewed on a
+  // timer (SessionProvider, audit F6-04), so the string changes every few
+  // minutes for the same moderator; keying on it re-showed "Checking your
+  // access" on every renewal and unmounted the page behind the gate, losing an
+  // unsaved transcript edit. A token we cannot decode falls back to the string
+  // itself, which is the old behaviour and still safe.
+  const subject = token ? (userIdFromToken(token) ?? token) : null;
+
+  // Tagged with the subject it was fetched for, so an answer about anyone else
+  // is ignored and the displayed state is derived rather than reset in an
+  // effect.  Same shape as the tier fetch in hooks/useUserRole.ts.
+  const [answer, setAnswer] = useState<{ subject: string; state: Answer } | null>(null);
 
   useEffect(() => {
-    if (loading || !token) return;
+    if (loading || !subject) return;
 
     let cancelled = false;
 
     authFetch('/api/moderator/me')
       .then((res) => {
-        if (!cancelled) setAnswer({ token, state: res.ok ? 'allowed' : stateForStatus(res.status) });
+        if (!cancelled) setAnswer({ subject, state: res.ok ? 'allowed' : stateForStatus(res.status) });
       })
       .catch(() => {
-        if (!cancelled) setAnswer({ token, state: 'unreachable' });
+        if (!cancelled) setAnswer({ subject, state: 'unreachable' });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [token, loading]);
+  }, [subject, loading]);
 
   const state: GateState = loading
     ? 'checking'
-    : !token
+    : !subject
       ? 'anonymous'
-      : answer?.token === token
+      : answer?.subject === subject
         ? answer.state
         : 'checking';
 
