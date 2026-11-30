@@ -1,12 +1,17 @@
 'use client';
 
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { tryRenewSession } from '@/lib/auth/session';
+import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
+import { authFetch, initSession, session } from '@/lib/auth/client-session';
 import { isTokenExpired, refreshDelayMs, tokenExpiryMs } from '@/lib/auth/token-expiry';
 
 type SessionState = {
   token: string | null;
   displayName: string | null;
+  /**
+   * True until the first session check finishes. Show no signed-out UI ("Log
+   * in") while it is true, so a signed-in visitor never sees it flash.
+   */
   loading: boolean;
 };
 
@@ -16,35 +21,53 @@ export function useSession() {
   return useContext(SessionContext);
 }
 
+/** After a renewal the server could not answer, try again this soon. */
+const RETRY_UNAVAILABLE_MS = 30_000;
+
+async function fetchDisplayName(): Promise<string | null> {
+  try {
+    const res = await authFetch(`${ACCOUNTS_API_BASE}/account/me`, { credentials: 'include' });
+    if (!res.ok) return null;
+    const account = (await res.json()) as { display_name?: string | null };
+    return account.display_name ?? null;
+  } catch {
+    return null; // network error: the name is cosmetic, the session is unchanged
+  }
+}
+
 /**
  * Holds a live session token for the length of a debate.
  *
- * This used to run once on mount and never again, and it called
- * `tryRenewSession()` ONLY when localStorage held no token at all. WorkOS
- * AuthKit access tokens last minutes, so an expired one sat in localStorage
- * looking exactly like a good one: every request failed, nothing renewed, and
- * the only way back was to clear the key by hand and sign in again.
+ * The token lives in memory (lib/auth/client-session.ts, security audit F6-04),
+ * never in browser storage. On load it comes from the sign-in hand-off in the
+ * address or from the accounts API's httpOnly cookie, and the stored
+ * `ev_token` older builds left behind is deleted.
  *
- * It made the app unusable for the thing it exists to do. A Lincoln-Douglas
- * debate is 32 speaking minutes plus prep; the moderator's token expired
- * repeatedly before the first segment ended, and each failure read as a
- * permissions problem rather than an expiry.
- *
- * So the token is now kept fresh on a timer. Every other call site reads
- * `localStorage.getItem('ev_token')` at the moment it needs it — a dozen of
- * them — so refreshing that one key centrally fixes all of them without
- * touching any.
+ * WorkOS AuthKit access tokens last minutes and a Lincoln-Douglas debate runs
+ * 32 speaking minutes plus prep, so the token is renewed from the cookie on a
+ * timer before it expires, and again when a backgrounded tab comes back. A
+ * renewal the server cannot answer (5xx, offline) keeps the token: only a 401
+ * from the session check signs the visitor out.
  */
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<SessionState>({ token: null, displayName: null, loading: true });
 
   useEffect(() => {
     let cancelled = false;
+    let started = false;
+    let knownName: string | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // The start-up check could not reach the server; ask again when we can.
+    let startUnavailable = false;
 
-    function store(token: string | null) {
-      if (token) localStorage.setItem('ev_token', token);
-      else localStorage.removeItem('ev_token');
+    async function renew() {
+      const result = await session.refresh();
+      if (cancelled) return;
+      if (result.status === 'unavailable') {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => void renew(), RETRY_UNAVAILABLE_MS);
+      }
+      // `authenticated` and `signed_out` arrive through the subscription below.
     }
 
     /** Arm the next renewal. Called after every token change. */
@@ -55,99 +78,70 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
       const expiryMs = tokenExpiryMs(token);
       // A token we cannot read gets no timer; the server still decides whether
-      // it is good, and a 401 is recoverable by signing in again.
+      // it is good, and a 401 renews through authFetch.
       if (expiryMs === null) return;
 
       timer = setTimeout(() => void renew(), refreshDelayMs(expiryMs, Date.now()));
     }
 
-    async function renew() {
-      const fresh = await tryRenewSession();
-      if (cancelled) return;
-
-      if (fresh) {
-        store(fresh);
-        setState(s => ({ ...s, token: fresh }));
-        schedule(fresh);
-        return;
-      }
-
-      // The renewal endpoint said no — the underlying session is gone, not just
-      // the access token. Drop the dead token so the UI shows signed-out rather
-      // than failing every request with a token that cannot work.
-      store(null);
-      setState(s => ({ ...s, token: null }));
+    function show(token: string | null, displayName: string | null) {
+      knownName = displayName;
+      setState({ token, displayName, loading: false });
     }
+
+    // Every change after start-up: a renewal, a late first sign-in, or a
+    // sign-out because the cookie said the session is gone.
+    const unsubscribe = session.subscribe((token) => {
+      if (cancelled || !started) return;
+      schedule(token);
+      show(token, token ? knownName : null);
+      if (token && !knownName) {
+        void fetchDisplayName().then((displayName) => {
+          if (!cancelled && displayName && session.get() === token) show(token, displayName);
+        });
+      }
+    });
 
     /**
      * A tab that was asleep gets its timer fired late, or not at all. Re-check
      * on the way back — a moderator returning to a backgrounded debate tab is
-     * exactly the case that must not be holding a dead token.
+     * exactly the case that must not be holding a dead token. Also asks again
+     * when the start-up check could not reach the server.
      */
-    function onVisible() {
+    function onReturn() {
       if (document.visibilityState !== 'visible') return;
-      if (isTokenExpired(localStorage.getItem('ev_token'))) void renew();
+      const token = session.get();
+      if (token ? isTokenExpired(token) : startUnavailable) {
+        startUnavailable = false;
+        void renew();
+      }
     }
 
     async function init() {
-      if (window.location.hash.includes('access_token=')) {
-        const params = new URLSearchParams(window.location.hash.slice(1));
-        const hashToken = params.get('access_token');
-        if (hashToken) {
-          store(hashToken);
-          history.replaceState(null, '', window.location.pathname + window.location.search);
-        }
-      }
+      const status = await initSession();
+      startUnavailable = status === 'unavailable';
 
-      let token = localStorage.getItem('ev_token');
+      // A hand-off token can arrive already expired; ask the cookie instead.
+      if (isTokenExpired(session.get())) await session.refresh();
 
-      // An expired token is worth no more than no token. Previously this check
-      // did not exist, so a dead token short-circuited the renewal below and
-      // the session never recovered on its own.
-      if (isTokenExpired(token)) {
-        store(null);
-        token = null;
-      }
-
-      if (!token) {
-        token = await tryRenewSession();
-        store(token);
-      }
-
-      let displayName: string | null = null;
-      if (token) {
-        try {
-          const res = await fetch('https://api.empowered.vote/api/account/me', {
-            headers: { Authorization: `Bearer ${token}` },
-            credentials: 'include',
-          });
-          if (res.ok) {
-            const account = await res.json();
-            displayName = account.display_name;
-          } else if (res.status === 401) {
-            // Rejected despite looking live — try once for a fresh one before
-            // giving up, rather than signing the user out outright.
-            const fresh = await tryRenewSession();
-            store(fresh);
-            token = fresh;
-          }
-        } catch {
-          // Network error; leave as-is.
-        }
-      }
+      const displayName = session.get() ? await fetchDisplayName() : null;
 
       if (cancelled) return;
-      setState({ token, displayName, loading: false });
-      schedule(token);
+      started = true;
+      show(session.get(), displayName);
+      schedule(session.get());
     }
 
     void init();
-    document.addEventListener('visibilitychange', onVisible);
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('online', onReturn);
 
     return () => {
       cancelled = true;
+      unsubscribe();
       if (timer) clearTimeout(timer);
-      document.removeEventListener('visibilitychange', onVisible);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('online', onReturn);
     };
   }, []);
 

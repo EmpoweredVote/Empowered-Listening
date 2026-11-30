@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from '@/components/auth/SessionProvider';
+import { authFetch } from '@/lib/auth/client-session';
 import { TranscriptEditor } from '@/components/transcript/moderator/TranscriptEditor';
 import type { ModeratorTranscriptEntry } from '@/app/api/moderator/debates/[debateId]/transcript/route';
 
@@ -16,16 +17,17 @@ type State =
  * Loads the transcript for review.
  *
  * Fetched with a bearer token rather than rendered server-side, for the same
- * reason the share page moved: this app keeps its JWT in localStorage
- * (`ev_token`), never a cookie, so a server component has no way to know who
- * is asking. The previous server component therefore had no auth check at
+ * reason the share page moved: this app holds its JWT in page memory
+ * (lib/auth/client-session.ts), never in a cookie of its own, so a server
+ * component has no way to know who is asking. The previous server component therefore had no auth check at
  * all, and handed out every debate's transcript — including `original_text`,
  * the unedited speech — to anyone with a debate id.
  */
 export function TranscriptReview({ debateId }: { debateId: string }) {
-  // Through the provider, not localStorage: a moderator arriving from
-  // accounts.empowered.vote still has the token in the URL hash on first
-  // paint, and reading storage directly would flash a spurious "denied".
+  // Through the provider: a moderator arriving from accounts.empowered.vote
+  // has the token in the URL hash or only in the accounts cookie on first
+  // paint, and `loading` stays true until the provider has it, so no
+  // spurious "denied" flashes.
   const { token, loading } = useSession();
   const router = useRouter();
   const [state, setState] = useState<State>({ status: 'loading' });
@@ -37,8 +39,7 @@ export function TranscriptReview({ debateId }: { debateId: string }) {
     async function resolve(): Promise<State | 'redirected'> {
       if (!token) return { status: 'denied' };
 
-      const res = await fetch(`/api/moderator/debates/${debateId}/transcript`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await authFetch(`/api/moderator/debates/${debateId}/transcript`, {
         cache: 'no-store',
       });
       // 404 covers "not your debate" as well as "no such debate" — see the route.

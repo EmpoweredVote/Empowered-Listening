@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { useDebateStore } from '@/store/debateStore';
 import { userIdFromToken } from '@/lib/auth/user-id';
+import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
+import { authFetch } from '@/lib/auth/client-session';
 import { resolveParticipantRole } from '@/lib/debate/user-role';
 
 export type { UserRole } from '@/lib/debate/user-role';
@@ -56,10 +58,7 @@ export function useUserRole(): UserRoleState {
 
     let cancelled = false;
 
-    fetch('https://api.empowered.vote/api/account/me', {
-      headers: { Authorization: `Bearer ${token}` },
-      credentials: 'include',
-    })
+    authFetch(`${ACCOUNTS_API_BASE}/account/me`, { credentials: 'include' })
       .then((res) => {
         if (!res.ok) return null;
         return res.json() as Promise<{ tier: Tier }>;

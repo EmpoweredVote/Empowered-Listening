@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
+import { authFetch } from '@/lib/auth/client-session';
 import { CopyLinkRow } from './CopyLinkRow';
 
 interface SpeakerRow {
@@ -21,16 +22,17 @@ type State =
  *
  * These links carry speaker slot ids, and a slot id is what claims the seat
  * (see the share-links route). They are therefore fetched with a bearer token
- * rather than rendered server-side, because this app keeps its JWT in
- * localStorage (`ev_token`) and never in a cookie — middleware and server
- * components cannot see it, so the gate has to live in the API.
+ * rather than rendered server-side, because this app holds its JWT in page
+ * memory (lib/auth/client-session.ts) and never in a cookie of its own —
+ * middleware and server components cannot see it, so the gate has to live in
+ * the API.
  */
 export function ShareLinks({ debateId }: { debateId: string }) {
-  // Read the session through the provider rather than localStorage directly:
-  // a moderator arriving straight from accounts.empowered.vote still has the
-  // token in the URL hash, and SessionProvider is what moves it into storage
-  // (and silently renews it). Reading storage here would show a spurious
-  // "denied" on that first paint.
+  // Read the session through the provider: a moderator arriving straight from
+  // accounts.empowered.vote has the token in the URL hash or only in the
+  // accounts cookie, and SessionProvider is what turns either into a token
+  // (and silently renews it). Until then `loading` is true, so no spurious
+  // "denied" shows on that first paint.
   const { token, loading } = useSession();
   const [state, setState] = useState<State>({ status: 'loading' });
 
@@ -42,9 +44,7 @@ export function ShareLinks({ debateId }: { debateId: string }) {
     async function resolve(): Promise<State> {
       if (!token) return { status: 'denied' };
 
-      const res = await fetch(`/api/debates/${debateId}/share-links`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await authFetch(`/api/debates/${debateId}/share-links`);
       // 404 covers "not yours" as well as "no such debate" — see the route.
       if (res.status === 401 || res.status === 403 || res.status === 404) {
         return { status: 'denied' };

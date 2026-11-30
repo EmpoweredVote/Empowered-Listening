@@ -2,6 +2,7 @@
 
 import { useEffect } from 'react';
 import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { authFetch, initSession } from '@/lib/auth/client-session';
 import { useDebateStore, type DebateRow, type DebateSegmentRow, type DebateSpeakerRow } from '@/store/debateStore';
 import { recordServerTime } from '@/lib/debate/clock';
 
@@ -40,13 +41,15 @@ export function useDebateSync(debateId: string): void {
 
     async function loadSnapshot() {
       const seq = ++latestRequest;
-      const ev = typeof window !== 'undefined' ? window.localStorage.getItem('ev_token') : null;
+      // The token comes from the start-up session check. Wait for it here,
+      // outside the timed window below, so the wait is not read as round trip.
+      await initSession();
       // Timed either side of the request: this doubles as the clock sample
       // that keeps every participant's countdown on the server's clock.
       const requestStartedMs = Date.now();
       try {
-        const res = await fetch(`/api/debates/${debateId}/snapshot`, {
-          headers: ev ? { Authorization: `Bearer ${ev}` } : {},
+        // authFetch adds the in-memory access token (lib/auth/client-session.ts).
+        const res = await authFetch(`/api/debates/${debateId}/snapshot`, {
           credentials: 'include',
           cache: 'no-store',
         });

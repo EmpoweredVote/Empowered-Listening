@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { LoginButton } from '@/components/auth/LoginButton';
+import { authFetch } from '@/lib/auth/client-session';
 
 type GateState = 'checking' | 'allowed' | 'anonymous' | 'denied' | 'unreachable';
 type Answer = Exclude<GateState, 'checking'>;
@@ -16,16 +17,18 @@ type Answer = Exclude<GateState, 'checking'>;
  * without the role sees a page shell whose fetches then fail — which looks
  * like the app is broken rather than like a door that is closed.
  *
- * It cannot be `middleware.ts`.  This app keeps its JWT in localStorage
- * (`ev_token`) and never in a cookie, so middleware — which sees only cookies
- * and headers — never learns who is asking.  A real server-side gate would
- * mean moving the token to a cookie, which is an architectural change and
- * brings CSRF into scope.
+ * It cannot be `middleware.ts`.  This app holds its JWT in page memory
+ * (lib/auth/client-session.ts) and sends it as a bearer header, and the
+ * sign-in cookie belongs to the accounts API's domain, not this one, so
+ * middleware — which sees only this app's cookies and headers — never learns
+ * who is asking.  A real server-side gate would mean an app-domain session
+ * cookie, which is an architectural change and brings CSRF into scope.
  *
- * The session is read through the provider rather than from localStorage: a
- * moderator arriving straight from accounts.empowered.vote still has the token
- * in the URL hash, and SessionProvider is what moves it into storage.  Reading
- * storage here would show a spurious "sign in" on that first paint.
+ * The session is read through the provider: a moderator arriving straight from
+ * accounts.empowered.vote has the token in the URL hash, or only in the
+ * accounts cookie, and SessionProvider is what turns either into a token.
+ * Until it has, `loading` is true and this shows "Checking your access", never
+ * a spurious "sign in".
  */
 function stateForStatus(status: number): Answer {
   if (status === 403) return 'denied';
@@ -48,7 +51,7 @@ export function ModeratorGate({ children }: { children: React.ReactNode }) {
 
     let cancelled = false;
 
-    fetch('/api/moderator/me', { headers: { Authorization: `Bearer ${token}` } })
+    authFetch('/api/moderator/me')
       .then((res) => {
         if (!cancelled) setAnswer({ token, state: res.ok ? 'allowed' : stateForStatus(res.status) });
       })

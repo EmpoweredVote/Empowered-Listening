@@ -73,8 +73,19 @@ still accept their writes. That bug shipped once and is fixed; keep the two laye
 RLS policies are dormant by design. If you ever hand that client a user token, those policies
 need to resolve identity the issuer-aware way first, or they will match nothing.
 
-🔴 **`ev_token` is this app's localStorage key.** Civic Spaces uses `cs_token` for the same JWT
-from the same hub — copying a snippet across the two silently finds nothing.
+🔴 **The access token lives in page memory only — never in localStorage or sessionStorage**
+(security audit F6-04). `lib/auth/client-session.ts` holds it; it comes from the sign-in
+hand-off (`#access_token=`) or from the accounts API's httpOnly cookie (`/auth/session`), and
+start-up deletes the `ev_token` key older builds stored. Read it with `useSession()` and call
+APIs with `authFetch`, which renews on a 401 and retries once. Only a 401 from the session check
+signs anyone out; a 5xx or network failure keeps the token. Do not add a storage read back.
+
+**Local sign-in needs no setup.** Under `next dev`, "Log in" opens `/dev-sign-in` (ev-ui
+`DevSignIn`) and the browser reaches the accounts API through `/dev-accounts-api`, a dev-only
+proxy that stores the sign-in cookie for localhost. Both are `*.dev.ts(x)` files, which
+`pageExtensions` in `next.config.ts` makes routes only on the dev server — a production build
+does not contain them. The browser's accounts-API base is `lib/auth/accounts-api.ts`; do not
+name the host anywhere else.
 
 ## Debate rules that are fixed
 
@@ -158,8 +169,9 @@ fails at verify time, not at boot.
   invariant is `bonus_time_seconds + SUM(bonus_seconds_used) = 60`; a fourth path
   that stops a clock without charging breaks it silently.
 - ✅ **`/moderator/*` is gated in the layout — not in middleware, and it cannot be.** This app
-  keeps its JWT in localStorage (`ev_token`) and never in a cookie, so `middleware.ts`, which
-  sees only cookies and headers, never learns who is asking. `app/moderator/layout.tsx` wraps
+  holds its JWT in page memory and sends it as a bearer header, and the sign-in cookie belongs
+  to the accounts API's domain, so `middleware.ts`, which sees only this app's cookies and
+  headers, never learns who is asking. `app/moderator/layout.tsx` wraps
   every moderator page in `ModeratorGate`, which asks `GET /api/moderator/me`.
   🔴 **That gate is a rendering decision, not a security boundary.** The real one is
   `requireModeratorFromRequest` on each API route. The moderator pages render no debate data

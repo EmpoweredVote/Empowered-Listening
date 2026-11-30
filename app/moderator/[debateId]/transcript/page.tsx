@@ -8,8 +8,9 @@ import { TranscriptReview } from './TranscriptReview';
  * route `/debates/[debateId]` is anonymous by design, so a debate id is
  * effectively public, which made any debate's full transcript and every
  * pre-correction original readable by anyone who had one. A server component
- * could not have fixed this in place: this app keeps its JWT in localStorage
- * (`ev_token`), never a cookie, so nothing on the server knows who is asking.
+ * could not have fixed this in place: this app holds its JWT in page memory
+ * (lib/auth/client-session.ts), never in a cookie of its own, so nothing on the
+ * server knows who is asking.
  *
  * The data now comes from GET /api/moderator/debates/[debateId]/transcript,
  * which requires the caller to hold this debate's moderator speaker row —
