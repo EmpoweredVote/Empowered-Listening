@@ -3,7 +3,9 @@
 import { useEffect } from 'react';
 import { useLocalParticipant } from '@livekit/components-react';
 import { useDebateStore } from '@/store/debateStore';
+import { useMicStore } from '@/store/micStore';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
+import { shouldPublishMic, nextSelfMuted } from '@/lib/debate/mic-rules';
 
 /**
  * Enables/disables the local mic based on debate state in the Zustand store.
@@ -13,6 +15,9 @@ import { LD_SEGMENTS } from '@/lib/debate/segments';
  *   2. LiveKit participantPermissionsChanged — handles the race where the store
  *      update arrives before canPublishSources is updated on the LiveKit server.
  *      When the permission change arrives, we re-evaluate and retry setMicrophoneEnabled.
+ *
+ * A speaker's own mute is folded into the same decision rather than writing to
+ * the same switch from a second place — see `lib/debate/mic-rules.ts`.
  */
 export function useMicAutoPublish(): void {
   const { localParticipant } = useLocalParticipant();
@@ -28,13 +33,24 @@ export function useMicAutoPublish(): void {
       );
       if (!localSpeaker || localSpeaker.role === 'moderator') return;
 
+      // A self-mute expires at the segment boundary. Evaluated here, where the
+      // active segment is already known, so a new segment starts you live.
+      const mic = useMicStore.getState();
+      const selfMuted = nextSelfMuted(
+        { mutedInSegmentId: mic.mutedInSegmentId, selfMuted: mic.selfMuted },
+        active?.id,
+      );
+      if (selfMuted !== mic.selfMuted) {
+        mic.setSelfMuted(selfMuted, active?.id);
+      }
+
       const meta = active ? LD_SEGMENTS.find(s => s.segmentType === active.segment_type) : null;
-      const shouldHaveMic =
-        active?.status === 'active' &&
-        !!meta &&
-        (meta.activeSpeakerRole === 'both' ||
-          (meta.activeSpeakerRole === 'affirmative' && localSpeaker.role === 'affirmative') ||
-          (meta.activeSpeakerRole === 'negative' && localSpeaker.role === 'negative'));
+      const shouldHaveMic = shouldPublishMic({
+        segmentStatus: active?.status,
+        activeSpeakerRole: meta?.activeSpeakerRole,
+        myRole: localSpeaker.role,
+        selfMuted,
+      });
 
       // Failures were silently dropped by `void`. A refused microphone is the
       // single most visible thing that can go wrong for a speaker, and it used
@@ -51,7 +67,11 @@ export function useMicAutoPublish(): void {
     };
 
     check();
+    const unsubscribeMic = useMicStore.subscribe(check);
     localParticipant.on('participantPermissionsChanged', check);
-    return () => { localParticipant.off('participantPermissionsChanged', check); };
+    return () => {
+      unsubscribeMic();
+      localParticipant.off('participantPermissionsChanged', check);
+    };
   }, [localParticipant, active, speakers]);
 }

@@ -1,0 +1,66 @@
+/**
+ * Who should be publishing a microphone, and for how long a self-mute lasts.
+ *
+ * Pure so it can be unit-tested, the same split as `lib/debate/teardown-rules.ts`.
+ */
+
+import type { SeatRole } from './user-role';
+
+export interface MicDecisionInput {
+  /** Status of the active segment, or undefined when none is active. */
+  segmentStatus: string | undefined;
+  /** Who the segment gives the floor to, from LD_SEGMENTS. */
+  activeSpeakerRole: 'affirmative' | 'negative' | 'both' | undefined;
+  myRole: SeatRole;
+  selfMuted: boolean;
+}
+
+/**
+ * Whether this participant's mic should be published right now.
+ *
+ * 🔴 `selfMuted` is an *input to* this decision, never a competing write to
+ * the same switch. A toggle that simply called `setMicrophoneEnabled(false)`
+ * would be undone the next time the debate store changed, which is a button
+ * that silently stops working.
+ *
+ * The moderator is never on the schedule. Their mic is manual, by the design
+ * recorded in `lib/livekit/tokens.ts`, so a segment transition must not reach
+ * in and change it.
+ *
+ * A `panelist` seat is open during a `both` segment and silent otherwise.
+ * That is not a decision made here — it is what the hook already did, because
+ * the `both` branch never checked the seat's role — and it is preserved
+ * deliberately rather than quietly tightened while fixing something else.
+ */
+export function shouldPublishMic(input: MicDecisionInput): boolean {
+  if (input.myRole === 'moderator') return false;
+  if (input.selfMuted) return false;
+  if (input.segmentStatus !== 'active') return false;
+
+  return (
+    input.activeSpeakerRole === 'both' ||
+    input.activeSpeakerRole === input.myRole
+  );
+}
+
+export interface SelfMuteState {
+  /** The segment the mute was set during, or null when not muted. */
+  mutedInSegmentId: string | null;
+  selfMuted: boolean;
+}
+
+/**
+ * Whether a self-mute still applies now that the active segment is
+ * `activeSegmentId`.
+ *
+ * Mute is for the next thirty seconds — a sneeze, someone at the door — not
+ * for the debate. It expires at the segment boundary so that nobody argues
+ * through their own segment into a dead mic having forgotten they muted.
+ */
+export function nextSelfMuted(
+  state: SelfMuteState,
+  activeSegmentId: string | undefined,
+): boolean {
+  if (!state.selfMuted) return false;
+  return state.mutedInSegmentId === activeSegmentId;
+}
