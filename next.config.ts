@@ -3,8 +3,9 @@ import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 
 // Security headers (security audit 2026-12, F6-03 and F6-08). The static EV sites get
 // these from ev-infra's render.yaml; this is a Node web service, so it sets its own.
-// Keep the values in step with render.yaml. The CSP only blocks framing, <base> and
-// plugins for now; a script policy comes after a report-only trial on the compass.
+// Keep the values in step with render.yaml. This CSP blocks framing, <base> and plugins on
+// every response. The script policy is separate: middleware.ts sends it on pages only, with
+// a fresh nonce per request (lib/security/script-csp.ts), report-only for now.
 const SECURITY_HEADERS = [
   { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
   { key: 'X-Frame-Options', value: 'DENY' },

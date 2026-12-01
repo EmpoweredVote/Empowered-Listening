@@ -98,9 +98,17 @@ display names are looked up from `LD_SEGMENTS`, not stored per row.
 200ms variance across connected clients, and the 4-state visual (normal / warning / red_mode /
 expired) must look identical on every surface.
 
-**Speaker and moderator UIs are desktop-only in v1.** `middleware.ts` matches `/join/:path*` and
-sets an `x-mobile-gate: 1` header — it does not redirect, the gate renders inline on the same
-page. Observers are not gated; `/debates/[debateId]` is fully anonymous and has no auth at all.
+**Speaker and moderator UIs are desktop-only in v1.** On `/join/(speaker|moderator)/…`,
+`middleware.ts` sets an `x-mobile-gate: 1` header for a phone or tablet — it does not redirect,
+the gate renders inline on the same page. Observers are not gated; `/debates/[debateId]` is fully
+anonymous and has no auth at all.
+
+🔴 **Every page renders per request, on purpose (audit F6-03).** `middleware.ts` runs on every page
+(not `/api`, not static files) and sends a script CSP with a fresh nonce; Next stamps that nonce on
+its inline scripts only while rendering a request, so the root layout calls `connection()`. A page
+prerendered at build time would carry no nonce and, once the policy is enforced, would not run.
+The policy and the report-only → enforced switch (`SCRIPT_CSP_ENFORCED`) are in
+`lib/security/script-csp.ts`. A new origin the browser calls must be added to its lists.
 
 ## Routes and runtime
 
