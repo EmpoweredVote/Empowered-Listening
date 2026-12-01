@@ -1,0 +1,126 @@
+import { describe, it, expect } from 'vitest';
+import { shouldPublishMic, nextSelfMuted, isSilentOnOwnSegment } from './mic-rules';
+
+const base = {
+  segmentStatus: 'active',
+  activeSpeakerRole: 'affirmative',
+  myRole: 'affirmative',
+  selfMuted: false,
+} as const;
+
+describe('shouldPublishMic', () => {
+  it('publishes when the schedule gives this speaker the floor', () => {
+    expect(shouldPublishMic(base)).toBe(true);
+  });
+
+  it('does not publish when the speaker has muted themselves', () => {
+    expect(shouldPublishMic({ ...base, selfMuted: true })).toBe(false);
+  });
+
+  it('does not publish when the floor belongs to the other speaker', () => {
+    expect(shouldPublishMic({ ...base, activeSpeakerRole: 'negative' })).toBe(false);
+  });
+
+  it('publishes for both speakers during cross-examination', () => {
+    expect(shouldPublishMic({ ...base, activeSpeakerRole: 'both' })).toBe(true);
+    expect(shouldPublishMic({ ...base, activeSpeakerRole: 'both', myRole: 'negative' })).toBe(true);
+  });
+
+  it('does not publish when the segment is not active', () => {
+    expect(shouldPublishMic({ ...base, segmentStatus: 'completed' })).toBe(false);
+  });
+
+  it('does not publish when there is no active segment at all', () => {
+    expect(
+      shouldPublishMic({ ...base, segmentStatus: undefined, activeSpeakerRole: undefined }),
+    ).toBe(false);
+  });
+
+  /**
+   * The moderator's mic is manual and never on the schedule — see the grant
+   * comment in lib/livekit/tokens.ts. A segment transition must not reach in
+   * and change it, in either direction.
+   */
+  it('never publishes on the schedule for a moderator', () => {
+    expect(shouldPublishMic({ ...base, myRole: 'moderator' })).toBe(false);
+    expect(shouldPublishMic({ ...base, myRole: 'moderator', activeSpeakerRole: 'both' })).toBe(
+      false,
+    );
+  });
+
+  /**
+   * Pinning existing behaviour rather than asserting a new intent: the hook's
+   * `both` branch never checked the seat's role, so a panelist has always been
+   * open during cross-examination and silent elsewhere. Recorded here so a
+   * future change to it is a decision rather than an accident.
+   */
+  it('opens a panelist only during a both-speakers segment', () => {
+    expect(shouldPublishMic({ ...base, myRole: 'panelist', activeSpeakerRole: 'both' })).toBe(true);
+    expect(
+      shouldPublishMic({ ...base, myRole: 'panelist', activeSpeakerRole: 'affirmative' }),
+    ).toBe(false);
+  });
+});
+
+/**
+ * The trap this guards: a speaker mutes for a sneeze, forgets, and argues
+ * through their whole next segment into a dead mic while the transcript
+ * records nothing. A new segment starts you live.
+ */
+describe('nextSelfMuted', () => {
+  it('keeps the mute within the segment it was set in', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: 'seg-1', selfMuted: true }, 'seg-1')).toBe(true);
+  });
+
+  it('clears the mute when the active segment changes', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: 'seg-1', selfMuted: true }, 'seg-2')).toBe(false);
+  });
+
+  it('clears the mute when the debate moves to no active segment', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: 'seg-1', selfMuted: true }, undefined)).toBe(false);
+  });
+
+  it('leaves an unmuted speaker unmuted', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: false }, 'seg-2')).toBe(false);
+  });
+
+  /**
+   * Review finding I3. Muting between segments stored `null` and compared it
+   * against `undefined`, so the mute expired on the very write that set it:
+   * the button closed the menu and did nothing. The room is in this state a
+   * lot — the waiting room, and every gap between segments.
+   */
+  it('holds a mute taken while no segment is active', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: true }, undefined)).toBe(true);
+  });
+
+  it('clears a mute taken between segments once the next segment starts', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: true }, 'seg-2')).toBe(false);
+  });
+});
+
+/**
+ * Review finding C2. The tile used to render the real publish state and now
+ * renders intent, so a mic that failed to publish shows green "Mic on" while
+ * the speaker argues into a dead mic — the exact outcome the spec calls the
+ * worst available. The warning has to key on what the microphone is actually
+ * doing, not on whether the person chose to mute.
+ */
+describe('isSilentOnOwnSegment', () => {
+  it('warns when the floor is yours and the mic is not live', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: false })).toBe(true);
+  });
+
+  it('warns when the mic failed to publish, not only when self-muted', () => {
+    // Same inputs as above: the cause is deliberately not part of the question.
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: false })).toBe(true);
+  });
+
+  it('stays quiet when the mic is live', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: true })).toBe(false);
+  });
+
+  it('stays quiet when the floor is not yours', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: false, micLive: false })).toBe(false);
+  });
+});

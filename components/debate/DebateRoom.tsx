@@ -1,7 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
 import { LiveKitRoom, RoomAudioRenderer } from '@livekit/components-react';
+import type { RoomOptions } from 'livekit-client';
 import '@livekit/components-styles';
+import { readDevicePreference } from '@/lib/debate/device-preference';
 import { ParticipantGrid, type DebateSpeakerInfo } from './ParticipantGrid';
 import { WaitingRoom } from './WaitingRoom';
 import { ModeratorPanel } from './ModeratorPanel';
@@ -57,8 +60,24 @@ function InnerRoom({ debateId, speakers, isModerator }: {
 
 export function DebateRoom({ debateId, token, serverUrl, speakers, isModerator = false }: DebateRoomProps) {
   useDebateSync(debateId);
+
+  // The devices this person chose last time, applied as capture defaults
+  // rather than switched after connecting.
+  //
+  // 🔴 `connect video` acquires the camera as the room connects, so a
+  // post-connect switch shows the wrong camera for the first seconds and then
+  // visibly jumps. Read once, on mount: a change made later goes through
+  // `switchActiveDevice` in useDevicePreference, not through a reconnect.
+  const options = useMemo<RoomOptions>(() => {
+    const { audioDeviceId, videoDeviceId } = readDevicePreference();
+    return {
+      ...(audioDeviceId ? { audioCaptureDefaults: { deviceId: audioDeviceId } } : {}),
+      ...(videoDeviceId ? { videoCaptureDefaults: { deviceId: videoDeviceId } } : {}),
+    };
+  }, []);
+
   return (
-    <LiveKitRoom token={token} serverUrl={serverUrl} connect video data-lk-theme="default" className="min-h-screen bg-slate-950">
+    <LiveKitRoom token={token} serverUrl={serverUrl} connect video options={options} data-lk-theme="default" className="min-h-screen bg-slate-950">
       <RoomAudioRenderer />
       <InnerRoom debateId={debateId} speakers={speakers} isModerator={isModerator} />
     </LiveKitRoom>
