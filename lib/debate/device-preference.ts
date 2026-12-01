@@ -1,0 +1,107 @@
+/**
+ * Which microphone and camera this person chose, remembered per machine.
+ *
+ * Pure and storage-injectable so it can be unit-tested, the same split as
+ * `lib/debate/teardown-rules.ts`.
+ *
+ * 🔴 Per machine, deliberately. A `deviceId` is scoped by the browser to one
+ * origin on one machine, so an id saved on a laptop selects nothing on a
+ * desktop. Making the choice follow an account means storing the device label
+ * too and matching on it — a table, a route and a best-effort match. Decided
+ * against on 2026-12-01: the pain was within one machine. See
+ * `docs/superpowers/specs/2026-12-01-device-picker-design.md`.
+ */
+
+export const DEVICE_PREFERENCE_KEY = 'ev_listening_devices';
+
+export interface DevicePreference {
+  audioDeviceId: string | null;
+  videoDeviceId: string | null;
+}
+
+export interface DeviceOption {
+  deviceId: string;
+  label: string;
+}
+
+const NONE: DevicePreference = { audioDeviceId: null, videoDeviceId: null };
+
+/**
+ * `globalThis.localStorage` can itself throw on access when site data is
+ * blocked, so even reaching for it happens inside the caller's try.
+ */
+function defaultStorage(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function asId(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/** The saved choice, or nulls for "use the system default". Never throws. */
+export function readDevicePreference(storage?: Storage): DevicePreference {
+  try {
+    const store = storage ?? defaultStorage();
+    const raw = store?.getItem(DEVICE_PREFERENCE_KEY);
+    if (!raw) return NONE;
+
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return NONE;
+
+    const record = parsed as Record<string, unknown>;
+    return {
+      audioDeviceId: asId(record.audioDeviceId),
+      videoDeviceId: asId(record.videoDeviceId),
+    };
+  } catch {
+    return NONE;
+  }
+}
+
+/** Save the choice. A storage that refuses is not an error worth surfacing. */
+export function writeDevicePreference(pref: DevicePreference, storage?: Storage): void {
+  try {
+    const store = storage ?? defaultStorage();
+    store?.setItem(DEVICE_PREFERENCE_KEY, JSON.stringify(pref));
+  } catch {
+    // Private mode or blocked site data. The choice applies for this session
+    // and is simply not remembered.
+  }
+}
+
+/**
+ * The saved id if that device is still attached, otherwise null so the caller
+ * falls back to the system default. A device can be unplugged mid-debate, and
+ * an id from another machine means nothing here.
+ */
+export function resolveDeviceId(
+  savedId: string | null,
+  available: { deviceId: string }[],
+): string | null {
+  if (!savedId) return null;
+  return available.some(d => d.deviceId === savedId) ? savedId : null;
+}
+
+/**
+ * Enumerated devices of one kind, with a usable name.
+ *
+ * Browsers report an empty `label` until permission has been granted, and an
+ * empty `deviceId` for the placeholder entry they emit before it — so an
+ * unguarded list renders blank rows that select nothing.
+ */
+export function toDeviceOptions(
+  devices: Pick<MediaDeviceInfo, 'deviceId' | 'kind' | 'label'>[],
+  kind: 'audioinput' | 'videoinput',
+): DeviceOption[] {
+  const noun = kind === 'audioinput' ? 'Microphone' : 'Camera';
+  return devices
+    .filter(d => d.kind === kind && d.deviceId !== '')
+    .map((d, index) => ({
+      deviceId: d.deviceId,
+      label: d.label.trim() !== '' ? d.label : `${noun} ${index + 1}`,
+    }));
+}
