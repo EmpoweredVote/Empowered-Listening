@@ -3,16 +3,24 @@
 import { useRemoteParticipants, useLocalParticipant, VideoTrack, useTracks } from '@livekit/components-react';
 import { Track } from 'livekit-client';
 import type { Participant } from 'livekit-client';
+import { TileControls } from './TileControls';
+import { useMicStore } from '@/store/micStore';
+import { useDebateStore } from '@/store/debateStore';
+import { shouldPublishMic } from '@/lib/debate/mic-rules';
+import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface SpeakerTileProps {
   expectedIdentity: string;
   displayName: string;
   /**
-   * Which seat this tile is. Only the moderator gets manual controls: a
-   * speaker's mic is on the segment schedule, driven by useMicAutoPublish, and
-   * a manual toggle would be fighting it on the next transition.
+   * Which seat this tile is. Your own tile gets real controls; everyone
+   * else's keeps the read-only status pills.
+   *
+   * A speaker's mic is on the segment schedule, so their mute is not a second
+   * write to the same switch — it is an input to `shouldPublishMic`, which
+   * `useMicAutoPublish` already consults. See `lib/debate/mic-rules.ts`.
    */
-  role?: 'affirmative' | 'negative' | 'moderator';
+  role?: 'affirmative' | 'negative' | 'moderator' | 'panelist';
 }
 
 export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTileProps) {
@@ -32,8 +40,27 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
   const micOn = participant?.isMicrophoneEnabled ?? false;
   const cameraOn = participant?.isCameraEnabled ?? false;
 
-  // The moderator drives their own mic and camera by hand.
-  const canToggle = isLocal && role === 'moderator' && !!localParticipant;
+  // Your own tile gets the control menu; every other tile stays read-only.
+  const ownTile = isLocal && !!localParticipant && !!role;
+
+  const selfMuted = useMicStore(s => s.selfMuted);
+  const setSelfMuted = useMicStore(s => s.setSelfMuted);
+  const activeSegment = useDebateStore(s => s.getActiveSegment());
+
+  // Would the schedule give this seat the floor if they had not muted
+  // themselves? That is the one state where being muted costs them the floor,
+  // and the only one worth shouting about.
+  const segmentMeta = activeSegment
+    ? LD_SEGMENTS.find(s => s.segmentType === activeSegment.segment_type)
+    : null;
+  const scheduleWantsMe =
+    !!role &&
+    shouldPublishMic({
+      segmentStatus: activeSegment?.status,
+      activeSpeakerRole: segmentMeta?.activeSpeakerRole,
+      myRole: role,
+      selfMuted: false,
+    });
 
   return (
     <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-900">
@@ -50,67 +77,52 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
       </div>
 
       <div className="absolute bottom-2 right-2 flex items-center gap-1">
-        {canToggle && (
-          <Pill
-            on={cameraOn}
-            onLabel="camera on"
-            offLabel="camera off"
-            title={cameraOn ? 'Turn your camera off' : 'Turn your camera on'}
-            onClick={() => void localParticipant.setCameraEnabled(!cameraOn)}
+        {ownTile ? (
+          <TileControls
+            role={role}
+            isMuted={role === 'moderator' ? !micOn : selfMuted}
+            onToggleMute={() => {
+              if (role === 'moderator') {
+                // The moderator's mic is manual and off the schedule, so it is
+                // toggled directly — nothing else is writing to it.
+                void localParticipant.setMicrophoneEnabled(!micOn);
+              } else {
+                // A speaker's is the schedule's decision; this only records
+                // the intent that useMicAutoPublish reads.
+                setSelfMuted(!selfMuted, activeSegment?.id);
+              }
+            }}
+            cameraOn={cameraOn}
+            onToggleCamera={() => void localParticipant.setCameraEnabled(!cameraOn)}
+            mutedOnOwnSegment={role !== 'moderator' && selfMuted && scheduleWantsMe}
           />
+        ) : (
+          <Pill on={micOn} onLabel="mic on" offLabel="mic off" />
         )}
-        <Pill
-          on={micOn}
-          onLabel="mic on"
-          offLabel="mic off"
-          title={canToggle ? (micOn ? 'Mute yourself' : 'Unmute yourself') : undefined}
-          onClick={canToggle ? () => void localParticipant.setMicrophoneEnabled(!micOn) : undefined}
-        />
       </div>
     </div>
   );
 }
 
 /**
- * The status pill. Static for everyone else, a button for the moderator's own
- * tile — the same shape either way, so the row does not jump when it becomes
- * interactive.
+ * The read-only status pill, for everyone else's tile.
+ *
+ * It used to double as the moderator's own mic button, keeping the same shape
+ * either way so the row would not jump when it became interactive. That cost a
+ * whole debate's moderator transcript on 2026-12-01: the control read as a
+ * label and was never pressed. Your own tile renders TileControls instead,
+ * which looks like what it is.
  */
-function Pill({
-  on,
-  onLabel,
-  offLabel,
-  title,
-  onClick,
-}: {
-  on: boolean;
-  onLabel: string;
-  offLabel: string;
-  title?: string;
-  onClick?: () => void;
-}) {
+function Pill({ on, onLabel, offLabel }: { on: boolean; onLabel: string; offLabel: string }) {
   const label = on ? onLabel : offLabel;
   const colour = on ? 'bg-emerald-600' : 'bg-slate-700';
-  const base = `rounded-full px-2 py-1 text-xs text-white ${colour}`;
-
-  if (!onClick) {
-    return (
-      <span className={base} aria-label={label}>
-        {label}
-      </span>
-    );
-  }
-
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      aria-pressed={on}
+    <span
+      className={`rounded-full px-2 py-1 text-xs text-white ${colour}`}
       aria-label={label}
-      className={`${base} cursor-pointer transition hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/70`}
     >
       {label}
-    </button>
+    </span>
   );
 }
+
