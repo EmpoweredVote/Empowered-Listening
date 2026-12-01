@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useObserverDebateSync } from '@/hooks/useObserverDebateSync';
+import { streamPollIntervalMs, isPlayable } from '@/lib/debate/stream-poll-rules';
 import DesktopLayout from './DesktopLayout';
 import { MobileLayout } from './MobileLayout';
 
@@ -35,13 +36,10 @@ export default function ObserverShell({
     recording_pending: initialRecordingPending,
   });
 
-  // Poll /api/debates/[debateId]/stream (no auth headers — the endpoint is anonymous):
-  // every 5s while scheduled, to pick up the live stream; every 15s while a
-  // completed debate's recording is still being prepared by Mux.
-  const pollMs =
-    stream.status === 'scheduled' ? 5000
-      : stream.status === 'completed' && stream.recording_pending && !stream.mux_playback_id ? 15000
-        : null;
+  // Poll /api/debates/[debateId]/stream (no auth headers — the endpoint is
+  // anonymous) until there is something to play. See `streamPollIntervalMs`
+  // for why going live is not on its own a reason to stop (issue #134).
+  const pollMs = streamPollIntervalMs(stream);
 
   useEffect(() => {
     if (pollMs === null) return;
@@ -72,10 +70,9 @@ export default function ObserverShell({
 
   // Compute HLS URL: only when live/completed AND playback ID exists.
   // The server picks the right ID: the live stream while live, the recording once completed.
-  const hlsUrl =
-    (stream.status === 'live' || stream.status === 'completed') && stream.mux_playback_id
-      ? `https://stream.mux.com/${stream.mux_playback_id}.m3u8`
-      : null;
+  const hlsUrl = isPlayable(stream)
+    ? `https://stream.mux.com/${stream.mux_playback_id}.m3u8`
+    : null;
 
   // Text shown in the video area when there is nothing to play.
   //
