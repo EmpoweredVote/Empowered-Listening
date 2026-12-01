@@ -5,7 +5,7 @@ import { PHASE_DEVELOPMENT_SERVER } from 'next/constants';
 // these from ev-infra's render.yaml; this is a Node web service, so it sets its own.
 // Keep the values in step with render.yaml. This CSP blocks framing, <base> and plugins on
 // every response. The script policy is separate: middleware.ts sends it on pages only, with
-// a fresh nonce per request (lib/security/script-csp.ts), report-only for now.
+// a fresh nonce per request (lib/security/script-csp.ts), enforced.
 const SECURITY_HEADERS = [
   { key: 'Strict-Transport-Security', value: 'max-age=31536000' },
   { key: 'X-Frame-Options', value: 'DENY' },
