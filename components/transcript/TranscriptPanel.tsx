@@ -6,6 +6,7 @@ import { TranscriptEntry } from './TranscriptEntry';
 import { TranscriptSelectionPopup } from './TranscriptSelectionPopup';
 import type { UserRole } from '@/hooks/useUserRole';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
+import { buildTranscriptRenderItems } from '@/lib/transcript/render-items';
 
 interface Speaker {
   displayName: string;
@@ -144,20 +145,6 @@ export function TranscriptPanel({
 
   useTranscriptSync(debateId, onFinal, onInterim);
 
-  // Sort segments by actual_start for grouping logic
-  const sortedSegments = [...segments]
-    .filter(s => s.actual_start !== null)
-    .sort((a, b) => new Date(a.actual_start!).getTime() - new Date(b.actual_start!).getTime());
-
-  // Build ordered list with segment headers; merge consecutive same-speaker entries into one card
-  type RenderItem =
-    | { type: 'header'; segment: DebateSegment }
-    | { type: 'entry'; entry: TranscriptEntryRow };
-
-  const renderItems: RenderItem[] = [];
-  let lastSegmentId: string | null = null;
-  let lastEntrySpeakerId: string | null = null;
-
   // The moderator is in the transcript, because they run the debate out loud
   // and a record without them is not a record of what happened. But a reader
   // following the argument often wants only the two speakers, so it can be
@@ -167,27 +154,10 @@ export function TranscriptPanel({
     ? entries
     : entries.filter(e => speakers[e.speaker_id]?.role !== 'moderator');
 
-  for (const entry of visibleEntries) {
-    const seg = findSegmentForEntry(entry.spoken_at, sortedSegments);
-    if (seg && seg.id !== lastSegmentId) {
-      renderItems.push({ type: 'header', segment: seg });
-      lastSegmentId = seg.id;
-      lastEntrySpeakerId = null;
-    }
-
-    if (lastEntrySpeakerId === entry.speaker_id) {
-      const lastItem = renderItems[renderItems.length - 1];
-      if (lastItem?.type === 'entry') {
-        renderItems[renderItems.length - 1] = {
-          type: 'entry',
-          entry: { ...lastItem.entry, text: lastItem.entry.text + ' ' + entry.text },
-        };
-      }
-    } else {
-      renderItems.push({ type: 'entry', entry });
-      lastEntrySpeakerId = entry.speaker_id;
-    }
-  }
+  // Segment headers interleaved with speaker cards. See
+  // `lib/transcript/render-items.ts` — a card covers many rows and keeps each
+  // one addressable, which is what lets a quote anchor to the right line.
+  const renderItems = buildTranscriptRenderItems(visibleEntries, segments);
 
   const hasInterims = Object.keys(interims).length > 0;
   const isEmpty = visibleEntries.length === 0 && !hasInterims;
@@ -253,17 +223,14 @@ export function TranscriptPanel({
               </div>
             );
           }
-          const entry = item.entry;
-          const speaker = speakers[entry.speaker_id];
+          const speaker = speakers[item.speakerId];
           return (
             <TranscriptEntry
-              key={entry.id ?? idx}
+              key={item.parts[0]?.id ?? idx}
               entry={{
-                id: entry.id,
-                speakerId: entry.speaker_id,
-                text: entry.text,
-                spokenAt: entry.spoken_at,
-                debateTimeMmss: entry.debate_time_mmss,
+                speakerId: item.speakerId,
+                debateTimeMmss: item.debateTimeMmss,
+                parts: item.parts,
               }}
               speaker={speaker}
             />
