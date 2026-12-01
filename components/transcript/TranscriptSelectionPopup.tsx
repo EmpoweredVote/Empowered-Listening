@@ -24,6 +24,14 @@ interface PopupState {
    * note — it just carries no link back to the line.
    */
   anchorEntryId: string | null;
+  /**
+   * The debate time of the row the selection started in, when the panel
+   * exposed one. Sent only when there is no `anchorEntryId` to derive it from
+   * server-side — a note quoted from a line that has not been persisted yet
+   * otherwise lands with no time at all and exports above the transcript with
+   * no `@ mm:ss` (issue #133, the gap #101's fix could not reach).
+   */
+  anchorEntryTime: string | null;
 }
 
 const POPUP_OFFSET_PX = 38;
@@ -80,11 +88,17 @@ export function TranscriptSelectionPopup({
       const entryEl = startEl?.closest('[data-transcript-entry-id]') ?? null;
       const anchorEntryId = entryEl?.getAttribute('data-transcript-entry-id') || null;
 
+      // A live-arriving row has a time but no persisted id, so the time is
+      // looked up separately rather than off `entryEl`.
+      const timeEl = startEl?.closest('[data-transcript-entry-time]') ?? null;
+      const anchorEntryTime = timeEl?.getAttribute('data-transcript-entry-time') || null;
+
       setPopup({
         text,
         top: rect.top - POPUP_OFFSET_PX,
         left: rect.left + rect.width / 2,
         anchorEntryId,
+        anchorEntryTime,
       });
     }
 
@@ -132,7 +146,11 @@ export function TranscriptSelectionPopup({
         },
         body: JSON.stringify({
           content: popup.text.slice(0, 2000),
-          debateTimeMmss: null,
+          // Let the server derive the time from the quoted row whenever it
+          // can — it cannot drift from the id written in the same statement.
+          // The client's time is a fallback for the one case the server has
+          // nothing to derive from: a row with no persisted id yet (#133).
+          debateTimeMmss: popup.anchorEntryId ? null : popup.anchorEntryTime,
           sourceTranscriptEntryId: popup.anchorEntryId,
           addToRebuttal: true,
         }),

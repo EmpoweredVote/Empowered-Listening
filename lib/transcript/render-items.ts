@@ -1,0 +1,113 @@
+/**
+ * Pure construction of the transcript panel's render list: segment headers
+ * interleaved with speaker cards, where consecutive entries from the same
+ * speaker are shown as one card.
+ *
+ * Kept free of React so it can be unit-tested, the same split as
+ * `lib/debate/teardown-rules.ts`.
+ */
+
+export interface RenderSegment {
+  id: string;
+  name: string;
+  /** ISO timestamp, or null if the segment has not started. */
+  actual_start: string | null;
+  allocated_seconds: number;
+}
+
+export interface RenderEntryRow {
+  /** Database id. Absent or synthetic for an entry that arrived over broadcast. */
+  id?: string;
+  speaker_id: string;
+  text: string;
+  spoken_at: string;
+  debate_time_mmss: string;
+}
+
+/**
+ * One transcript row inside a card.
+ *
+ * A card can cover many rows, and each keeps its own id and time, because a
+ * quoted note anchors to the row the words came from — not to the card.
+ */
+export interface TranscriptPart {
+  id?: string;
+  text: string;
+  debateTimeMmss: string;
+}
+
+export type RenderItem =
+  | { type: 'header'; segment: RenderSegment }
+  | {
+      type: 'entry';
+      speakerId: string;
+      /** The card's own heading time — when this speaker's turn began. */
+      debateTimeMmss: string;
+      spokenAt: string;
+      parts: TranscriptPart[];
+    };
+
+/** Latest segment whose `actual_start` is at or before `spokenAt`. */
+export function findSegmentForEntry(
+  spokenAt: string,
+  sortedSegments: RenderSegment[],
+): RenderSegment | null {
+  const spokenMs = new Date(spokenAt).getTime();
+  let best: RenderSegment | null = null;
+  for (const seg of sortedSegments) {
+    if (!seg.actual_start) continue;
+    if (new Date(seg.actual_start).getTime() <= spokenMs) best = seg;
+  }
+  return best;
+}
+
+/** Sort segments by start time, dropping any that have not started. */
+export function sortStartedSegments(segments: RenderSegment[]): RenderSegment[] {
+  return [...segments]
+    .filter(s => s.actual_start !== null)
+    .sort((a, b) => new Date(a.actual_start!).getTime() - new Date(b.actual_start!).getTime());
+}
+
+export function buildTranscriptRenderItems(
+  entries: RenderEntryRow[],
+  segments: RenderSegment[],
+): RenderItem[] {
+  const sortedSegments = sortStartedSegments(segments);
+  const items: RenderItem[] = [];
+  let lastSegmentId: string | null = null;
+  let lastEntrySpeakerId: string | null = null;
+
+  for (const entry of entries) {
+    const seg = findSegmentForEntry(entry.spoken_at, sortedSegments);
+    if (seg && seg.id !== lastSegmentId) {
+      items.push({ type: 'header', segment: seg });
+      lastSegmentId = seg.id;
+      lastEntrySpeakerId = null;
+    }
+
+    if (lastEntrySpeakerId === entry.speaker_id) {
+      const lastItem = items[items.length - 1];
+      if (lastItem?.type === 'entry') {
+        // Append, never flatten. The card reads as one block of speech, but
+        // each row stays addressable so a quote taken from it anchors to the
+        // row the words came from rather than to the speaker's first words
+        // (issue #132).
+        lastItem.parts = [
+          ...lastItem.parts,
+          { id: entry.id, text: entry.text, debateTimeMmss: entry.debate_time_mmss },
+        ];
+      }
+    } else {
+      items.push({
+        type: 'entry',
+        speakerId: entry.speaker_id,
+        debateTimeMmss: entry.debate_time_mmss,
+        spokenAt: entry.spoken_at,
+        parts: [{ id: entry.id, text: entry.text, debateTimeMmss: entry.debate_time_mmss }],
+      });
+      lastEntrySpeakerId = entry.speaker_id;
+    }
+  }
+
+  return items;
+}
