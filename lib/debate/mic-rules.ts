@@ -62,5 +62,28 @@ export function nextSelfMuted(
   activeSegmentId: string | undefined,
 ): boolean {
   if (!state.selfMuted) return false;
-  return state.mutedInSegmentId === activeSegmentId;
+  // Both sides are normalised, because "no active segment" arrives as `null`
+  // from the store and `undefined` from the caller. Comparing them raw made a
+  // mute taken between segments expire on the write that set it, so the
+  // button silently did nothing in the waiting room and in every gap.
+  return (state.mutedInSegmentId ?? null) === (activeSegmentId ?? null);
+}
+
+/**
+ * Whether to shout at this participant that nobody can hear them.
+ *
+ * 🔴 Keyed on whether the microphone is actually live, never on whether they
+ * chose to mute. A mic that failed to publish — permission revoked, device
+ * unplugged, an over-constrained `deviceId` — leaves `selfMuted` false while
+ * the speaker argues into nothing, and `useMicAutoPublish` only logs that
+ * failure to the console. Asking the narrower question is how a tile ends up
+ * showing a confident green "Mic on" over a dead microphone.
+ */
+export function isSilentOnOwnSegment(input: {
+  /** Would the schedule give this seat the floor, self-mute aside? */
+  scheduleWantsMe: boolean;
+  /** Is the microphone actually publishing right now? */
+  micLive: boolean;
+}): boolean {
+  return input.scheduleWantsMe && !input.micLive;
 }

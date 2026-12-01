@@ -1,14 +1,24 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRoomContext } from '@livekit/components-react';
+import { RoomEvent } from 'livekit-client';
 import {
   readDevicePreference,
   writeDevicePreference,
   resolveDeviceId,
   toDeviceOptions,
+  applyDeviceSelection,
   type DeviceOption,
 } from '@/lib/debate/device-preference';
+
+/**
+ * The sentinel for "let the system choose", offered as the first row of each
+ * list. Without it there is no way back once a device has been picked, and a
+ * person whose saved device has vanished cannot tell an empty selection from
+ * a lost one.
+ */
+export const SYSTEM_DEFAULT = '__system_default__';
 
 export interface DevicePreferenceState {
   microphones: DeviceOption[];
@@ -39,6 +49,9 @@ export function useDevicePreference(): DevicePreferenceState {
   const room = useRoomContext();
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [saved, setSaved] = useState(() => readDevicePreference());
+  // The selector reads the latest saved value without taking it as a
+  // dependency, so choosing a microphone does not rebuild the camera selector.
+  const savedRef = useRef(saved);
 
   const enumerate = useCallback(() => {
     const md = mediaDevices();
@@ -55,32 +68,49 @@ export function useDevicePreference(): DevicePreferenceState {
     enumerate();
     const md = mediaDevices();
     if (!md?.addEventListener) return;
-    // Labels are blank until permission is granted, and permission arrives
-    // after the room connects — `devicechange` also fires then, which is what
-    // fills the names in without a reload.
     md.addEventListener('devicechange', enumerate);
     return () => md.removeEventListener('devicechange', enumerate);
   }, [enumerate]);
 
-  const microphones = toDeviceOptions(devices, 'audioinput');
-  const cameras = toDeviceOptions(devices, 'videoinput');
+  // 🔴 Labels are empty strings until permission is granted, and permission
+  // lands after this mounts. Chrome happens to fire `devicechange` at that
+  // moment; Safari does not, and nothing in the spec requires it. Without
+  // these room events the lists stay "Microphone 1 / Microphone 2" for the
+  // whole debate, which is a picker nobody can use.
+  useEffect(() => {
+    if (!room) return;
+    room.on(RoomEvent.LocalTrackPublished, enumerate);
+    room.on(RoomEvent.ActiveDeviceChanged, enumerate);
+    return () => {
+      room.off(RoomEvent.LocalTrackPublished, enumerate);
+      room.off(RoomEvent.ActiveDeviceChanged, enumerate);
+    };
+  }, [room, enumerate]);
+
+  // Memoised so the arrays keep their identity between renders — a new array
+  // every render is a trap for any memoised consumer.
+  const microphones = useMemo(() => toDeviceOptions(devices, 'audioinput'), [devices]);
+  const cameras = useMemo(() => toDeviceOptions(devices, 'videoinput'), [devices]);
 
   const select = useCallback(
     async (kind: 'audioinput' | 'videoinput', deviceId: string) => {
-      try {
-        await room?.switchActiveDevice(kind, deviceId);
-      } catch (err) {
-        console.error('[devices] switching device failed:', err);
-        return;
-      }
-      setSaved(prev => {
-        const next =
-          kind === 'audioinput'
-            ? { ...prev, audioDeviceId: deviceId }
-            : { ...prev, videoDeviceId: deviceId };
-        writeDevicePreference(next);
-        return next;
-      });
+      // `null` means "system default": clear the saved choice rather than
+      // asking the room for a device by that name.
+      const took = deviceId === SYSTEM_DEFAULT || (await applyDeviceSelection(room, kind, deviceId));
+      // A refused switch must not be recorded as a selection — that would
+      // move the radio to a device the room is not using and save it for
+      // next time.
+      if (!took) return;
+
+      const chosen = deviceId === SYSTEM_DEFAULT ? null : deviceId;
+      const next =
+        kind === 'audioinput'
+          ? { ...savedRef.current, audioDeviceId: chosen }
+          : { ...savedRef.current, videoDeviceId: chosen };
+      savedRef.current = next;
+      setSaved(next);
+      writeDevicePreference(next);
+
       // Permission for a newly chosen device can reveal labels that were
       // blank before.
       enumerate();

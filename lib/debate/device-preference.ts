@@ -86,6 +86,44 @@ export function resolveDeviceId(
   return available.some(d => d.deviceId === savedId) ? savedId : null;
 }
 
+/** The slice of a LiveKit `Room` this module needs, so it can be faked in tests. */
+export interface DeviceSwitchable {
+  switchActiveDevice: (
+    kind: MediaDeviceKind,
+    deviceId: string,
+    exact?: boolean,
+  ) => Promise<boolean>;
+}
+
+/**
+ * Ask the room to capture from `deviceId`. Returns whether it took.
+ *
+ * 🔴 `exact: false` is load-bearing. `switchActiveDevice` records the id as a
+ * capture default, and livekit-client only retries an unsatisfiable device
+ * constraint as `ideal` when the id was given as a bare string — an `{ exact }`
+ * constraint skips that retry. Pinning it means that once the chosen device is
+ * unplugged, the next `setMicrophoneEnabled(true)` rejects outright and the
+ * speaker has no microphone for the whole segment. The spec is explicit:
+ * falling back to the system default is correct, an error is not.
+ *
+ * The return value matters too: this resolves `false` rather than throwing
+ * when the device is busy or the constraint cannot be met on a live track.
+ * Treating that as success saved a device the room was not using.
+ */
+export async function applyDeviceSelection(
+  room: DeviceSwitchable | null | undefined,
+  kind: 'audioinput' | 'videoinput',
+  deviceId: string,
+): Promise<boolean> {
+  if (!room) return false;
+  try {
+    return await room.switchActiveDevice(kind, deviceId, false);
+  } catch (err) {
+    console.error('[devices] switching device failed:', err);
+    return false;
+  }
+}
+
 /**
  * Enumerated devices of one kind, with a usable name.
  *

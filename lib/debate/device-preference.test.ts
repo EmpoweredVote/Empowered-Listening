@@ -5,6 +5,7 @@ import {
   resolveDeviceId,
   toDeviceOptions,
   DEVICE_PREFERENCE_KEY,
+  applyDeviceSelection,
 } from './device-preference';
 
 /** A minimal in-memory Storage, enough for these tests. */
@@ -90,6 +91,59 @@ describe('resolveDeviceId', () => {
 
   it('returns null when nothing was saved', () => {
     expect(resolveDeviceId(null, [{ deviceId: 'mic-b' }])).toBeNull();
+  });
+});
+
+describe('applyDeviceSelection', () => {
+  /**
+   * Review finding I1. `switchActiveDevice` stores the id as an `{ exact }`
+   * constraint, and livekit-client only runs its exact→ideal retry when the
+   * id arrived as a bare string. Pinning it exactly means that once the
+   * chosen device is unplugged, the next publish rejects with
+   * OverconstrainedError and the speaker has no mic for the whole segment —
+   * against the spec's "falling back to the system default is correct; an
+   * error is not".
+   */
+  it('asks for the device without pinning it exactly, so it can fall back', async () => {
+    const calls: unknown[][] = [];
+    const room = {
+      switchActiveDevice: async (...args: unknown[]) => {
+        calls.push(args);
+        return true;
+      },
+    };
+
+    await applyDeviceSelection(room, 'audioinput', 'mic-a');
+    expect(calls[0]).toEqual(['audioinput', 'mic-a', false]);
+  });
+
+  it('reports success when the room took the device', async () => {
+    const room = { switchActiveDevice: async () => true };
+    await expect(applyDeviceSelection(room, 'audioinput', 'mic-a')).resolves.toBe(true);
+  });
+
+  /**
+   * Review finding I2. `switchActiveDevice` resolves with `false` rather than
+   * throwing when the device is busy or the constraint cannot be met on a
+   * live track. Discarding that marked the device as selected and saved it,
+   * so the radio moved to a device the room was not using.
+   */
+  it('reports failure when the room refused the device', async () => {
+    const room = { switchActiveDevice: async () => false };
+    await expect(applyDeviceSelection(room, 'audioinput', 'mic-a')).resolves.toBe(false);
+  });
+
+  it('reports failure when the switch throws', async () => {
+    const room = {
+      switchActiveDevice: async () => {
+        throw new Error('device busy');
+      },
+    };
+    await expect(applyDeviceSelection(room, 'videoinput', 'cam-a')).resolves.toBe(false);
+  });
+
+  it('reports failure when there is no room yet', async () => {
+    await expect(applyDeviceSelection(null, 'audioinput', 'mic-a')).resolves.toBe(false);
   });
 });
 

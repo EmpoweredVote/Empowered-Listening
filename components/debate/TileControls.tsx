@@ -1,13 +1,17 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { useDevicePreference } from '@/hooks/useDevicePreference';
+import { createPortal } from 'react-dom';
+import { useDevicePreference, SYSTEM_DEFAULT } from '@/hooks/useDevicePreference';
 import type { SeatRole } from '@/lib/debate/user-role';
 import type { DeviceOption } from '@/lib/debate/device-preference';
 
 interface TileControlsProps {
   role: SeatRole;
+  /** Whether the microphone is actually off right now — reality, for the trigger. */
   isMuted: boolean;
+  /** Whether this person chose to mute — intent, for the menu item's wording. */
+  selfMuted: boolean;
   onToggleMute: () => void;
   cameraOn: boolean;
   onToggleCamera: () => void;
@@ -28,6 +32,7 @@ interface TileControlsProps {
 export function TileControls({
   role,
   isMuted,
+  selfMuted,
   onToggleMute,
   cameraOn,
   onToggleCamera,
@@ -35,6 +40,8 @@ export function TileControls({
 }: TileControlsProps) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [anchor, setAnchor] = useState<{ bottom: number; right: number } | null>(null);
   const { microphones, cameras, selectedAudioId, selectedVideoId, selectMicrophone, selectCamera } =
     useDevicePreference();
 
@@ -42,15 +49,43 @@ export function TileControls({
   // drives their own hardware throughout — gets a toggle for it.
   const canToggleCamera = role === 'moderator';
 
+  // Measure the trigger whenever an overlay is showing, and again if the
+  // window moves under it. A portalled overlay has no layout relationship to
+  // the tile, so it has to be told where the tile is.
+  useEffect(() => {
+    if (!open && !mutedOnOwnSegment) return;
+
+    function measure() {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (rect) setAnchor({ bottom: rect.top, right: rect.right });
+    }
+
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [open, mutedOnOwnSegment]);
+
   useEffect(() => {
     if (!open) return;
 
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === 'Escape') setOpen(false);
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
     }
     function onPointerDown(event: MouseEvent) {
       const target = event.target as Node | null;
-      if (target && wrapperRef.current?.contains(target)) return;
+      if (!target) return;
+      // The menu is portalled, so "inside" means the trigger or the menu —
+      // a containment check on the wrapper alone would close it on its own
+      // first click.
+      if (wrapperRef.current?.contains(target)) return;
+      if ((target as Element).closest?.('[data-tile-menu]')) return;
       setOpen(false);
     }
 
@@ -62,18 +97,33 @@ export function TileControls({
     };
   }, [open]);
 
+  // 🔴 Both overlays are portalled to the body and positioned with viewport
+  // coordinates. The tile they sit in is `aspect-video overflow-hidden` and
+  // only about 198px tall at the real grid width, so a menu rendered inside
+  // it was clipped — and the clipped part was the top, where "Unmute" lives.
+  // Replacing a control that read as a label with one whose first item is
+  // invisible would have fixed nothing.
+  const overlayPosition = anchor
+    ? { bottom: `${Math.max(8, window.innerHeight - anchor.bottom + 8)}px`, right: `${Math.max(8, window.innerWidth - anchor.right)}px` }
+    : undefined;
+
   return (
     <div ref={wrapperRef} className="relative flex items-center gap-1">
-      {mutedOnOwnSegment && (
-        <div
-          role="alert"
-          className="absolute bottom-full right-0 mb-2 w-max max-w-[16rem] rounded-md bg-red-600 px-3 py-2 text-xs font-semibold text-white shadow-lg"
-        >
-          You are muted — nobody can hear you, and this is your segment.
-        </div>
-      )}
+      {mutedOnOwnSegment &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="alert"
+            style={overlayPosition}
+            className="fixed z-[60] w-max max-w-[18rem] rounded-md bg-red-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-red-300"
+          >
+            You are muted — nobody can hear you, and this is your segment.
+          </div>,
+          document.body,
+        )}
 
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen(v => !v)}
         aria-haspopup="menu"
@@ -91,14 +141,16 @@ export function TileControls({
         <span aria-hidden="true">▾</span>
       </button>
 
-      {open && (
+      {open && typeof document !== 'undefined' && createPortal(
         <div
           role="menu"
-          className="absolute bottom-full right-0 mb-2 w-64 overflow-hidden rounded-lg border border-slate-700 bg-slate-900 text-left shadow-xl"
+          data-tile-menu=""
+          style={overlayPosition}
+          className="fixed z-[60] max-h-[70vh] w-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 text-left shadow-xl"
         >
           <MenuAction
             testId="toggle-mute"
-            label={isMuted ? 'Unmute' : 'Mute yourself'}
+            label={selfMuted ? 'Unmute' : 'Mute yourself'}
             onClick={() => {
               onToggleMute();
               setOpen(false);
@@ -127,7 +179,8 @@ export function TileControls({
             selectedId={selectedVideoId}
             onSelect={id => void selectCamera(id)}
           />
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -166,31 +219,42 @@ function DeviceList({
   selectedId: string | null;
   onSelect: (deviceId: string) => void;
 }) {
+  // "System default" is always first and always available. Without it there
+  // is no way back once a device has been picked, and someone whose saved
+  // device has vanished cannot tell an empty selection from a lost one.
+  const rows: DeviceOption[] = [
+    { deviceId: SYSTEM_DEFAULT, label: 'System default' },
+    ...options,
+  ];
+
   return (
-    <div className="border-t border-slate-800 py-1">
+    <div className="border-t border-slate-800 py-1" data-device-list={heading}>
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
         {heading}
       </p>
-      {options.length === 0 ? (
+      {options.length === 0 && (
         <p className="px-3 py-1 text-xs text-slate-500">No device found</p>
-      ) : (
-        options.map(option => (
+      )}
+      {rows.map(option => {
+        const checked =
+          option.deviceId === SYSTEM_DEFAULT ? selectedId === null : option.deviceId === selectedId;
+        return (
           <button
             key={option.deviceId}
             type="button"
             role="menuitemradio"
-            aria-checked={option.deviceId === selectedId}
+            aria-checked={checked}
             data-device-id={option.deviceId}
             onClick={() => onSelect(option.deviceId)}
             className="block w-full truncate px-3 py-1.5 text-left text-sm text-slate-200 hover:bg-slate-800"
           >
             <span aria-hidden="true" className="mr-2 text-emerald-400">
-              {option.deviceId === selectedId ? '●' : '○'}
+              {checked ? '●' : '○'}
             </span>
             {option.label}
           </button>
-        ))
-      )}
+        );
+      })}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import type { Participant } from 'livekit-client';
 import { TileControls } from './TileControls';
 import { useMicStore } from '@/store/micStore';
 import { useDebateStore } from '@/store/debateStore';
-import { shouldPublishMic } from '@/lib/debate/mic-rules';
+import { shouldPublishMic, isSilentOnOwnSegment } from '@/lib/debate/mic-rules';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface SpeakerTileProps {
@@ -80,7 +80,15 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
         {ownTile ? (
           <TileControls
             role={role}
-            isMuted={role === 'moderator' ? !micOn : selfMuted}
+            // 🔴 The real publish state, for every role — never the intent.
+            // Reporting `selfMuted` showed a confident green "Mic on" when
+            // the mic had failed to publish, which is the one failure this
+            // whole feature exists to make visible.
+            isMuted={!micOn}
+            // The moderator's mic is manual, so for them intent and reality
+            // are the same thing. A speaker's differ whenever the schedule,
+            // rather than the person, is why the mic is off.
+            selfMuted={role === 'moderator' ? !micOn : selfMuted}
             onToggleMute={() => {
               if (role === 'moderator') {
                 // The moderator's mic is manual and off the schedule, so it is
@@ -94,7 +102,10 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
             }}
             cameraOn={cameraOn}
             onToggleCamera={() => void localParticipant.setCameraEnabled(!cameraOn)}
-            mutedOnOwnSegment={role !== 'moderator' && selfMuted && scheduleWantsMe}
+            // Silent while the floor is yours, whatever the cause — muted on
+            // purpose, permission revoked, or a device that went away and
+            // left `setMicrophoneEnabled` rejecting into the console.
+            mutedOnOwnSegment={isSilentOnOwnSegment({ scheduleWantsMe, micLive: micOn })}
           />
         ) : (
           <Pill on={micOn} onLabel="mic on" offLabel="mic off" />

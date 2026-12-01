@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shouldPublishMic, nextSelfMuted } from './mic-rules';
+import { shouldPublishMic, nextSelfMuted, isSilentOnOwnSegment } from './mic-rules';
 
 const base = {
   segmentStatus: 'active',
@@ -82,5 +82,45 @@ describe('nextSelfMuted', () => {
 
   it('leaves an unmuted speaker unmuted', () => {
     expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: false }, 'seg-2')).toBe(false);
+  });
+
+  /**
+   * Review finding I3. Muting between segments stored `null` and compared it
+   * against `undefined`, so the mute expired on the very write that set it:
+   * the button closed the menu and did nothing. The room is in this state a
+   * lot — the waiting room, and every gap between segments.
+   */
+  it('holds a mute taken while no segment is active', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: true }, undefined)).toBe(true);
+  });
+
+  it('clears a mute taken between segments once the next segment starts', () => {
+    expect(nextSelfMuted({ mutedInSegmentId: null, selfMuted: true }, 'seg-2')).toBe(false);
+  });
+});
+
+/**
+ * Review finding C2. The tile used to render the real publish state and now
+ * renders intent, so a mic that failed to publish shows green "Mic on" while
+ * the speaker argues into a dead mic — the exact outcome the spec calls the
+ * worst available. The warning has to key on what the microphone is actually
+ * doing, not on whether the person chose to mute.
+ */
+describe('isSilentOnOwnSegment', () => {
+  it('warns when the floor is yours and the mic is not live', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: false })).toBe(true);
+  });
+
+  it('warns when the mic failed to publish, not only when self-muted', () => {
+    // Same inputs as above: the cause is deliberately not part of the question.
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: false })).toBe(true);
+  });
+
+  it('stays quiet when the mic is live', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: true, micLive: true })).toBe(false);
+  });
+
+  it('stays quiet when the floor is not yours', () => {
+    expect(isSilentOnOwnSegment({ scheduleWantsMe: false, micLive: false })).toBe(false);
   });
 });
