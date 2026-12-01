@@ -64,24 +64,26 @@ Users never log in directly at an Empowered Listening URL. All authentication fl
    https://accounts.empowered.vote/login?redirect={encodeURIComponent(returnUrl)}
    ```
 3. User logs in at `accounts.empowered.vote`.
-4. On success, Accounts redirects back to `returnUrl` with `#access_token=eyJ...&refresh_token=...` in the URL hash.
-5. Read `location.hash`, extract `access_token`, store it (e.g., `localStorage.setItem('ev_token', token)`).
-6. All authenticated API calls: `Authorization: Bearer <access_token>`.
+4. On success, Accounts sets the httpOnly session cookie (`Domain=.empowered.vote`) and redirects back to the plain `returnUrl`. No token is put in the address.
+5. On load, call `GET /api/auth/session` with `credentials: 'include'` (below) and keep the returned `access_token` **in memory only**, never in `localStorage` or `sessionStorage` (security audit F6-04). In this repo that is `lib/auth/client-session.ts`, built on `@empoweredvote/ev-ui/session`.
+6. All authenticated API calls: `Authorization: Bearer <access_token>`. On a 401, ask `/api/auth/session` once more, then retry.
 
-### 2.2 Silent Session Renewal
+**Never accept a token from the address (security audit F6-05).** The Auth Hub used to hand the token over as `#access_token=…`; it stopped on 2026-11-30. A fragment carries no proof of who put it there, so a link holding someone else's token would sign the visitor into that account. If one arrives, strip it from the address and ignore it.
 
-The `ev_session` httpOnly cookie is set at login. On app load, call this before showing a login prompt:
+### 2.2 Session From the Cookie
+
+The httpOnly session cookie (`ev_session`, or `ev_wos_session` for a WorkOS sign-in) is set at login. It is the only way in. On app load, call this before showing a login prompt:
 
 ```javascript
-const res = await fetch('https://api.empowered.vote/api/auth/session', {
-  credentials: 'include', // required for the cross-origin cookie
+let accessToken = null; // memory only
+const res = await fetch('https://accounts-api.empowered.vote/api/auth/session', {
+  credentials: 'include', // required for the cookie
 });
 if (res.ok) {
-  const { access_token } = await res.json();
-  localStorage.setItem('ev_token', access_token);
-  // user is silently re-authenticated — no login redirect needed
+  accessToken = (await res.json()).access_token ?? null;
 }
-// 401 = no valid session — redirect to login
+// 401 = no valid session: show the signed-out view
+// 5xx or network error = unknown: do NOT sign the visitor out; ask again later
 ```
 
 Always send `credentials: 'include'` on every cross-origin fetch. Without it, the `ev_session` cookie is never sent and silent renewal breaks.
@@ -570,7 +572,7 @@ Work through this before going live:
 
 **Authentication:**
 - [ ] SSO redirect implemented — users login at `accounts.empowered.vote/login?redirect=...`
-- [ ] `#access_token=` hash fragment correctly parsed and stored
+- [ ] No token read from the address: an `#access_token=` fragment is stripped and ignored (F6-05); the token is kept in memory only (F6-04)
 - [ ] `GET /api/auth/session` with `credentials: 'include'` on every app load
 - [ ] All cross-origin fetch calls send `credentials: 'include'`
 - [ ] JWT verification using JWKS (not `SUPABASE_JWT_SECRET`)
