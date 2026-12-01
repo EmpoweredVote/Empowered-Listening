@@ -149,6 +149,8 @@ describe('ModeratorGate across a token renewal', () => {
     expect(h.authFetch).toHaveBeenCalledTimes(2);
     expect(draftBox()).toBeNull();
     expect(container.textContent).toContain('You need the moderator role');
+    // A visitor on the wrong account can sign out from here and log in again.
+    expect(container.textContent).toContain('Sign out');
   });
 
   it('closes the door on sign-out, and checks again on the next sign-in', async () => {
