@@ -7,10 +7,10 @@ import { middleware, config } from './middleware';
  * Security audit 2026-12, F6-03: a script Content-Security-Policy with a fresh nonce per
  * request. Next stamps the nonce on its own inline bootstrap scripts by reading it out of
  * the CSP header on the REQUEST, so the middleware must hand the same value to Next (request
- * header) and to the browser (response header). It is sent report-only for now.
+ * header) and to the browser (response header). It is ENFORCED (it ran report-only first).
  */
 
-const SCRIPT_CSP = 'content-security-policy-report-only';
+const SCRIPT_CSP = 'content-security-policy';
 const DESKTOP_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const IPHONE_UA =
@@ -31,10 +31,11 @@ function forwardedRequestHeader(res: Response, name: string): string | null {
 }
 
 describe('script CSP with a per-request nonce (audit F6-03)', () => {
-  it('sends a report-only script policy carrying a nonce on a page', async () => {
+  it('sends an enforced script policy carrying a nonce on a page', async () => {
     const res = await middleware(request('/'));
     const policy = res.headers.get(SCRIPT_CSP);
-    expect(policy, 'a report-only CSP on the response').toBeTruthy();
+    expect(policy, 'an enforced CSP on the response').toBeTruthy();
+    expect(res.headers.get('content-security-policy-report-only'), 'no report-only copy').toBeNull();
     expect(nonceOf(policy)).toMatch(/^[A-Za-z0-9+/]{20,}={0,2}$/);
     expect(policy).toMatch(/script-src 'self' 'nonce-[^']+' 'strict-dynamic'/);
     expect(policy).toContain("default-src 'self'");
@@ -68,12 +69,13 @@ describe('script CSP with a per-request nonce (audit F6-03)', () => {
     expect(nonceOf(forwardedRequestHeader(res, SCRIPT_CSP))).toBe(nonce);
   });
 
-  it('leaves framing to the enforced CSP in next.config.ts while report-only', async () => {
-    // frame-ancestors is ignored in a report-only policy; the enforced framing CSP is
-    // next.config.ts SECURITY_HEADERS and must not be replaced by this one.
-    const res = await middleware(request('/'));
-    expect(res.headers.get(SCRIPT_CSP)).not.toContain('frame-ancestors');
-    expect(res.headers.get('content-security-policy')).toBeNull();
+  it('keeps the page unframeable: the enforced policy carries the framing directives', async () => {
+    // On a page this enforced policy may replace next.config.ts's framing CSP, so it must
+    // carry frame-ancestors itself.
+    const policy = (await middleware(request('/'))).headers.get(SCRIPT_CSP) ?? '';
+    expect(policy).toContain("frame-ancestors 'none'");
+    expect(policy).toContain("object-src 'none'");
+    expect(policy).toContain("base-uri 'self'");
   });
 });
 

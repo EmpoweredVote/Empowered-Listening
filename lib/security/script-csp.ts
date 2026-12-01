@@ -18,7 +18,7 @@
  * response then has one enforced CSP from here and one from next.config.ts, and the page
  * must stay unframeable whichever of the two the server keeps.
  */
-export const SCRIPT_CSP_ENFORCED = false;
+export const SCRIPT_CSP_ENFORCED = true;
 
 export const SCRIPT_CSP_HEADER = SCRIPT_CSP_ENFORCED
   ? 'Content-Security-Policy'
