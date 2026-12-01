@@ -2,6 +2,7 @@
 
 import { useSession } from '@/components/auth/SessionProvider';
 import { LoginButton } from '@/components/auth/LoginButton';
+import { SignOutButton } from '@/components/auth/SignOutButton';
 
 export default function HomePage() {
   const { displayName, loading } = useSession();
@@ -23,9 +24,12 @@ export default function HomePage() {
         </p>
       </header>
       {displayName ? (
-        <p className="text-base text-slate-700">
-          Signed in as <strong>{displayName}</strong>
-        </p>
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-base text-slate-700">
+            Signed in as <strong>{displayName}</strong>
+          </p>
+          <SignOutButton />
+        </div>
       ) : (
         <LoginButton />
       )}

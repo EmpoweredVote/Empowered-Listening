@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { LoginButton } from '@/components/auth/LoginButton';
+import { SignOutButton } from '@/components/auth/SignOutButton';
 import { authFetch } from '@/lib/auth/client-session';
 import { userIdFromToken } from '@/lib/auth/user-id';
 
@@ -106,6 +107,9 @@ export function ModeratorGate({ children }: { children: React.ReactNode }) {
           <p className="mt-2 rounded bg-amber-50 p-4 text-amber-900">
             You&apos;re signed in, but this account doesn&apos;t hold the moderator role.  Contact
             support@empowered.vote if that&apos;s unexpected.
+          </p>
+          <p className="mt-4 text-slate-600">
+            Using the wrong account? <SignOutButton /> and log in with the moderator account.
           </p>
         </>
       )}
