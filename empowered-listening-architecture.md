@@ -730,8 +730,8 @@ Will integrate with the main Empowered Vote Supabase instance.
 
 ## Auth
 - Users never log in here.  SSO only: redirect to `accounts.empowered.vote/login?redirect=<url>`
-- On return, parse `#access_token=` from URL hash.  Store as `ev_token` in localStorage
-- On app load, call `GET https://api.empowered.vote/api/auth/session` with `credentials: 'include'` for silent renewal
+- On return and on every load, sign in from the session cookie: `GET https://accounts-api.empowered.vote/api/auth/session` with `credentials: 'include'`.  Keep the token in memory only, never in localStorage (audit F6-04)
+- Never accept a token from the address.  The hub stopped sending `#access_token=` on 2026-11-30; a fragment can be planted by anyone, so strip it and ignore it (audit F6-05)
 - JWT verification: ES256 via JWKS.  Never set `SUPABASE_JWT_SECRET`
 - Always check `account_standing` before any civic write.  Suspended users have valid JWTs
 
