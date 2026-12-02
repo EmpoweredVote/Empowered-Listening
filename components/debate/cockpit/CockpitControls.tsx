@@ -48,53 +48,78 @@ const END_LABEL: Record<CockpitControlsProps['viewerRole'], { idle: string; busy
 };
 
 export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: CockpitControlsProps) {
-  // Same double-click guard as ModeratorPanel's segmentBusy: a ref set
-  // synchronously closes the window a disabled attribute leaves open until
-  // React re-renders.
-  const busyRef = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /**
+   * 🔴 **This component never unmounts, so both of these are keyed on the
+   * segment the press was made on rather than reset when the segment moves.**
+   *
+   * `DebateRoom` passes it as the shell's `controls` prop and the footer
+   * renders it unconditionally — only the `<button>` below is conditional — so
+   * React reconciles the same instance at the same position for the whole
+   * page, and nothing ever clears state it holds. A plain boolean `busy` left
+   * a speaker who ended their constructive with "I'm finished" carrying a dead
+   * button reading "Finishing…" through every segment after it, with the
+   * double-click ref still set so the handler would have returned early even
+   * had it been enabled — which defeats the whole of #136. A failed press left
+   * its red text in the footer just as long.
+   *
+   * Keying on the segment rather than resetting on a change means there is no
+   * reset to forget, nothing to do during render, and no effect: a press is
+   * spent for exactly the segment it ended, and a new segment is a new press.
+   */
+  // The segment a press is in flight or spent for. The ref is the same
+  // double-click guard as ModeratorPanel's `segmentBusy` — set synchronously,
+  // it closes the window `disabled` leaves open until React re-renders.
+  const pressedRef = useRef<string | null>(null);
+  const [pressedOn, setPressedOn] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ segmentId: string; message: string } | null>(null);
+
+  const busy = pressedOn !== null && pressedOn === segmentId;
+  const error = failure && failure.segmentId === segmentId ? failure.message : null;
 
   /**
-   * 🔴 A successful press never clears `busy`. The control stays disabled
-   * until Realtime reports the segment completed and the caller stops
-   * rendering it — which is a beat after the 200 comes back, not the same
-   * moment.
+   * 🔴 A successful press never gives the control back *for its own segment*.
+   * It stays disabled until Realtime reports the segment completed, which is a
+   * beat after the 200 comes back, not the same moment.
    *
    * Clearing it in a `finally` re-armed the button inside that window, and a
-   * second press there reaches the route, finds the segment already
-   * `completed`, fails `canEndSegment`, fails the moderator-role check for a
-   * speaker, and 403s into a red "Not authorized to end this segment" beside
-   * a segment that ended perfectly. The UAT runbook asks the tester to press
-   * it twice (§4 step 13), so it was going to be seen on the night.
-   *
-   * The ref guard below is the other half and stays: it closes the
-   * synchronous double-click, which `disabled` alone cannot because React has
-   * not re-rendered yet. This is the slower second press.
+   * second press there reached the route, found the segment already
+   * `completed`, failed `canEndSegment`, failed the moderator-role check for a
+   * speaker, and 403'd into a red "Not authorized to end this segment" beside
+   * a segment that had ended perfectly. The UAT runbook asks the tester to
+   * press it twice (§4 step 13), so it was going to be seen on the night.
    */
   async function finish() {
-    if (!segmentId || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
+    const id = segmentId;
+    if (!id || pressedRef.current === id) return;
+    pressedRef.current = id;
+    setPressedOn(id);
+    setFailure(null);
     try {
-      const res = await authFetch(`/api/debates/${debateId}/segments/${segmentId}`, {
+      const res = await authFetch(`/api/debates/${debateId}/segments/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'end' }),
       });
-      // Deliberately leaves `busy` set: the segment is over, and the only
-      // correct next state for this control is gone.
+      // Deliberately leaves the press spent: the segment is over, and the only
+      // correct next state for this control on *this* segment is gone.
       if (res.ok) return;
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-      setError(typeof body?.error === 'string' ? body.error : res.statusText || 'Could not end the segment');
+      setFailure({
+        segmentId: id,
+        message:
+          typeof body?.error === 'string'
+            ? body.error
+            : res.statusText || 'Could not end the segment',
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setFailure({ segmentId: id, message: err instanceof Error ? err.message : String(err) });
     }
     // Reached only when the press failed, and then the control has to come
     // back — the segment is still running and somebody still has to end it.
-    busyRef.current = false;
-    setBusy(false);
+    // Guarded, so a failure arriving after the segment moved on cannot undo a
+    // press already made on the next one.
+    if (pressedRef.current === id) pressedRef.current = null;
+    setPressedOn(prev => (prev === id ? null : prev));
   }
 
   return (

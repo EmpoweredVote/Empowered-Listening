@@ -129,6 +129,76 @@ describe('CockpitControls', () => {
     expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
+  /**
+   * 🔴 The regression the "stays spent" rule above walked into.
+   *
+   * This component never unmounts. `DebateRoom` passes it as the shell's
+   * `controls` prop and the footer renders it unconditionally — only the
+   * `<button>` inside is conditional — so React reconciles the same instance
+   * at the same position for the whole page, carrying `busy` and `busyRef`
+   * with it. "Let the unmount clear it" meant a speaker who ended AC with
+   * "I'm finished" then carried a dead button reading "Finishing…" through
+   * CX, 1AR, CX and 2AR, beside segments that were running.
+   *
+   * The press is spent for *its own segment*, which is all that was ever
+   * wanted. A new segment is a new press.
+   */
+  it('comes back for the next segment, having been spent on the last', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ segmentId: 's1', canEnd: true });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(endButton(el)!.disabled).toBe(true);
+
+    // The segment ends and nothing is running yet: the control goes away, but
+    // the component stays mounted in the footer.
+    act(() =>
+      root!.render(
+        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId={null} canEnd={false} />,
+      ),
+    );
+    expect(endButton(el)).toBeNull();
+
+    // The moderator starts the next one.
+    act(() =>
+      root!.render(
+        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId="s2" canEnd />,
+      ),
+    );
+    const next = endButton(el)!;
+    expect(next.disabled).toBe(false);
+    expect(next.textContent).toContain("I'm finished");
+
+    // And it actually presses — `busyRef` has to have been cleared too, or the
+    // handler returns before it reaches the route and nothing looks wrong.
+    await act(async () => next.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/segments/s2');
+  });
+
+  /** Same root cause: a failed press left its red text in the footer forever. */
+  it('drops a failed press\'s message when the segment moves on', async () => {
+    authFetch.mockResolvedValue({
+      ok: false,
+      statusText: 'Forbidden',
+      json: async () => ({ error: 'Not authorized to end this segment' }),
+    });
+    const el = render({ segmentId: 's1', canEnd: true });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(el.querySelector('[role="alert"]')).not.toBeNull();
+
+    act(() =>
+      root!.render(
+        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId="s2" canEnd />,
+      ),
+    );
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
   /** A press that failed has to come back: the segment is still running. */
   it('re-arms itself when the press failed', async () => {
     authFetch.mockResolvedValue({
