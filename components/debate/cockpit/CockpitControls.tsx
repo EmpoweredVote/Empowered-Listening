@@ -28,7 +28,27 @@ import { authFetch } from '@/lib/auth/client-session';
  */
 export interface CockpitControlsProps {
   debateId: string;
+  /** What the press is POSTed against. */
   segmentId: string | null;
+  /**
+   * Identifies the *take*, not the segment — what a press is remembered
+   * against. Null when nothing is running.
+   *
+   * 🔴 These are different things and the difference is load-bearing.
+   * `listening.repeat_segment` reuses the row: it rewrites `status`,
+   * `end_time` and `actual_start` and leaves the id alone. Keyed on
+   * `segmentId`, a speaker who ended a bad take with "I'm finished" could not
+   * end the retake and read "Finishing…" for the whole of it — and a retake is
+   * precisely the thing that person needs to end. `DebateRoom` builds this
+   * from the segment id and `actual_start`, which is the one column that moves
+   * on every transition into `active` and at no other time.
+   *
+   * A null here falls back to `segmentId`, which is the behaviour this had
+   * before takes were distinguished: still spent for its own segment, just
+   * blind to a repeat. It degrades to the old bug rather than to a control
+   * that could re-arm under a press in flight.
+   */
+  takeKey: string | null;
   canEnd: boolean;
   /**
    * Whose voice the control speaks in. `canEndSegment` is true for the
@@ -47,10 +67,16 @@ const END_LABEL: Record<CockpitControlsProps['viewerRole'], { idle: string; busy
   moderator: { idle: 'End segment', busy: 'Ending…' },
 };
 
-export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: CockpitControlsProps) {
+export function CockpitControls({
+  debateId,
+  segmentId,
+  takeKey,
+  canEnd,
+  viewerRole,
+}: CockpitControlsProps) {
   /**
-   * 🔴 **This component never unmounts, so both of these are keyed on the
-   * segment the press was made on rather than reset when the segment moves.**
+   * 🔴 **This component never unmounts, so both of these are keyed on the take
+   * the press was made on rather than reset when the debate moves.**
    *
    * `DebateRoom` passes it as the shell's `controls` prop and the footer
    * renders it unconditionally — only the `<button>` below is conditional — so
@@ -62,19 +88,24 @@ export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: Coc
    * had it been enabled — which defeats the whole of #136. A failed press left
    * its red text in the footer just as long.
    *
-   * Keying on the segment rather than resetting on a change means there is no
-   * reset to forget, nothing to do during render, and no effect: a press is
-   * spent for exactly the segment it ended, and a new segment is a new press.
+   * Keying rather than resetting means there is no reset to forget, nothing to
+   * do during render, and no effect: a press is spent for exactly the take it
+   * ended, and a new take is a new press. **A take, not a segment** — see
+   * `takeKey`: a repeat reuses the row, so a key of `segmentId` would leave
+   * the control dead through the retake.
    */
-  // The segment a press is in flight or spent for. The ref is the same
+  // The take a press is in flight or spent for. The ref is the same
   // double-click guard as ModeratorPanel's `segmentBusy` — set synchronously,
   // it closes the window `disabled` leaves open until React re-renders.
   const pressedRef = useRef<string | null>(null);
   const [pressedOn, setPressedOn] = useState<string | null>(null);
-  const [failure, setFailure] = useState<{ segmentId: string; message: string } | null>(null);
+  const [failure, setFailure] = useState<{ takeKey: string; message: string } | null>(null);
 
-  const busy = pressedOn !== null && pressedOn === segmentId;
-  const error = failure && failure.segmentId === segmentId ? failure.message : null;
+  // Falls back to the segment, so a missing take identity is the old
+  // behaviour rather than no bookkeeping at all.
+  const take = takeKey ?? segmentId;
+  const busy = pressedOn !== null && pressedOn === take;
+  const error = failure && take !== null && failure.takeKey === take ? failure.message : null;
 
   /**
    * 🔴 A successful press never gives the control back *for its own segment*.
@@ -89,10 +120,15 @@ export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: Coc
    * press it twice (§4 step 13), so it was going to be seen on the night.
    */
   async function finish() {
+    // Both read once, at the moment of the press: the id the call goes to and
+    // the take it is remembered against. Everything below uses these, never
+    // the props, so a segment that moves while the request is in flight cannot
+    // make the bookkeeping disagree with the call that was actually sent.
     const id = segmentId;
-    if (!id || pressedRef.current === id) return;
-    pressedRef.current = id;
-    setPressedOn(id);
+    const key = take;
+    if (!id || !key || pressedRef.current === key) return;
+    pressedRef.current = key;
+    setPressedOn(key);
     setFailure(null);
     try {
       const res = await authFetch(`/api/debates/${debateId}/segments/${id}`, {
@@ -100,26 +136,26 @@ export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: Coc
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'end' }),
       });
-      // Deliberately leaves the press spent: the segment is over, and the only
-      // correct next state for this control on *this* segment is gone.
+      // Deliberately leaves the press spent: the take is over, and the only
+      // correct next state for this control on *this* take is gone.
       if (res.ok) return;
       const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
       setFailure({
-        segmentId: id,
+        takeKey: key,
         message:
           typeof body?.error === 'string'
             ? body.error
             : res.statusText || 'Could not end the segment',
       });
     } catch (err) {
-      setFailure({ segmentId: id, message: err instanceof Error ? err.message : String(err) });
+      setFailure({ takeKey: key, message: err instanceof Error ? err.message : String(err) });
     }
     // Reached only when the press failed, and then the control has to come
-    // back — the segment is still running and somebody still has to end it.
-    // Guarded, so a failure arriving after the segment moved on cannot undo a
-    // press already made on the next one.
-    if (pressedRef.current === id) pressedRef.current = null;
-    setPressedOn(prev => (prev === id ? null : prev));
+    // back — the take is still running and somebody still has to end it.
+    // Guarded both ways, so a failure arriving after the debate moved on
+    // cannot undo a press already made on the take after it.
+    if (pressedRef.current === key) pressedRef.current = null;
+    setPressedOn(prev => (prev === key ? null : prev));
   }
 
   return (

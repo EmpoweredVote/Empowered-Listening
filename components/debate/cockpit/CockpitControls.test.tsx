@@ -13,19 +13,37 @@ import { CockpitControls } from './CockpitControls';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
+/**
+ * `takeKey` defaults to one derived from the segment, which is what
+ * `DebateRoom` does. The tests that care about repeats pass it explicitly.
+ */
+function controls(props: {
+  segmentId: string | null;
+  canEnd: boolean;
+  takeKey?: string | null;
+  viewerRole?: 'affirmative' | 'negative' | 'moderator';
+}) {
+  const { takeKey, ...rest } = props;
+  return (
+    <CockpitControls
+      debateId="d1"
+      viewerRole="affirmative"
+      takeKey={takeKey === undefined ? (props.segmentId ? `${props.segmentId}#take-1` : null) : takeKey}
+      {...rest}
+    />
+  );
+}
+
 function render(props: {
   segmentId: string | null;
   canEnd: boolean;
+  takeKey?: string | null;
   viewerRole?: 'affirmative' | 'negative' | 'moderator';
 }) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() =>
-    root!.render(
-      <CockpitControls debateId="d1" viewerRole="affirmative" {...props} />,
-    ),
-  );
+  act(() => root!.render(controls(props)));
   return container;
 }
 
@@ -153,19 +171,11 @@ describe('CockpitControls', () => {
 
     // The segment ends and nothing is running yet: the control goes away, but
     // the component stays mounted in the footer.
-    act(() =>
-      root!.render(
-        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId={null} canEnd={false} />,
-      ),
-    );
+    act(() => root!.render(controls({ segmentId: null, canEnd: false })));
     expect(endButton(el)).toBeNull();
 
     // The moderator starts the next one.
-    act(() =>
-      root!.render(
-        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId="s2" canEnd />,
-      ),
-    );
+    act(() => root!.render(controls({ segmentId: 's2', canEnd: true })));
     const next = endButton(el)!;
     expect(next.disabled).toBe(false);
     expect(next.textContent).toContain("I'm finished");
@@ -191,12 +201,98 @@ describe('CockpitControls', () => {
     await flush();
     expect(el.querySelector('[role="alert"]')).not.toBeNull();
 
-    act(() =>
-      root!.render(
-        <CockpitControls debateId="d1" viewerRole="affirmative" segmentId="s2" canEnd />,
-      ),
-    );
+    act(() => root!.render(controls({ segmentId: 's2', canEnd: true })));
     expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  /**
+   * 🔴 `listening.repeat_segment` reuses the row — it rewrites `status`,
+   * `end_time` and `actual_start` and leaves the id alone — so "a new segment
+   * is a new press" is true for the next segment and false for a retake. Keyed
+   * on the segment id, a speaker who ended a bad take with "I'm finished"
+   * could not end the retake and read "Finishing…" for the whole of it. A
+   * retake is precisely what that person needs to be able to end.
+   */
+  it('comes back for a repeat of the same segment, which keeps its id', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ segmentId: 's1', canEnd: true, takeKey: 's1#2026-12-02T10:00:00Z' });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(endButton(el)!.disabled).toBe(true);
+
+    // The take ends; nothing is running.
+    act(() => root!.render(controls({ segmentId: null, canEnd: false, takeKey: null })));
+
+    // The moderator repeats it. Same row, same id, a new `actual_start`.
+    act(() =>
+      root!.render(controls({ segmentId: 's1', canEnd: true, takeKey: 's1#2026-12-02T10:04:30Z' })),
+    );
+
+    const retake = endButton(el)!;
+    expect(retake.disabled).toBe(false);
+    expect(retake.textContent).toContain("I'm finished");
+
+    await act(async () => retake.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    // Still the same segment: the id is what the call goes to, the take is
+    // only what the press is remembered against.
+    expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/segments/s1');
+  });
+
+  /** The same key on the same take is still one press, repeat or not. */
+  it('stays spent across a rerender that does not change the take', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ segmentId: 's1', canEnd: true, takeKey: 's1#t1' });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+    act(() => root!.render(controls({ segmentId: 's1', canEnd: true, takeKey: 's1#t1' })));
+
+    expect(endButton(el)!.disabled).toBe(true);
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * The race the per-take bookkeeping exists to survive: a press that is still
+   * failing when the debate has already moved on must not undo the press made
+   * on what came next, and must not show its message there either. Both guards
+   * are in `finish()`'s tail; removing either keeps every other test green.
+   */
+  it('does not let a slow failure undo the next take\'s press', async () => {
+    let failFirst!: (v: unknown) => void;
+    authFetch
+      .mockReturnValueOnce(new Promise(r => (failFirst = r)))
+      .mockResolvedValue({ ok: true });
+
+    const el = render({ segmentId: 's1', canEnd: true, takeKey: 's1#t1' });
+    await act(async () => endButton(el)!.click());
+    // s1's press is in flight and has not resolved.
+
+    // The moderator ends s1 and starts s2; the speaker ends s2 successfully.
+    act(() => root!.render(controls({ segmentId: 's2', canEnd: true, takeKey: 's2#t1' })));
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    expect(endButton(el)!.disabled).toBe(true);
+
+    // Only now does s1's press come back, as a 403.
+    await act(async () => {
+      failFirst({ ok: false, statusText: 'Forbidden', json: async () => ({ error: 'stale' }) });
+      await Promise.resolve();
+    });
+    await flush();
+
+    // s2's press stands, and s1's message does not surface on s2.
+    expect(endButton(el)!.disabled).toBe(true);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    // And s2 cannot be pressed again by the failure having cleared the ref.
+    await act(async () => endButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
   });
 
   /** A press that failed has to come back: the segment is still running. */

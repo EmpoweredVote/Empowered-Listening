@@ -228,6 +228,22 @@ function InnerRoom({
         <CockpitControls
           debateId={debateId}
           segmentId={activeSegment?.id ?? null}
+          // 🔴 The *take*, which is not the same thing as the segment.
+          // `listening.repeat_segment` rewrites `status`, `end_time` and
+          // `actual_start` on the row it already has — the id does not move —
+          // so a control that remembers a press by segment id stays spent
+          // through the retake, which is exactly the person who needs it.
+          //
+          // `actual_start` is the take: `start_segment` and `repeat_segment`
+          // are the only two things that write it, both as `NOW()` in the same
+          // statement that sets `status = 'active'`, so it is never null on an
+          // active segment and changes on every transition into one and at no
+          // other time — prep does not touch it. The client sees the new value
+          // because `useDebateSync` reloads the whole snapshot rather than
+          // patching a cached row.
+          takeKey={
+            activeSegment ? `${activeSegment.id}#${activeSegment.actual_start ?? 'unstarted'}` : null
+          }
           canEnd={canEnd}
           viewerRole={viewerRole}
         />
