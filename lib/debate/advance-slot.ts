@@ -25,8 +25,8 @@ import { LD_SEGMENTS } from '@/lib/debate/segments';
  * role-aware in both of its states or in neither.
  */
 export type SlotAction =
-  | { kind: 'start'; segmentId: string; label: string; busyLabel: string }
-  | { kind: 'end'; segmentId: string; label: string; busyLabel: string };
+  | { kind: 'start'; segmentId: string; takeKey: string; label: string; busyLabel: string }
+  | { kind: 'end'; segmentId: string; takeKey: string; label: string; busyLabel: string };
 
 export interface AdvanceSlotInput {
   debateStatus: 'scheduled' | 'live' | 'completed' | 'cancelled' | null;
@@ -41,7 +41,7 @@ export interface AdvanceSlotInput {
 export interface SlotDecision {
   action: SlotAction | null;
   /** Moderator only. The running take, else the one that just ended. */
-  repeat: { segmentId: string; label: string } | null;
+  repeat: { segmentId: string; takeKey: string; label: string } | null;
 }
 
 function abbreviationFor(segment: DebateSegmentRow): string {
@@ -49,6 +49,34 @@ function abbreviationFor(segment: DebateSegmentRow): string {
     LD_SEGMENTS.find((s) => s.segmentType === segment.segment_type)?.abbreviation ??
     segment.segment_type
   );
+}
+
+/**
+ * What a press on this target is remembered against: the *take*, not the
+ * segment. `AdvanceSlot` spends a press for exactly one of these and never
+ * gives it back, so the value has to identify one run of one segment.
+ *
+ * 🔴 **Each control's key is built from its own target's `actual_start`, and
+ * borrowing the other's is how it collapses.** The two targets differ in the
+ * state that matters most — once a segment completes the slot reads `Start NC`
+ * while Repeat still points at the take that just ended — and between segments
+ * the slot's target has no take at all. A repeat key built from the slot's
+ * take was therefore the same string every time the debate passed between
+ * segments, a value the state machine returns to: a moderator who retook AC
+ * once found Repeat dead and reading `Repeating…` when the retake also went
+ * badly, with no way back in the page. This function is the only place that
+ * knows which segment each control points at, so it is the only place that can
+ * key them apart.
+ *
+ * `actual_start` is the one column that moves on every transition into
+ * `active` and at no other time, which is what makes a key non-recurring:
+ * `listening.repeat_segment` reuses the row and rewrites it. A segment with no
+ * recorded start keys on `null` — an `upcoming` segment has not run, and a
+ * `completed` one without a start is reachable in the data but can only leave
+ * that state by a transition that writes the column.
+ */
+function takeKeyFor(segment: DebateSegmentRow): string {
+  return `${segment.id}#${segment.actual_start}`;
 }
 
 export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
@@ -64,6 +92,7 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
         action = {
           kind: 'end',
           segmentId: running.id,
+          takeKey: takeKeyFor(running),
           label: viewerRole === 'moderator' ? 'End segment' : "I'm finished",
           busyLabel: viewerRole === 'moderator' ? 'Ending…' : 'Finishing…',
         };
@@ -76,6 +105,7 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
         action = {
           kind: 'start',
           segmentId: next.id,
+          takeKey: takeKeyFor(next),
           label: `Start ${abbreviationFor(next)}`,
           busyLabel: 'Starting…',
         };
@@ -87,7 +117,11 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
   if (isModerator && debateStatus === 'live') {
     const target = running ?? [...ordered].reverse().find((s) => s.status === 'completed') ?? null;
     if (target) {
-      repeat = { segmentId: target.id, label: `Repeat ${abbreviationFor(target)}` };
+      repeat = {
+        segmentId: target.id,
+        takeKey: takeKeyFor(target),
+        label: `Repeat ${abbreviationFor(target)}`,
+      };
     }
   }
 

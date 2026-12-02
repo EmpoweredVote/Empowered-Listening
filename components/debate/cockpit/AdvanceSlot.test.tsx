@@ -9,25 +9,24 @@ vi.mock('@/lib/auth/client-session', () => ({
 }));
 
 import { AdvanceSlot } from './AdvanceSlot';
-import type { SlotAction } from '@/lib/debate/advance-slot';
+import type { SlotAction, SlotDecision } from '@/lib/debate/advance-slot';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
+/**
+ * Both keys come down with the decision, each built from its own target's
+ * `actual_start` — the slot borrows neither from the other, because the two
+ * controls can point at different segments.
+ */
 interface Props {
   action?: SlotAction | null;
-  takeKey?: string | null;
-  repeat?: { segmentId: string; label: string } | null;
+  repeat?: SlotDecision['repeat'];
 }
 
 function slot(props: Props) {
   return (
-    <AdvanceSlot
-      debateId="d1"
-      action={props.action ?? null}
-      takeKey={props.takeKey ?? null}
-      repeat={props.repeat ?? null}
-    />
+    <AdvanceSlot debateId="d1" action={props.action ?? null} repeat={props.repeat ?? null} />
   );
 }
 
@@ -57,18 +56,34 @@ async function flush() {
   });
 }
 
-const END_S1: SlotAction = {
+/** `s1`, ended by the debater who holds it. */
+const endS1 = (takeKey = 's1#T1'): SlotAction => ({
   kind: 'end',
   segmentId: 's1',
+  takeKey,
   label: "I'm finished",
   busyLabel: 'Finishing…',
-};
-const START_S2: SlotAction = {
+});
+
+/** The same segment, as the moderator sees it. */
+const modEndS1 = (takeKey = 's1#T1'): SlotAction => ({
+  kind: 'end',
+  segmentId: 's1',
+  takeKey,
+  label: 'End segment',
+  busyLabel: 'Ending…',
+});
+
+/** The next segment, not yet started, so it has no take. */
+const startS2 = (): SlotAction => ({
   kind: 'start',
   segmentId: 's2',
+  takeKey: 's2#null',
   label: 'Start NC',
   busyLabel: 'Starting…',
-};
+});
+
+const repeatS1 = (takeKey = 's1#T1') => ({ segmentId: 's1', takeKey, label: 'Repeat AC' });
 
 beforeEach(() => authFetch.mockReset());
 
@@ -86,10 +101,10 @@ describe('AdvanceSlot', () => {
    * second place for the two to disagree.
    */
   it('renders the action label', () => {
-    const el = render({ action: END_S1, takeKey: 's1#t1' });
+    const el = render({ action: endS1() });
     expect(advanceButton(el)!.textContent).toContain("I'm finished");
 
-    rerender({ action: START_S2, takeKey: null });
+    rerender({ action: startS2() });
     expect(advanceButton(el)!.textContent).toContain('Start NC');
   });
 
@@ -102,10 +117,7 @@ describe('AdvanceSlot', () => {
   it("renders the decision's busy label, whosever voice it is", async () => {
     let settle!: (v: unknown) => void;
     authFetch.mockReturnValue(new Promise(r => (settle = r)));
-    const el = render({
-      action: { kind: 'end', segmentId: 's1', label: 'End segment', busyLabel: 'Ending…' },
-      takeKey: 's1#t1',
-    });
+    const el = render({ action: modEndS1() });
 
     await act(async () => advanceButton(el)!.click());
     expect(advanceButton(el)!.textContent).toContain('Ending…');
@@ -123,7 +135,7 @@ describe('AdvanceSlot', () => {
    */
   it('posts end to the segment route and stays spent for that take', async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: END_S1, takeKey: 's1#t1' });
+    const el = render({ action: endS1() });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
@@ -148,7 +160,7 @@ describe('AdvanceSlot', () => {
     expect(el.querySelector('[role="alert"]')).toBeNull();
 
     // Nor does a rerender on the same take hand the press back.
-    rerender({ action: END_S1, takeKey: 's1#t1' });
+    rerender({ action: endS1() });
     expect(advanceButton(el)!.disabled).toBe(true);
   });
 
@@ -160,17 +172,17 @@ describe('AdvanceSlot', () => {
    */
   it('comes back for a repeat of the same segment id', async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: END_S1, takeKey: 's1#2026-12-02T10:00:00Z' });
+    const el = render({ action: endS1('s1#2026-12-02T10:00:00Z') });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
     expect(advanceButton(el)!.disabled).toBe(true);
 
     // The take ends; nothing is running.
-    rerender({ action: null, takeKey: null });
+    rerender({ action: null });
 
     // The moderator repeats it: same row, same id, a new `actual_start`.
-    rerender({ action: END_S1, takeKey: 's1#2026-12-02T10:04:30Z' });
+    rerender({ action: endS1('s1#2026-12-02T10:04:30Z') });
 
     const retake = advanceButton(el)!;
     expect(retake.disabled).toBe(false);
@@ -190,7 +202,7 @@ describe('AdvanceSlot', () => {
       statusText: 'Service Unavailable',
       json: async () => ({ error: 'Only the speaker may end this segment' }),
     });
-    const el = render({ action: END_S1, takeKey: 's1#t1' });
+    const el = render({ action: endS1() });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
@@ -208,7 +220,7 @@ describe('AdvanceSlot', () => {
 
   it('posts start to the segment route for a start action', async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: START_S2, takeKey: null });
+    const el = render({ action: startS2() });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
@@ -224,7 +236,7 @@ describe('AdvanceSlot', () => {
    * time the debate changed state.
    */
   it('renders no button but reserves width when action is null', () => {
-    const el = render({ action: null, takeKey: null });
+    const el = render({ action: null });
     expect(advanceButton(el)).toBeNull();
     const reserved = el.querySelector<HTMLElement>('[data-advance-slot]');
     expect(reserved).not.toBeNull();
@@ -237,24 +249,16 @@ describe('AdvanceSlot', () => {
    * points at the take that just ended.
    */
   it('renders Repeat with the segment name when offered', () => {
-    const el = render({
-      action: START_S2,
-      takeKey: null,
-      repeat: { segmentId: 's1', label: 'Repeat AC' },
-    });
+    const el = render({ action: startS2(), repeat: repeatS1() });
     expect(repeatButton(el)!.textContent).toContain('Repeat AC');
 
-    rerender({ action: START_S2, takeKey: null, repeat: null });
+    rerender({ action: startS2(), repeat: null });
     expect(repeatButton(el)).toBeNull();
   });
 
-  it('posts repeat to its own target, which need not be the action\'s segment', async () => {
+  it("posts repeat to its own target, which need not be the action's segment", async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({
-      action: START_S2,
-      takeKey: null,
-      repeat: { segmentId: 's1', label: 'Repeat AC' },
-    });
+    const el = render({ action: startS2(), repeat: repeatS1() });
 
     await act(async () => repeatButton(el)!.click());
     await flush();
@@ -272,11 +276,7 @@ describe('AdvanceSlot', () => {
    */
   it('stays spent for the take it repeated, and comes back for the new one', async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({
-      action: START_S2,
-      takeKey: null,
-      repeat: { segmentId: 's1', label: 'Repeat AC' },
-    });
+    const el = render({ action: startS2(), repeat: repeatS1('s1#T1') });
 
     await act(async () => repeatButton(el)!.click());
     await flush();
@@ -288,11 +288,7 @@ describe('AdvanceSlot', () => {
     expect(authFetch).toHaveBeenCalledTimes(1);
 
     // The repeat lands: s1 is running again on a new `actual_start`.
-    rerender({
-      action: { kind: 'end', segmentId: 's1', label: 'End segment', busyLabel: 'Ending…' },
-      takeKey: 's1#2026-12-02T10:09:00Z',
-      repeat: { segmentId: 's1', label: 'Repeat AC' },
-    });
+    rerender({ action: modEndS1('s1#T2'), repeat: repeatS1('s1#T2') });
     const again = repeatButton(el)!;
     expect(again.disabled).toBe(false);
 
@@ -300,6 +296,71 @@ describe('AdvanceSlot', () => {
     await flush();
     expect(authFetch).toHaveBeenCalledTimes(2);
     expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/segments/s1');
+  });
+
+  /**
+   * 🔴 **The whole cycle, and the reason Repeat's key is its own target's.**
+   *
+   * Keyed on the primary's take — which is null between segments — the key
+   * for "nothing running, s1 last completed" is the same string every time
+   * the debate passes through that state. A press is never given back once
+   * spent, so the second time round the moderator found Repeat disabled and
+   * reading `Repeating…`, with no way back in the page. A retake that also
+   * goes badly is exactly when a second retake is wanted.
+   *
+   * s1 ends → Repeat pressed → s1 runs again → s1 ends again: Repeat must be
+   * live, and must say so.
+   */
+  it('offers a second retake when the state comes round again', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    // Nothing running, s1 completed on its first take.
+    const el = render({ action: startS2(), repeat: repeatS1('s1#T1') });
+
+    await act(async () => repeatButton(el)!.click());
+    await flush();
+    expect(repeatButton(el)!.disabled).toBe(true);
+
+    // The repeat lands: s1 is active again on take 2.
+    rerender({ action: modEndS1('s1#T2'), repeat: repeatS1('s1#T2') });
+    expect(repeatButton(el)!.disabled).toBe(false);
+
+    // The retake also runs to the end. Nothing is running, and the last
+    // completed segment is s1 again — the same shape as the opening state.
+    rerender({ action: startS2(), repeat: repeatS1('s1#T2') });
+
+    const again = repeatButton(el)!;
+    expect(again.disabled).toBe(false);
+    expect(again.textContent).toContain('Repeat AC');
+    expect(again.textContent).not.toContain('Repeating…');
+
+    await act(async () => again.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/segments/s1');
+  });
+
+  /**
+   * The same recurrence, seen through a failure: a message stored against a
+   * key that comes round again resurfaces beside a control nothing is wrong
+   * with.
+   */
+  it('does not resurface an old repeat failure when the state comes round', async () => {
+    authFetch.mockResolvedValueOnce({
+      ok: false,
+      statusText: 'Forbidden',
+      json: async () => ({ error: 'Could not repeat AC' }),
+    });
+    const el = render({ action: startS2(), repeat: repeatS1('s1#T1') });
+
+    await act(async () => repeatButton(el)!.click());
+    await flush();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Could not repeat AC');
+
+    // The moderator starts the next segment instead, and it runs and ends.
+    rerender({ action: modEndS1('s1#T2'), repeat: repeatS1('s1#T2') });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    rerender({ action: startS2(), repeat: repeatS1('s1#T2') });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 
   /**
@@ -312,11 +373,7 @@ describe('AdvanceSlot', () => {
       .mockReturnValueOnce(new Promise(r => (settleRepeat = r)))
       .mockResolvedValue({ ok: true });
 
-    const el = render({
-      action: START_S2,
-      takeKey: null,
-      repeat: { segmentId: 's1', label: 'Repeat AC' },
-    });
+    const el = render({ action: startS2(), repeat: repeatS1() });
 
     await act(async () => repeatButton(el)!.click());
     expect(repeatButton(el)!.disabled).toBe(true);
@@ -345,20 +402,19 @@ describe('AdvanceSlot', () => {
    * next, and must not show its message there either. Both guards are in the
    * tail of the press; removing either keeps every other test green.
    */
-  it('does not let a slow failure undo the next take\'s press', async () => {
+  it("does not let a slow failure undo the next take's press", async () => {
     let failFirst!: (v: unknown) => void;
     authFetch
       .mockReturnValueOnce(new Promise(r => (failFirst = r)))
       .mockResolvedValue({ ok: true });
 
-    const el = render({ action: END_S1, takeKey: 's1#t1' });
+    const el = render({ action: endS1('s1#T1') });
     await act(async () => advanceButton(el)!.click());
     // s1's press is in flight and has not resolved.
 
     // The moderator ends s1 and starts s2; the speaker ends s2 successfully.
     rerender({
-      action: { kind: 'end', segmentId: 's2', label: "I'm finished", busyLabel: 'Finishing…' },
-      takeKey: 's2#t1',
+      action: { kind: 'end', segmentId: 's2', takeKey: 's2#T1', label: "I'm finished", busyLabel: 'Finishing…' },
     });
     await act(async () => advanceButton(el)!.click());
     await flush();
@@ -384,7 +440,7 @@ describe('AdvanceSlot', () => {
   it('refuses a second press while the first is in flight', async () => {
     let resolve!: (v: unknown) => void;
     authFetch.mockReturnValue(new Promise(r => (resolve = r)));
-    const el = render({ action: END_S1, takeKey: 's1#t1' });
+    const el = render({ action: endS1() });
 
     await act(async () => {
       advanceButton(el)!.click();

@@ -8,6 +8,13 @@ const AFF = { id: 'seat-aff', user_id: 'u-aff', role: 'affirmative' };
 const NEG = { id: 'seat-neg', user_id: 'u-neg', role: 'negative' };
 const speakers = [MOD, AFF, NEG];
 
+/**
+ * When a segment of this fixture last went `active`. A take key is built from
+ * this column, so the fixture has to carry one — `actual_start` is the only
+ * column that moves on every transition into `active` and at no other time.
+ */
+const startedAt = (seq: number) => `2026-12-02T10:0${seq}:00Z`;
+
 function segs(statuses: Partial<Record<number, DebateSegmentRow['status']>> = {}): DebateSegmentRow[] {
   return LD_SEGMENTS.map((def, i) => ({
     id: `seg-${i + 1}`,
@@ -17,7 +24,7 @@ function segs(statuses: Partial<Record<number, DebateSegmentRow['status']>> = {}
     sequence_order: i + 1,
     allocated_seconds: 60,
     bonus_seconds_used: 0,
-    actual_start: null,
+    actual_start: (statuses[i + 1] ?? 'upcoming') === 'upcoming' ? null : startedAt(i + 1),
     actual_end: null,
     status: statuses[i + 1] ?? 'upcoming',
     end_time: null,
@@ -46,6 +53,10 @@ describe('advanceSlot', () => {
     expect(advanceSlot(input()).action).toEqual({
       kind: 'start',
       segmentId: 'seg-1',
+      // Nothing has started it, so it has no take yet. Pinned rather than
+      // left to chance: the key has to be *some* stable value per segment,
+      // and the only way out of this state writes `actual_start`.
+      takeKey: 'seg-1#null',
       label: 'Start AC',
       busyLabel: 'Starting…',
     });
@@ -62,6 +73,7 @@ describe('advanceSlot', () => {
     expect(r.action).toEqual({
       kind: 'end',
       segmentId: 'seg-1',
+      takeKey: `seg-1#${startedAt(1)}`,
       label: "I'm finished",
       busyLabel: 'Finishing…',
     });
@@ -71,6 +83,7 @@ describe('advanceSlot', () => {
     expect(r.action).toEqual({
       kind: 'end',
       segmentId: 'seg-1',
+      takeKey: `seg-1#${startedAt(1)}`,
       label: 'End segment',
       busyLabel: 'Ending…',
     });
@@ -112,12 +125,14 @@ describe('advanceSlot', () => {
     expect(advanceSlot(input({ segments: segs({ 1: 'completed' }) })).action).toEqual({
       kind: 'start',
       segmentId: 'seg-2',
+      takeKey: 'seg-2#null',
       label: 'Start CX',
       busyLabel: 'Starting…',
     });
     expect(advanceSlot(input({ segments: segs({ 1: 'completed', 2: 'completed' }) })).action).toEqual({
       kind: 'start',
       segmentId: 'seg-3',
+      takeKey: 'seg-3#null',
       label: 'Start NC',
       busyLabel: 'Starting…',
     });
@@ -136,14 +151,80 @@ describe('advanceSlot', () => {
   it('offers the moderator a repeat of the running take', () => {
     expect(advanceSlot(input({ segments: segs({ 1: 'active' }) })).repeat).toEqual({
       segmentId: 'seg-1',
+      takeKey: `seg-1#${startedAt(1)}`,
       label: 'Repeat AC',
     });
   });
   it('still offers a repeat of the take that just ended', () => {
     const r = advanceSlot(input({ segments: segs({ 1: 'completed', 2: 'completed' }) }));
     expect(r.action?.label).toBe('Start NC');
-    expect(r.repeat).toEqual({ segmentId: 'seg-2', label: 'Repeat CX' });
+    expect(r.repeat).toEqual({
+      segmentId: 'seg-2',
+      takeKey: `seg-2#${startedAt(2)}`,
+      label: 'Repeat CX',
+    });
     expect(advanceSlot(input({ segments: segs({ 1: 'completed' }) })).repeat?.label).toBe('Repeat AC');
+  });
+
+  /**
+   * 🔴 **Each control's key comes from its own target's `actual_start`, and
+   * borrowing the other's is how it collapses.**
+   *
+   * In this state the two disagree about their object: the slot has moved on
+   * to `Start NC` while Repeat still points at the take that just ended. A
+   * repeat key built from the slot's take — which is null here, because
+   * nothing is running — is the same string every time the debate is between
+   * segments, so it is a value the state machine returns to, and a press is
+   * never given back once spent. `AdvanceSlot` would then refuse a second
+   * retake of a segment the moderator has already retaken once.
+   */
+  it('keys each target on its own take, not on the other\'s', () => {
+    const r = advanceSlot(input({ segments: segs({ 1: 'completed', 2: 'completed' }) }));
+    expect(r.action?.takeKey).toBe('seg-3#null');
+    expect(r.repeat?.takeKey).toBe(`seg-2#${startedAt(2)}`);
+    expect(r.repeat?.takeKey).not.toBe(r.action?.takeKey);
+  });
+
+  /**
+   * A take key moves on every transition into `active`, so the same segment
+   * repeated twice is two keys. This is the cycle `AdvanceSlot` walks through
+   * when a moderator retakes a segment that then also goes badly.
+   */
+  it('gives a repeated segment a new take key each time it runs', () => {
+    const first = advanceSlot(input({ segments: segs({ 1: 'completed' }) })).repeat;
+    // `repeat_segment` reuses the row and rewrites `actual_start`.
+    const retaken = segs({ 1: 'active' }).map((s) =>
+      s.id === 'seg-1' ? { ...s, actual_start: '2026-12-02T10:09:00Z' } : s,
+    );
+    const second = advanceSlot(input({ segments: retaken })).repeat;
+    // And the retake ends, which leaves `actual_start` where the retake put it.
+    const ended = retaken.map((s) => (s.id === 'seg-1' ? { ...s, status: 'completed' as const } : s));
+    const third = advanceSlot(input({ segments: ended })).repeat;
+
+    expect(first?.segmentId).toBe('seg-1');
+    expect(second?.segmentId).toBe('seg-1');
+    expect(third?.segmentId).toBe('seg-1');
+    expect(second?.takeKey).not.toBe(first?.takeKey);
+    // 🔴 The key the first press was spent on never comes back.
+    expect(third?.takeKey).not.toBe(first?.takeKey);
+    expect(third?.takeKey).toBe(second?.takeKey);
+  });
+
+  /**
+   * An `upcoming` segment is never a repeat target, but a *completed* one
+   * with no `actual_start` is reachable in the data. It keys like any other
+   * missing start, and the only way out of that state writes `actual_start`,
+   * so the key still cannot recur.
+   */
+  it('keys a completed segment that never recorded a start', () => {
+    const segments = segs({ 1: 'completed' }).map((s) =>
+      s.id === 'seg-1' ? { ...s, actual_start: null } : s,
+    );
+    expect(advanceSlot(input({ segments })).repeat).toEqual({
+      segmentId: 'seg-1',
+      takeKey: 'seg-1#null',
+      label: 'Repeat AC',
+    });
   });
   it('offers no repeat to a debater', () => {
     expect(advanceSlot(input({ ...asAff, segments: segs({ 1: 'active' }) })).repeat).toBeNull();

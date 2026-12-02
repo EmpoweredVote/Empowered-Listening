@@ -2,7 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { authFetch } from '@/lib/auth/client-session';
-import type { SlotAction } from '@/lib/debate/advance-slot';
+import type { SlotAction, SlotDecision } from '@/lib/debate/advance-slot';
 
 /**
  * The control at the right-hand end of the segment rail that advances the
@@ -21,27 +21,18 @@ import type { SlotAction } from '@/lib/debate/advance-slot';
  */
 export interface AdvanceSlotProps {
   debateId: string;
-  /** The one thing available now, or null. Null renders no button. */
-  action: SlotAction | null;
   /**
-   * Identifies the *take*, not the segment — what a press is remembered
-   * against — built by the caller as `${segment.id}#${segment.actual_start}`.
-   * Null when nothing is running.
+   * The one thing available now, or null. Null renders no button.
    *
-   * 🔴 These are different things and the difference is load-bearing.
-   * `listening.repeat_segment` reuses the row: it rewrites `status`,
-   * `end_time` and `actual_start` and leaves the id alone. Keyed on the
-   * segment id, a speaker who ended a bad take with "I'm finished" could not
-   * end the retake — and a retake is precisely the thing that person needs to
-   * end. `actual_start` is the one column that moves on every transition into
-   * `active` and at no other time.
-   *
-   * A null here falls back to the action's own segment id, which is still
-   * spent for its own segment and merely blind to a repeat: it degrades to
-   * the old bug rather than to a control that could re-arm under a press in
-   * flight.
+   * 🔴 It carries its own `takeKey` — what a press on it is remembered
+   * against — and so does `repeat`. There is deliberately no `takeKey` prop
+   * here: the two controls can point at different segments, and a key
+   * borrowed from the other collapses to a string the debate returns to
+   * between segments, which spends a press for ever. `advanceSlot` builds
+   * each from its own target's `actual_start`, which is the only column that
+   * moves on every transition into `active`.
    */
-  takeKey: string | null;
+  action: SlotAction | null;
   /**
    * Moderator only; null hides it. Decided upstream because its target can
    * differ from the primary action's — once a segment completes the slot
@@ -49,7 +40,7 @@ export interface AdvanceSlotProps {
    * which is the moment a moderator most wants a retake. That is why it names
    * its object: `Repeat AC`, not `Repeat`.
    */
-  repeat: { segmentId: string; label: string } | null;
+  repeat: SlotDecision['repeat'];
 }
 
 /**
@@ -141,18 +132,15 @@ function usePress(debateId: string) {
   };
 }
 
-export function AdvanceSlot({ debateId, action, takeKey, repeat }: AdvanceSlotProps) {
+export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
   const primary = usePress(debateId);
   const retake = usePress(debateId);
 
-  // The take the primary press is remembered against, falling back to the
-  // segment itself when nothing is running (a `start`, whose segment has no
-  // `actual_start` yet).
-  const actionKey = action ? (takeKey ?? action.segmentId) : null;
-  // Repeat's own take. Its target can differ from the primary's, and a
-  // successful repeat rewrites that segment's `actual_start` — so the take key
-  // moves with it and the control comes back for the retake it just made.
-  const repeatKey = repeat ? `repeat:${repeat.segmentId}#${takeKey ?? ''}` : null;
+  // Each control's key is its own target's, straight off the decision. Neither
+  // is derived here and neither is borrowed from the other — see
+  // `takeKeyFor` in `lib/debate/advance-slot.ts` for why that matters.
+  const actionKey = action?.takeKey ?? null;
+  const repeatKey = repeat?.takeKey ?? null;
 
   const actionBusy = primary.busyOn(actionKey);
   const repeatBusy = retake.busyOn(repeatKey);
