@@ -8,6 +8,16 @@ interface TranscriptSelectionPopupProps {
   token: string;
   /** The transcript panel's scroll container — selections outside it are ignored. */
   containerRef: React.RefObject<HTMLDivElement | null>;
+  /**
+   * Called when this component starts or stops holding the transcript still.
+   *
+   * 🔴 The panel must not scroll itself while someone is working in it. A
+   * selection in progress loses its text when the view moves under the cursor,
+   * and the popup — which dismisses on the container's `scroll` event, because
+   * it is `position: fixed` — is destroyed by the panel's own auto-scroll.
+   * See `lib/transcript/auto-scroll.ts`.
+   */
+  onHoldChange?: (held: boolean) => void;
 }
 
 interface PopupState {
@@ -47,10 +57,42 @@ export function TranscriptSelectionPopup({
   debateId,
   token,
   containerRef,
+  onHoldChange,
 }: TranscriptSelectionPopupProps) {
   const [popup, setPopup] = useState<PopupState | null>(null);
   const [saving, setSaving] = useState(false);
   const popupRef = useRef<HTMLButtonElement>(null);
+  /** The pointer is down inside the transcript — a selection is being dragged. */
+  const [dragging, setDragging] = useState(false);
+
+  // The transcript is held still from the moment a drag starts in it until the
+  // popup it raised is used or dismissed. A drag is the half the popup cannot
+  // see: by the time it exists, the text has already moved.
+  useEffect(() => {
+    onHoldChange?.(dragging || popup !== null);
+  }, [dragging, popup, onHoldChange]);
+
+  // Released on unmount, so a panel cannot be left frozen by a popup that
+  // disappeared with its speaker.
+  useEffect(() => () => onHoldChange?.(false), [onHoldChange]);
+
+  useEffect(() => {
+    function onPointerDown(event: MouseEvent) {
+      const container = containerRef.current;
+      const target = event.target as Node | null;
+      if (container && target && container.contains(target)) setDragging(true);
+    }
+    function onPointerUp() {
+      setDragging(false);
+    }
+
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('mouseup', onPointerUp);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('mouseup', onPointerUp);
+    };
+  }, [containerRef]);
 
   // --- Raise the popup on a selection inside the transcript container ---
   useEffect(() => {

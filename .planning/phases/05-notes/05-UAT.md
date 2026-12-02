@@ -216,3 +216,126 @@ Note for whoever picks that up: `complete()` is *correct* in
 `lib/debate/teardown.ts`, where the stream really did ingest and
 `findLiveStreamRecording` later reads its `recent_asset_ids`. Only the
 segment-route rollback should delete.
+
+---
+
+# Sitting 2 — 2026-12-02, against `9a8cecf` / `a89c70e`
+
+Two people (moderator + affirmative), negative seat deliberately unclaimed.
+Three debates were started; the first died, the second ran complete, the third
+settled every open check.
+
+## Result: B1, B2 and B3 all PASS
+
+These three had never run in the app's history. They ran here, on production,
+with the server doing the work.
+
+### B1 — the bonus pool depletes · PASS
+
+Debate `e373b429-bbd0-4644-b028-47ea4a533234`, segment 1: allocated 360s, ran
+388s, `bonus_seconds_used = 28`. Speaker pool 60 → 32. **First non-zero charge
+ever recorded in a real debate.** Invariant `bonus_time_seconds +
+SUM(bonus_seconds_used) = 60` held exactly.
+
+### B2 — segments expire on the server · PASS
+
+Debate `66cb04ce-1881-483b-b741-966e8cd2695d`, segment 7: `end_time`
+03:51:07.953, `actual_end` 03:51:07.982 — **29 milliseconds**. Not reachable by
+a human click. Segment 5 in the same debate ended at `end_time` + exactly the
+speaker's remaining pool. Both ran with nobody touching the controls, and the
+moderator's tab was backgrounded through the end of segment 5.
+
+### B3 — the pool does not refill between segments · PASS
+
+Debate `66cb04ce`, one speaker, one pool, three segments:
+
+| segment | allocated | ran | overran | charged | pool after |
+|---|---|---|---|---|---|
+| 1 — AC | 360s | 397s | 37.4s | 38 | 60 → 22 |
+| 5 — 1AR | 240s | 262s | 22.03s | 22 | 22 → 0 |
+| 7 — 2AR | 180s | 180s | 0.029s | 0 | 0 |
+
+Segment 5 auto-ended after **exactly the 22 seconds that were left**, not a
+fresh 60. Segment 7 got no bonus window at all. Final state: pool 0, charged
+60, invariant 60. Before PR #75 segment 5 would have handed out another full
+minute.
+
+## Also verified
+
+- **#132 / #133 — quoted notes anchor correctly.** Two notes on `66cb04ce`: one
+  anchored, `debate_time_mmss = 04:28`, its source transcript row also `04:28`;
+  one unanchored from a live-arriving row, still carrying `05:26`. That second
+  case is exactly the gap #133 was opened for.
+- **The moderator is transcribed.** 60 and 98 rows across the two complete
+  debates. On the morning sitting of 2026-12-01 the moderator produced zero
+  rows, which is what motivated the whole tile-controls rework.
+- **Transcript grouping (#98) holds.** Rows read as clauses and sentences, one
+  speaker heading per utterance. Not one-word rows.
+- **Egress → Mux end to end.** Both complete debates started egress, Mux went
+  `active`, and left `ready` assets (1307s and the second debate's). Teardown
+  released egress and returned both live streams to `idle` each time.
+
+## Still unverified after this sitting
+
+Not failures — never exercised, because the sitting had two people and spent
+its time on the timer checks.
+
+- **Check 2 / check 5 (observer half)** — a signed-in non-participant's notes
+  panel. Needs an account with no seat.
+- **Checks 1 and 3** — rebuttal checklist present for both speakers, absent for
+  the moderator. Only one speaker seat was filled.
+- **R2** — a clean console across three tabs for a whole debate.
+- **Export PDF** — not opened.
+
+## R1 — transcript readability: evidence gathered, decision outstanding
+
+Grouping works. Readability is a separate question and the sitting produced the
+evidence for it:
+
+> k well it is like a five to ten second delay right okay it is at least yeah
+> transcript but yeah it still just says connecting the stream what happens if
+> i refresh oh if i refresh it
+
+`punctuate` and `smart_format` are off by deliberate decision — the transcript
+is a verbatim civic record and nothing rewrites a speaker's words
+(`utterance-buffer.ts`). The consequence is unpunctuated 40-word blocks. That
+is a product decision between verbatim-and-hard-to-read and
+punctuated-and-slightly-rewritten, and it is **not** a bug. Left open.
+
+`endpointing: 500` is not the problem — the boundaries fall in sensible places.
+
+## Bugs found and fixed during the sitting
+
+Seven PRs, all merged and deployed within the sitting:
+
+| PR | What it fixed |
+|---|---|
+| #142 | Tile menu rendered off the top of the viewport; mute button opened a menu instead of muting |
+| #143 | A refused device switch said nothing, reading as a dead button |
+| #144 | 🔴 An unclaimed seat threw from `applySegmentMicPermissions` and killed the egress, transcription worker, expiry timer and realtime notification for the whole segment |
+| #145 | `hls.startLoad()` cannot recover a manifest that never parsed — the player sat on "Connecting to stream…" until a reload |
+| #146 | Speakers had no camera toggle; the camera handler swallowed its own failure |
+| #147 | A refused device switch left LiveKit's capture default pointing at the failed device, changing the speaker's microphone one segment later |
+
+#144 is the one worth remembering: **one empty seat silently disabled video,
+transcription, the expiry timer and live updates**, while `startSegment` had
+already committed so the debate advanced looking healthy. It would hit any
+debate where a speaker is late, drops, or reloads at the wrong moment.
+
+## Open, filed, not started
+
+- **#136** — a speaker ending their own segment. Decided during this sitting:
+  **end only**, the moderator still starts the next one; auto-advance is a
+  possible later direction, so the build must not make it expensive.
+- **#148** — a speaker seeing their own remaining bonus time, tracked per
+  speaker. Raised while watching a segment run into bonus with nobody able to
+  tell how much was left.
+- **Transcript selection vs. auto-scroll.** Selecting a line while someone is
+  speaking loses the "+ Rebuttal" button: a new chunk arrives, the panel
+  auto-scrolls, and `TranscriptSelectionPopup`'s `scroll` listener dismisses
+  the popup. Works fine when nobody is talking. Check 7 is therefore a
+  **partial pass** — the mechanism works, but not while it is needed.
+- **Device contention is environmental.** Andrews could not switch camera or
+  microphone with Google Meet open; with Meet closed the switcher worked. Most
+  webcams cannot be opened twice on Windows. This is why #135 was filed in the
+  first place.

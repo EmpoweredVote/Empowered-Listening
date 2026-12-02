@@ -252,6 +252,34 @@ describe('TileControls', () => {
     expect(document.body.querySelector('[data-testid="device-error"]')).toBeNull();
   });
 
+  /**
+   * 🔴 Reported 2026-12-02: the control read "Mute" on green and "Unmute" on
+   * grey — the word described the action, the colour described the state, and
+   * the reader had to reconcile the two mid-debate. The icon now says what the
+   * colour says.
+   */
+  it('draws the microphone differently when it is off', () => {
+    const live = renderControls({ isMuted: false });
+    const liveStrokes = live.querySelectorAll('svg path').length;
+    act(() => root!.unmount());
+    container!.remove();
+
+    const muted = renderControls({ isMuted: true });
+    const mutedStrokes = muted.querySelectorAll('svg path').length;
+    expect(mutedStrokes).toBeGreaterThan(liveStrokes);
+  });
+
+  /** Colour alone is not a signal, so the state is in the name too. */
+  it('says whether the microphone is on or off in its accessible name', () => {
+    const el = renderControls({ isMuted: true, selfMuted: true });
+    expect(muteButton(el)?.getAttribute('aria-label') ?? '').toMatch(/microphone is off/i);
+    act(() => root!.unmount());
+    container!.remove();
+
+    const live = renderControls({ isMuted: false });
+    expect(muteButton(live)?.getAttribute('aria-label') ?? '').toMatch(/microphone is on/i);
+  });
+
   it('closes the menu on Escape', () => {
     openMenu(renderControls());
     expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
