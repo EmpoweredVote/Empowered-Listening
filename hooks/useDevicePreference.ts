@@ -9,6 +9,7 @@ import {
   resolveDeviceId,
   toDeviceOptions,
   applyDeviceSelection,
+  deviceSwitchFailureMessage,
   type DeviceOption,
 } from '@/lib/debate/device-preference';
 
@@ -28,6 +29,8 @@ export interface DevicePreferenceState {
   selectedVideoId: string | null;
   selectMicrophone: (deviceId: string) => Promise<void>;
   selectCamera: (deviceId: string) => Promise<void>;
+  /** Set when the last switch was refused, so the menu can say why. */
+  switchError: string | null;
 }
 
 /** `navigator.mediaDevices` is undefined on insecure origins and in SSR. */
@@ -52,6 +55,7 @@ export function useDevicePreference(): DevicePreferenceState {
   // The selector reads the latest saved value without taking it as a
   // dependency, so choosing a microphone does not rebuild the camera selector.
   const savedRef = useRef(saved);
+  const [switchError, setSwitchError] = useState<string | null>(null);
 
   const enumerate = useCallback(() => {
     const md = mediaDevices();
@@ -94,13 +98,25 @@ export function useDevicePreference(): DevicePreferenceState {
 
   const select = useCallback(
     async (kind: 'audioinput' | 'videoinput', deviceId: string) => {
+      setSwitchError(null);
       // `null` means "system default": clear the saved choice rather than
       // asking the room for a device by that name.
       const took = deviceId === SYSTEM_DEFAULT || (await applyDeviceSelection(room, kind, deviceId));
       // A refused switch must not be recorded as a selection — that would
       // move the radio to a device the room is not using and save it for
       // next time.
-      if (!took) return;
+      //
+      // 🔴 But it must not be silent either. livekit-client restarts the
+      // track before it can tell whether it got the device asked for, so a
+      // refusal still flashes the picture; without a message that reads as a
+      // button that does nothing. Reported live on 2026-12-01.
+      if (!took) {
+        setSwitchError(deviceSwitchFailureMessage(kind));
+        // The refusal itself can change what is attached — a device that went
+        // away, or one another app just grabbed.
+        enumerate();
+        return;
+      }
 
       const chosen = deviceId === SYSTEM_DEFAULT ? null : deviceId;
       const next =
@@ -128,5 +144,6 @@ export function useDevicePreference(): DevicePreferenceState {
     selectedVideoId: resolveDeviceId(saved.videoDeviceId, cameras),
     selectMicrophone: (deviceId: string) => select('audioinput', deviceId),
     selectCamera: (deviceId: string) => select('videoinput', deviceId),
+    switchError,
   };
 }
