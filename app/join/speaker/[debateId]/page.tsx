@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { DesktopGate } from '@/components/desktop-gate/DesktopGate';
+import { isSeatOnDebate } from '@/lib/debate/joinable';
 import { getPool } from '@/lib/db/pool';
 import { SpeakerJoinClient } from './SpeakerJoinClient';
 
@@ -40,6 +41,11 @@ export default async function SpeakerJoinPage(props: {
     ]),
   ]);
   if (rows.length !== 3) notFound();
+  // 🔴 The seat is the only thing that says who the viewer is — see
+  // `isSeatOnDebate`. A `?s=` naming no seat on this debate renders a room for
+  // a seat nobody holds, which costs a moderator their entire run of show in
+  // silence and lets anyone hide the tile carrying their own mic and camera.
+  if (!isSeatOnDebate(speakerId, rows)) notFound();
 
   const speakers = rows.map(r => ({
     id: r.id,

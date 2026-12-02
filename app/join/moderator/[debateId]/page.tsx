@@ -1,6 +1,7 @@
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { DesktopGate } from '@/components/desktop-gate/DesktopGate';
+import { isSeatOnDebate } from '@/lib/debate/joinable';
 import { getPool } from '@/lib/db/pool';
 import { ModeratorJoinClient } from './ModeratorJoinClient';
 
@@ -40,6 +41,11 @@ export default async function ModeratorJoinPage(props: {
     ]),
   ]);
   if (rows.length !== 3) notFound();
+  // 🔴 The seat is the only thing that says who the viewer is — see
+  // `isSeatOnDebate`. This is the page where getting it wrong costs most: a
+  // moderator whose `?s=` names any other seat loses Start, End, Repeat, Prep
+  // and End debate, with nothing on the page saying so.
+  if (!isSeatOnDebate(speakerId, rows)) notFound();
 
   const speakers = rows.map(r => ({
     id: r.id,
