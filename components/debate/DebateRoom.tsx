@@ -285,7 +285,18 @@ export function DebateRoom({
       video
       options={options}
       data-lk-theme="default"
-      className="h-screen bg-slate-950"
+      // 🔴 Inline, not `h-screen`. `useLiveKitRoom` puts `lk-room-container`
+      // on this same element, and `@livekit/components-styles` — imported at
+      // the top of this file — defines `.lk-room-container { height: 100% }`.
+      // One class each, so source order decides, and Next serves the LiveKit
+      // sheet after the Tailwind one: `h-screen` loses. `height: 100%` against
+      // a `<body>` with no height is `auto`, so the room grows with the
+      // transcript, every `h-full` beneath it collapses, and the footer that
+      // holds "I'm finished" ends up thousands of pixels down the page. That
+      // is what happened in the 2026-12-02 sitting. An inline style is the
+      // only declaration no stylesheet can reach.
+      style={{ height: '100dvh' }}
+      className="bg-slate-950"
     >
       <RoomAudioRenderer />
       <InnerRoom debateId={debateId} speakers={speakers} speakerId={speakerId} topic={topic} />

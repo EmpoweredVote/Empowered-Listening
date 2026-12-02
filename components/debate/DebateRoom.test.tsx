@@ -24,7 +24,21 @@ import { useNotesStore } from '@/store/notesStore';
 // LiveKit is stood in for: the room is a passthrough and nobody but the viewer
 // is connected. SpeakerTile and TileControls render for real underneath.
 vi.mock('@livekit/components-react', () => ({
-  LiveKitRoom: (props: { children?: unknown }) => props.children,
+  // Faithful in the one way this file depends on: the real `LiveKitRoom` is
+  // `createElement('div', htmlProps, …)` — it renders ONE div and spreads
+  // whatever layout props it was handed onto it. The height test below needs
+  // that element to exist.
+  LiveKitRoom: ({
+    children,
+    token: _token,
+    serverUrl: _serverUrl,
+    connect: _connect,
+    video: _video,
+    options: _options,
+    ...html
+  }: Record<string, unknown> & { children?: React.ReactNode }) => (
+    <div data-lk-room {...(html as React.HTMLAttributes<HTMLDivElement>)}>{children}</div>
+  ),
   RoomAudioRenderer: () => null,
   useRemoteParticipants: () => [],
   useLocalParticipant: () => ({
@@ -300,5 +314,34 @@ describe('DebateRoom — the cockpit mounted', () => {
     seed({ status: 'live', segments: [completedSegment()] });
     const el = render();
     expect(el.querySelector('a[href="/debates/deb-1"]')).toBeNull();
+  });
+
+  /**
+   * 🔴 The room's height cannot be a utility class.
+   *
+   * `@livekit/components-styles`, imported at the top of DebateRoom, carries
+   * `.lk-room-container { height: 100% }`, and `useLiveKitRoom` puts that
+   * class on the same element as ours. Both selectors are one class, so the
+   * cascade is decided by source order — and Next serves the LiveKit sheet
+   * AFTER the Tailwind one. `h-screen` loses, `height: 100%` resolves against
+   * a `<body>` with no height, and the room becomes `auto`: the page then
+   * grows with the transcript and every `h-full` beneath it collapses.
+   *
+   * Measured in Edge at 1512×900 with 200 transcript lines: document height
+   * 13812px against a 808px viewport, the footer's End control 13808px down,
+   * and the transcript's own scroller never engaging. Setting the height
+   * inline instead was 808px and no page scroll.
+   *
+   * jsdom applies no stylesheets, so this asserts the shape of the fix rather
+   * than the geometry: the height is on the element, where no stylesheet can
+   * reach it. The browser harness is the geometry proof.
+   */
+  it('sets the room height inline, where a later stylesheet cannot override it', () => {
+    seed({ status: 'live', segments: [activeSegment()] });
+    const el = render();
+
+    const room = el.querySelector('[data-lk-room]') as HTMLElement | null;
+    expect(room).not.toBeNull();
+    expect(room!.style.height).not.toBe('');
   });
 });
