@@ -204,10 +204,36 @@ describe('DebateRoom — the cockpit mounted', () => {
     // Inside the stage, not above the page — and for a speaker, not only for
     // the moderator: a speaker needs to know the other side has arrived too.
     expect(stage!.querySelector('[data-waiting-room]')).not.toBeNull();
-    expect(el.querySelector('[data-stage]')).toBeNull();
+    // Beside the tiles, not instead of them — see below.
+    expect(el.querySelector('[data-stage]')).not.toBeNull();
 
     expect(q(el, '[data-zone="transcript"]')!.getAttribute('data-collapsed')).toBe('false');
     expect(q(el, '[data-zone="notes"]')!.getAttribute('data-collapsed')).toBe('false');
+  });
+
+  /**
+   * The fix for "nobody has a mic, camera or self-view until segment 1 starts".
+   * The waiting room once replaced the stage, and `TileControls` — the only
+   * mic, camera and device UI in the app, and the only place a refused device
+   * says so — lives on the viewer's own tile. Removing the tile removed all of
+   * it, for the whole of the window in which people are checking their setup.
+   */
+  it('gives every seat its own tile, mic and camera before kickoff', () => {
+    seed({ status: 'scheduled' });
+    const el = render();
+    const stage = q(el, '[data-zone="stage"]')!;
+
+    for (const seat of SEATS) {
+      expect(stage.querySelector(`[data-seat-id="${seat.id}"]`)).not.toBeNull();
+    }
+
+    // The viewer's own tile carries the controls; nobody else's does.
+    const own = stage.querySelector('[data-seat-id="spk-aff"]')!;
+    expect(own.querySelector('[data-testid="toggle-mute"]')).not.toBeNull();
+    expect(own.querySelector('[data-testid="open-devices"]')).not.toBeNull();
+    expect(
+      stage.querySelector('[data-seat-id="spk-neg"]')!.querySelector('[data-testid="toggle-mute"]'),
+    ).toBeNull();
   });
 
   it('keeps tiles, transcript and notes on a completed debate, with no End control', () => {

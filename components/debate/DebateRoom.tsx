@@ -150,10 +150,21 @@ function InnerRoom({
       allocated_seconds: s.allocated_seconds,
     }));
 
-  // Before the first segment the stage holds the waiting room instead of the
+  // Before the first segment the stage carries the waiting room *above* the
   // tiles, for every seat — a speaker needs to know the other side has arrived
   // as much as the moderator does. A debate with no store row yet reads
   // 'scheduled', so this is also what shows before the snapshot lands.
+  //
+  // 🔴 **The tiles render before kickoff too, and that is not cosmetic.**
+  // `TileControls` — the mute button, the camera toggle, the device pickers and
+  // the "your browser refused the microphone" message — lives on the viewer's
+  // own tile and is the only such control in the app. The waiting room briefly
+  // replaced the stage outright, which meant nobody could see themselves, mute
+  // themselves, pick a camera or find out that a device had failed until the
+  // moderator pressed Start. That is the first ten minutes of every sitting,
+  // and exactly the window in which a device problem is worth finding. If the
+  // waiting room ever moves back into the stage's place, the mic and camera
+  // have to move with it.
   //
   // A *completed* debate keeps its tiles: the page stays useful afterwards
   // rather than collapsing, and the control bar's End is already gone because
@@ -172,11 +183,15 @@ function InnerRoom({
       stage={
         // No scroller here: the focusable zone in `CockpitShell` is the
         // scrolling element, so that `V` lands somewhere the arrow keys work.
-        <div className="h-full p-2">
-          {beforeKickoff ? (
-            <WaitingRoom speakers={speakers} />
-          ) : cancelled ? (
-            <section className="mx-auto w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-4 text-slate-200">
+        <div
+          className="grid h-full min-h-0 gap-2 p-2"
+          // The waiting room takes what it needs; the tiles take the rest and
+          // no more, so the stage's height cap still holds (see `CockpitStage`).
+          style={{ gridTemplateRows: beforeKickoff ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)' }}
+        >
+          {beforeKickoff && <WaitingRoom speakers={speakers} />}
+          {cancelled ? (
+            <section className="mx-auto w-full max-w-md self-start rounded-lg border border-slate-700 bg-slate-900 p-4 text-slate-200">
               <h2 className="text-sm font-semibold text-slate-100">This debate was cancelled</h2>
               <p className="mt-1 text-sm text-slate-400">
                 Nothing more will be recorded. The transcript and any notes you took are still
