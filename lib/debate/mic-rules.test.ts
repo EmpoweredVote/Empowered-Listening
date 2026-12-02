@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { shouldPublishMic, nextSelfMuted, isSilentOnOwnSegment } from './mic-rules';
+import {
+  shouldPublishMic,
+  nextSelfMuted,
+  isSilentOnOwnSegment,
+  mediaStartFailureMessage,
+} from './mic-rules';
 
 const base = {
   segmentStatus: 'active',
@@ -122,5 +127,46 @@ describe('isSilentOnOwnSegment', () => {
 
   it('stays quiet when the floor is not yours', () => {
     expect(isSilentOnOwnSegment({ scheduleWantsMe: false, micLive: false })).toBe(false);
+  });
+});
+
+/**
+ * 🔴 Both controls discarded their rejection with `void`, so a device the
+ * browser refused produced no log, no message and no change. Reported live on
+ * 2026-12-02 twice: a mute button that would not unmute, and a camera that
+ * would not switch off. The browser's exception names are the only signal
+ * available, and they are precise.
+ */
+describe('mediaStartFailureMessage', () => {
+  const asError = (name: string) => Object.assign(new Error(name), { name });
+
+  it('blames another app when the device is already held', () => {
+    expect(mediaStartFailureMessage('camera', asError('NotReadableError'))).toMatch(
+      /in use by another app/i,
+    );
+  });
+
+  it('names the device it is talking about', () => {
+    expect(mediaStartFailureMessage('camera', asError('NotReadableError'))).toMatch(/camera/i);
+    expect(mediaStartFailureMessage('microphone', asError('NotReadableError'))).toMatch(
+      /microphone/i,
+    );
+  });
+
+  it('points at the address bar when the browser is blocking it', () => {
+    expect(mediaStartFailureMessage('microphone', asError('NotAllowedError'))).toMatch(
+      /address bar/i,
+    );
+  });
+
+  it('says it is missing when the device is gone', () => {
+    expect(mediaStartFailureMessage('camera', asError('NotFoundError'))).toMatch(/no camera/i);
+  });
+
+  /** An unrecognised failure still has to say something useful. */
+  it('falls back to something actionable', () => {
+    const message = mediaStartFailureMessage('camera', asError('WeirdUnknownError'));
+    expect(message).toMatch(/camera/i);
+    expect(message.length).toBeGreaterThan(10);
   });
 });

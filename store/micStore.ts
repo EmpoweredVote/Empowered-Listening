@@ -22,8 +22,8 @@ interface MicState {
    * microphone, nothing was logged, nothing was shown, and the button simply
    * appeared not to work.
    */
-  micError: string | null;
-  setMicError: (message: string | null) => void;
+  deviceError: string | null;
+  setDeviceError: (message: string | null) => void;
 }
 
 export const useMicStore = create<MicState>(set => ({
@@ -34,6 +34,6 @@ export const useMicStore = create<MicState>(set => ({
       selfMuted: muted,
       mutedInSegmentId: muted ? (activeSegmentId ?? null) : null,
     }),
-  micError: null,
-  setMicError: message => set({ micError: message }),
+  deviceError: null,
+  setDeviceError: message => set({ deviceError: message }),
 }));
