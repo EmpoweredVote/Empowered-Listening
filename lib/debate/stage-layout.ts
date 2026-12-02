@@ -7,6 +7,12 @@
  * holds the floor is featured: the viewer is watching the person they are about
  * to answer. A viewer can also drop any feed they do not want to watch.
  *
+ * 🔴 During cross-examination the floor belongs to both debaters, so "whoever
+ * holds the floor" is ambiguous and the tie is broken **away from the viewer**:
+ * each debater sees the other, and the moderator sees the affirmative. What a
+ * debater needs to look at while questioning or being questioned is the person
+ * on the other side of it.
+ *
  * 🔴 A viewer's own tile can never be hidden. `TileControls` lives on it and is
  * the only microphone and camera control on the page. Hide it and someone is
  * muted, or on camera, with no way to change either. That is the whole reason
@@ -69,14 +75,34 @@ export function stageLayout(input: {
     return { visible: shown.map(s => s.id), hidden, featured: null };
   }
 
-  // Who the floor belongs to. During CX both debaters speak and the moderator
-  // never holds the floor, so the first debater in stage order stands for it.
+  // Who the floor belongs to. During CX that is both debaters at once.
   const holders = floorRole === 'both' ? ['affirmative', 'negative'] : [floorRole];
   const isDebater = (role: string) => role === 'affirmative' || role === 'negative';
-  // Hiding the floor-holder promotes someone instead of leaving `featured`
-  // pointing at a tile that is not there: a debater first, anyone otherwise.
+  const candidates = shown.filter(s => holders.includes(s.role));
+
+  // 🔴 A floor-holder who is not the viewer, first. This only ever bites during
+  // cross-examination, and there it bit hard: `wide` is an exact match against
+  // the viewer's role (see `DebateRoom`), and `'both'` equals nobody's role, so
+  // during CX *every* seat gets the narrow featured stage. Featuring the first
+  // floor-holder in stage order then handed the affirmative a mirror — in both
+  // CX segments, since the affirmative questions in one and answers in the
+  // other. The one phase of a debate that is actually a dialogue was the phase
+  // where half the room watched themselves.
+  //
+  // Everything after the first `??` is today's behaviour, unchanged:
+  //   - `candidates[0]` — every floor-holder on the stage is the viewer. Either
+  //     the viewer holds the floor alone and `wide` should have been true (if it
+  //     was not, this preserves exactly what used to happen), or this is CX and
+  //     the viewer has hidden the other debater's feed, in which case there is
+  //     nobody else holding the floor to feature.
+  //   - the last two — the floor-holder is hidden, so promote someone rather
+  //     than leave `featured` pointing at a tile that is not on the stage: a
+  //     debater first, anyone otherwise.
   const featuredSeat =
-    shown.find(s => holders.includes(s.role)) ?? shown.find(s => isDebater(s.role)) ?? shown[0];
+    candidates.find(s => s.id !== mySeatId) ??
+    candidates[0] ??
+    shown.find(s => isDebater(s.role)) ??
+    shown[0];
 
   return {
     visible: [featuredSeat.id, ...shown.filter(s => s.id !== featuredSeat.id).map(s => s.id)],

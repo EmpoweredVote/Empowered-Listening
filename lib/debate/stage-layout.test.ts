@@ -37,6 +37,52 @@ describe('stageLayout', () => {
     expect(l.visible[0]).toBe('a');
   });
 
+  /**
+   * 🔴 During CX the floor is `'both'`, which equals nobody's role, so `wide`
+   * is false for every seat and all three get the featured stage. Featuring the
+   * first floor-holder in stage order gave the affirmative a mirror in *both*
+   * CX segments — the one phase that is a dialogue was the phase where half the
+   * room watched themselves.
+   */
+  it('features the other debater during CX, never the viewer themselves', () => {
+    const aff = layout({ wide: false, floorRole: 'both', mySeatId: 'a' });
+    expect(aff.featured).toBe('n');
+    expect(aff.visible[0]).toBe('n');
+
+    const neg = layout({ wide: false, floorRole: 'both', mySeatId: 'n' });
+    expect(neg.featured).toBe('a');
+    expect(neg.visible[0]).toBe('a');
+  });
+
+  /** The moderator holds no floor, so the tie-break leaves them where they were. */
+  it('still features the affirmative for the moderator and for a seatless viewer during CX', () => {
+    expect(layout({ wide: false, floorRole: 'both', mySeatId: 'm' }).featured).toBe('a');
+    expect(layout({ wide: false, floorRole: 'both', mySeatId: null }).featured).toBe('a');
+  });
+
+  /**
+   * The only remaining floor-holder is the viewer: during CX they have dropped
+   * the other debater's feed. There is nobody else holding the floor to show,
+   * so this falls back to exactly what it did before.
+   */
+  it('features the viewer during CX when they have hidden the other debater', () => {
+    const l = layout({ wide: false, floorRole: 'both', mySeatId: 'a', hidden: ['n'] });
+    expect(l.featured).toBe('a');
+    expect(l.visible).not.toContain('n');
+  });
+
+  /**
+   * Outside CX a sole floor-holder is `wide` and never reaches the featuring
+   * branch. If it ever does — an unreadable seat falls back to
+   * `viewerRole: 'moderator'` in `DebateRoom`, so `wide` can be false for a
+   * viewer who does hold the floor — the old behaviour is preserved.
+   */
+  it('features the sole floor-holder even when that is the viewer, outside CX', () => {
+    const l = layout({ wide: false, floorRole: 'affirmative', mySeatId: 'a' });
+    expect(l.featured).toBe('a');
+    expect(l.visible[0]).toBe('a');
+  });
+
   it('puts a hidden seat in hidden and not in visible', () => {
     const l = layout({ hidden: ['m'] });
     expect(l.hidden).toEqual(['m']);

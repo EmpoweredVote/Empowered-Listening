@@ -263,6 +263,12 @@ either is fine:
    derived from stage width again, and cross-examination is exactly when a
    debater needs to see the person questioning them. Also press `V` and then
    the arrow keys: if a scrollbar did appear, the arrows must move it.
+
+   **And check who is in the big tile during each CX:** the affirmative must
+   see the **negative** and the negative must see the **affirmative** — each
+   debater looking at the other, not at themselves. The moderator sees the
+   affirmative. This is the same check in both CX segments, and getting a
+   mirror in either one is a failure.
 10. **Affirmative talks for ~60–90 seconds in full sentences**, with natural
     pauses. Not single words, not a monologue without breath. This is the R1
     evidence: `endpointing: 500` decides where one transcript row ends and the
