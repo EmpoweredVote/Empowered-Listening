@@ -1,0 +1,333 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { CockpitHeader } from './CockpitHeader';
+import { bonusPools } from '@/lib/debate/bonus-pools';
+import { serverNow } from '@/lib/debate/clock';
+import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate/cockpit-focus';
+import { segmentRailItems } from '@/lib/debate/segment-rail';
+import { LD_SEGMENTS } from '@/lib/debate/segments';
+import { segmentTimerState, type SegmentTimerState } from '@/lib/debate/timer-state';
+import { useDebateStore } from '@/store/debateStore';
+
+/**
+ * The speaker cockpit: one page carrying the video tiles, the live transcript
+ * and the speaker's notes, so nobody debates out of two browser tabs.
+ *
+ * This is the shell. It owns exactly two pieces of state — the single 200ms
+ * tick and the panel override — and everything it renders is presentational.
+ *
+ * 🔴 One tick, not four. `CockpitHeader`, `SegmentRail` and `BonusPools` take
+ * already-computed props and run no interval of their own. Four components each
+ * reading the clock on their own schedule is how two readouts of the same
+ * segment end up a second apart on one screen, and a speaker paces what they
+ * say by whichever one they are looking at.
+ *
+ * 🔴 The clock is `serverNow()`, never `Date.now()`. `end_time` is written by
+ * Postgres, so a browser whose clock is wrong counts down to the wrong moment.
+ * Timers are server-authoritative throughout: everything here renders, nothing
+ * here enforces. The server ends segments (`lib/debate/expiry-registry.ts`).
+ *
+ * There is deliberately no HLS player on this page. The video arrives as the
+ * `stage` prop; a later task hands it the live LiveKit room.
+ */
+
+/** The two zones that fold. The stage never does — the video is the point. */
+type FoldableZone = 'transcript' | 'notes';
+
+/** Width of a folded zone's rail. Wide enough for a vertical label and a toggle. */
+const RAIL_WIDTH = '2.75rem';
+
+/**
+ * The frame around the whole page carries the segment clock, so a speaker
+ * reading their notes still sees the state in their peripheral vision.
+ */
+const FRAME_TONE: Record<SegmentTimerState, string> = {
+  normal: 'border-slate-800',
+  warning: 'border-amber-400',
+  red_mode: 'border-red-600',
+  expired: 'border-red-500',
+};
+
+export interface CockpitShellProps {
+  viewerRole: 'affirmative' | 'negative' | 'moderator';
+  mySpeakerId: string | null;
+  topic: string | null;
+  stage: ReactNode;
+  transcript: ReactNode;
+  /** NotesPanel for a debater, RunOfShow for the moderator. */
+  aside: ReactNode;
+  asideLabel: string;
+  controls: ReactNode;
+}
+
+export function CockpitShell({
+  viewerRole,
+  mySpeakerId,
+  topic,
+  stage,
+  transcript,
+  aside,
+  asideLabel,
+  controls,
+}: CockpitShellProps) {
+  const activeSegment = useDebateStore(s => s.getActiveSegment());
+  const segments = useDebateStore(s => s.segments);
+  const speakers = useDebateStore(s => s.speakers);
+
+  // The override is written on toggle and never cleared. `resolveCockpitPanels`
+  // compares its phaseKey and ignores a stale one, which keeps staleness a pure
+  // comparison instead of an effect racing the segment it is reacting to.
+  const [override, setOverride] = useState<PanelOverride | null>(null);
+
+  // The single tick. Nothing below this line starts another one.
+  const [, forceTick] = useState(0);
+  useEffect(() => {
+    const iv = setInterval(() => forceTick(n => n + 1), 200);
+    return () => clearInterval(iv);
+  }, []);
+
+  const stageRef = useRef<HTMLElement>(null);
+  const transcriptRef = useRef<HTMLElement>(null);
+  const notesRef = useRef<HTMLElement>(null);
+
+  const segmentStatus = activeSegment?.status ?? null;
+  const activeSegmentId = activeSegment?.id ?? null;
+
+  const panels = resolveCockpitPanels({
+    viewerRole,
+    segmentType: activeSegment?.segment_type ?? null,
+    segmentStatus,
+    activeSegmentId,
+    override,
+  });
+
+  const setZoneOpen = useCallback(
+    (name: FoldableZone, open: boolean) => {
+      const key = phaseKey(activeSegmentId, segmentStatus);
+      setOverride(prev => {
+        // An override from an earlier phase says nothing about this one, so it
+        // is replaced rather than extended — the other zone falls back to its
+        // default for the phase now running.
+        const base: PanelOverride =
+          prev && prev.phaseKey === key ? prev : { phaseKey: key, transcript: null, notes: null };
+        return { ...base, [name]: open };
+      });
+    },
+    [activeSegmentId, segmentStatus],
+  );
+
+  // Keyboard shortcuts, same convention as the observer page's DesktopLayout:
+  // bound on `document` and skipped whenever the event came from somewhere the
+  // viewer is typing — without that guard a speaker mid-note jumps out of it.
+  useEffect(() => {
+    function handleKey(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target instanceof HTMLElement && e.target.isContentEditable)
+      ) {
+        return;
+      }
+
+      switch (e.key.toLowerCase()) {
+        case 'v':
+          stageRef.current?.focus();
+          break;
+        case 't':
+          // Expand first: a zone that is focused while folded is a trap, since
+          // the viewer is now typing into something they cannot see.
+          if (!panels.transcript) setZoneOpen('transcript', true);
+          transcriptRef.current?.focus();
+          break;
+        case 'n':
+          if (!panels.notes) setZoneOpen('notes', true);
+          notesRef.current?.focus();
+          break;
+        default:
+          return;
+      }
+    }
+
+    document.addEventListener('keydown', handleKey);
+    return () => document.removeEventListener('keydown', handleKey);
+  }, [panels.transcript, panels.notes, setZoneOpen]);
+
+  // --- the tick's single clock read ----------------------------------------
+  const nowMs = serverNow();
+  const remainingMs = useDebateStore.getState().computeRemainingMs();
+  const totalMs = (activeSegment?.allocated_seconds ?? 0) * 1000;
+  const timerState = segmentTimerState({ remainingMs, totalMs, segmentStatus });
+
+  // Signed, so the header can count up past the deadline. `computeRemainingMs`
+  // clamps at zero (it also drives the countdown everywhere else), and the
+  // overrun is exactly what the server charges to the speaker's bonus pool.
+  const endMs = activeSegment?.end_time ? Date.parse(activeSegment.end_time) : NaN;
+  const clockMs: number | null = !activeSegment
+    ? null
+    : activeSegment.status === 'paused'
+      ? // The clock is frozen during prep; show what it was frozen at.
+        (activeSegment.paused_remaining_seconds ?? 0) * 1000
+      : Number.isFinite(endMs)
+        ? endMs - nowMs
+        : null;
+
+  const railItems = segmentRailItems(Object.values(segments));
+  const pools = bonusPools({
+    speakers: Object.values(speakers),
+    activeSegment: activeSegment
+      ? {
+          speaker_id: activeSegment.speaker_id,
+          status: activeSegment.status,
+          end_time: activeSegment.end_time,
+        }
+      : null,
+    nowMs,
+  });
+  const segmentLabel =
+    LD_SEGMENTS.find(s => s.segmentType === activeSegment?.segment_type)?.displayName ?? null;
+
+  const gridTemplateColumns = [
+    'minmax(0, 1fr)',
+    panels.transcript ? 'minmax(18rem, 26rem)' : RAIL_WIDTH,
+    panels.notes ? 'minmax(16rem, 24rem)' : RAIL_WIDTH,
+  ].join(' ');
+
+  return (
+    <div
+      data-timer-state={timerState}
+      className={`relative flex h-full min-h-0 flex-col border-4 bg-slate-950 text-slate-100 ${FRAME_TONE[timerState]}`}
+    >
+      {timerState === 'expired' && (
+        // `motion-safe:` compiles to @media (prefers-reduced-motion: no-preference),
+        // so the pulse simply does not exist for anyone who asked for less motion.
+        // The red frame underneath still carries the state without it.
+        <div
+          data-expired-pulse
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-10 border-4 border-red-500 motion-safe:animate-pulse"
+        />
+      )}
+
+      <CockpitHeader
+        topic={topic}
+        railItems={railItems}
+        pools={pools}
+        mySpeakerId={mySpeakerId}
+        segmentLabel={segmentLabel}
+        clockMs={clockMs}
+        timerState={timerState}
+      />
+
+      <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>
+        <section
+          ref={stageRef}
+          tabIndex={0}
+          data-zone="stage"
+          aria-label="Video"
+          className="min-w-0 overflow-hidden bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+        >
+          {stage}
+        </section>
+
+        <CockpitZone
+          name="transcript"
+          label="Transcript"
+          open={panels.transcript}
+          onToggle={() => setZoneOpen('transcript', !panels.transcript)}
+          zoneRef={transcriptRef}
+        >
+          {transcript}
+        </CockpitZone>
+
+        <CockpitZone
+          name="notes"
+          label={asideLabel}
+          open={panels.notes}
+          onToggle={() => setZoneOpen('notes', !panels.notes)}
+          zoneRef={notesRef}
+        >
+          {aside}
+        </CockpitZone>
+      </div>
+
+      <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-800 px-4 py-2">
+        <div className="flex items-center gap-2">{controls}</div>
+        <div className="text-xs text-slate-500">
+          Shortcuts: V video &middot; T transcript &middot; N {asideLabel.toLowerCase()}
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+/**
+ * One collapsible zone.
+ *
+ * 🔴 A folded zone stays in the document. It narrows to a rail carrying its
+ * label and its toggle, so it is always one click away, and its children stay
+ * mounted and clipped rather than unmounted or `display: none` — a half-typed
+ * note must survive the fold.
+ */
+function CockpitZone({
+  name,
+  label,
+  open,
+  onToggle,
+  zoneRef,
+  children,
+}: {
+  name: FoldableZone;
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  zoneRef: RefObject<HTMLElement | null>;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      ref={zoneRef}
+      tabIndex={0}
+      data-zone={name}
+      data-collapsed={open ? 'false' : 'true'}
+      aria-label={label}
+      className="flex min-w-0 flex-col overflow-hidden border-l border-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+    >
+      <div
+        className={
+          open
+            ? 'flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-2 py-1'
+            : 'flex flex-1 flex-col items-center gap-2 py-2'
+        }
+      >
+        <span
+          className={`text-xs uppercase tracking-wide text-slate-400 ${
+            open ? 'truncate' : '[writing-mode:vertical-rl]'
+          }`}
+        >
+          {label}
+        </span>
+        <button
+          type="button"
+          data-zone-toggle={name}
+          aria-expanded={open}
+          aria-label={`${open ? 'Collapse' : 'Expand'} ${label}`}
+          onClick={onToggle}
+          className="rounded px-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+        >
+          {open ? '›' : '‹'}
+        </button>
+      </div>
+
+      {/* Clipped to nothing when folded, never removed: React keeps the subtree
+          mounted and the DOM keeps whatever was typed into it. */}
+      <div
+        aria-hidden={open ? undefined : 'true'}
+        className={open ? 'min-h-0 flex-1 overflow-hidden' : 'h-0 w-0 overflow-hidden opacity-0'}
+      >
+        {children}
+      </div>
+    </section>
+  );
+}
