@@ -93,7 +93,7 @@ export function CockpitHeader({
                 {segmentLabel ?? 'Segment'} {clock}
               </span>
               <span className="text-xs uppercase tracking-wide text-sky-300">Prep</span>
-              <span data-prep-clock className="font-mono text-3xl tabular-nums text-sky-300">
+              <span data-prep-clock className="font-mono text-4xl tabular-nums text-sky-300">
                 {formatMMSS(prepMs)}
               </span>
             </>
@@ -104,7 +104,7 @@ export function CockpitHeader({
               </span>
               <span
                 data-segment-clock
-                className={`font-mono text-3xl tabular-nums ${CLOCK_TONE[timerState]}`}
+                className={`font-mono text-4xl tabular-nums ${CLOCK_TONE[timerState]}`}
               >
                 {clock}
               </span>
