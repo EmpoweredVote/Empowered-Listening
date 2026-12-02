@@ -42,6 +42,32 @@ describe('canEndSegment', () => {
     expect(canEndSegment({ segment: null, speakers: SPEAKERS, userId: 'u-mod' })).toBe(false);
   });
 
+  /**
+   * The whole reason `EndSegmentSeat` carries both `id` and `user_id`: one
+   * account can hold two seats in a debate, and the floor belongs to a seat.
+   * Matching on `user_id` alone would authorise the wrong one's turn.
+   */
+  it('does not authorise a second seat held by the same account', () => {
+    const twoSeats = [
+      { id: 's-aff', user_id: 'u-both', role: 'affirmative' },
+      { id: 's-neg', user_id: 'u-both', role: 'negative' },
+    ];
+    expect(
+      canEndSegment({
+        segment: { speaker_id: 's-aff', status: 'active' },
+        speakers: twoSeats,
+        userId: 'u-both',
+      }),
+    ).toBe(true);
+    expect(
+      canEndSegment({
+        segment: { speaker_id: 's-other', status: 'active' },
+        speakers: twoSeats,
+        userId: 'u-both',
+      }),
+    ).toBe(false);
+  });
+
   /** Review Focus 1. An unclaimed seat has a null user_id and must not match a null caller. */
   it('does not match an unclaimed seat against a missing user id', () => {
     expect(canEndSegment({

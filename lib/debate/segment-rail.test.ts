@@ -14,6 +14,7 @@ function rows(): Row[] {
     segment_type: s.segmentType,
     sequence_order: s.sequenceOrder,
     allocated_seconds: s.allocatedSeconds,
+    bonus_seconds_used: 0,
     actual_start: null,
     actual_end: null,
     status: 'upcoming',
@@ -35,10 +36,10 @@ describe('segmentRailItems', () => {
     expect(segmentRailItems(r)[0].elapsedSeconds).toBe(301);
   });
 
-  it('flags a completed segment that ran past its allotment, and not one that came in under', () => {
+  it('flags a completed segment that cost its speaker bonus time, and not one that did not', () => {
     const r = rows();
-    r[0] = { ...r[0], status: 'completed', actual_start: at(0), actual_end: at(390) }; // 360 allotted
-    r[1] = { ...r[1], status: 'completed', actual_start: at(390), actual_end: at(390 + 150) }; // 180 allotted
+    r[0] = { ...r[0], status: 'completed', bonus_seconds_used: 30, actual_start: at(0), actual_end: at(390) };
+    r[1] = { ...r[1], status: 'completed', actual_start: at(390), actual_end: at(390 + 150) };
     const items = segmentRailItems(r);
     expect(items[0].overran).toBe(true);
     expect(items[0].phase).toBe('done');
@@ -51,6 +52,29 @@ describe('segmentRailItems', () => {
     expect(segmentRailItems(r)[0].overran).toBe(false);
   });
 
+  /**
+   * `start_prep_time` pauses an already-active segment, so prep sits inside
+   * the wall-clock window. The elapsed figure says so — it is wall-clock and
+   * says it is — but the red emphasis must not, because the rail's claim for
+   * it is that the difference came out of a bonus pool, and prep costs that
+   * pool nothing.
+   */
+  it('does not flag a segment that ran long only because prep was taken inside it', () => {
+    const r = rows();
+    // 360 allotted, 90 seconds of prep in the middle, no bonus time charged.
+    r[0] = { ...r[0], status: 'completed', bonus_seconds_used: 0, actual_start: at(0), actual_end: at(450) };
+    const item = segmentRailItems(r)[0];
+    expect(item.elapsedSeconds).toBe(450);
+    expect(item.overran).toBe(false);
+  });
+
+  /** `repeat_segment` refunds the whole charge, so a discarded take goes quiet. */
+  it('stops flagging a segment whose charge was handed back', () => {
+    const r = rows();
+    r[0] = { ...r[0], status: 'completed', bonus_seconds_used: 0, actual_start: at(0), actual_end: at(390) };
+    expect(segmentRailItems(r)[0].overran).toBe(false);
+  });
+
   it('marks the active segment as now with no elapsed time, so the row does not jump', () => {
     const r = rows();
     r[0] = { ...r[0], status: 'completed', actual_start: at(0), actual_end: at(360) };
@@ -59,6 +83,23 @@ describe('segmentRailItems', () => {
     expect(item.phase).toBe('now');
     expect(item.elapsedSeconds).toBeNull();
     expect(item.overran).toBe(false);
+  });
+
+  /**
+   * A controller ruling with nothing pinning it, in the module whose whole job
+   * is the rail: prep pauses the segment that is running, and that segment is
+   * still the one the rail points at. Reading `paused` as anything else leaves
+   * the rail with no current segment for the whole of prep.
+   */
+  it('keeps a paused segment as the current one, because prep has not moved it', () => {
+    const r = rows();
+    r[0] = { ...r[0], status: 'completed', actual_start: at(0), actual_end: at(360) };
+    r[1] = { ...r[1], status: 'paused', actual_start: at(360) };
+    const items = segmentRailItems(r);
+    expect(items[1].phase).toBe('now');
+    expect(items[1].elapsedSeconds).toBeNull();
+    // And it is the only one: nothing else may claim to be current.
+    expect(items.filter(i => i.phase === 'now')).toHaveLength(1);
   });
 
   it('marks an upcoming segment as upcoming with no elapsed time', () => {

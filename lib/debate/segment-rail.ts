@@ -7,8 +7,13 @@ export interface RailItem {
   /** From LD_SEGMENTS. Names the direction of each CX, which `abbreviation` cannot. */
   displayName: string;
   allocatedSeconds: number;
-  /** Completed segments only; `null` while running, upcoming, or untimed. */
+  /**
+   * Wall-clock time the segment ran, completed segments only; `null` while
+   * running, upcoming, or untimed. Prep taken mid-segment is inside this
+   * window — see `overran`.
+   */
   elapsedSeconds: number | null;
+  /** Whether this segment cost its speaker bonus time. See the module header. */
   overran: boolean;
   phase: 'done' | 'now' | 'upcoming';
   side: LDSpeakerRole;
@@ -19,6 +24,8 @@ interface RailSegmentRow {
   segment_type: string;
   sequence_order: number;
   allocated_seconds: number;
+  /** What `listening.charge_segment_overrun` took off the speaker's pool. */
+  bonus_seconds_used: number;
   actual_start: string | null;
   actual_end: string | null;
   status: string;
@@ -37,9 +44,19 @@ interface RailSegmentRow {
  * only what a segment cost once it is settled. When a completed row is missing
  * `actual_start` the duration is unknowable, so it is `null` rather than `NaN`.
  *
- * `overran` compares the rounded elapsed time with the allotment, because that
- * overrun is what `end_segment` charges to the speaker's bonus pool; a segment
- * that used exactly its allotment cost the pool nothing.
+ * 🔴 **`overran` is `bonus_seconds_used > 0`, not `elapsed > allocated`.** The
+ * rail's stated meaning for the red figure is "the difference came out of
+ * someone's bonus pool", and those two tests disagree whenever a segment is
+ * paused: `start_prep_time` pauses an already-active segment, so up to four
+ * minutes of prep sit *inside* `actual_end − actual_start` while the clock is
+ * stopped and the pool is untouched. A segment with 90 seconds of prep in it
+ * read as 90 seconds over, in bold red, beside a pool readout correctly showing
+ * nothing spent. The elapsed figure stays wall-clock — that is what it says it
+ * is — and only the emphasis moves to the thing it claims to mean.
+ *
+ * `bonus_seconds_used` accumulates rather than being assigned, and
+ * `repeat_segment` hands the whole charge back when a take is discarded, so a
+ * discarded take correctly stops being red.
  *
  * A paused segment is still the current one, so it reads as `now`.
  */
@@ -70,7 +87,9 @@ export function segmentRailItems(segments: RailSegmentRow[]): RailItem[] {
       displayName: canonical.displayName,
       allocatedSeconds: row.allocated_seconds,
       elapsedSeconds,
-      overran: elapsedSeconds !== null && elapsedSeconds > row.allocated_seconds,
+      // Only a finished segment reports a cost, for the same reason it only
+      // reports an elapsed time: a running one is still spending.
+      overran: phase === 'done' && (row.bonus_seconds_used ?? 0) > 0,
       phase,
       side: canonical.activeSpeakerRole,
     });
