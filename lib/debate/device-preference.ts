@@ -93,6 +93,8 @@ export interface DeviceSwitchable {
     deviceId: string,
     exact?: boolean,
   ) => Promise<boolean>;
+  /** The device the room is capturing from right now, when it knows. */
+  getActiveDevice?: (kind: MediaDeviceKind) => string | undefined;
 }
 
 /**
@@ -116,11 +118,50 @@ export async function applyDeviceSelection(
   deviceId: string,
 ): Promise<boolean> {
   if (!room) return false;
+
+  // Captured before the attempt, because the attempt overwrites it.
+  const previous = room.getActiveDevice?.(kind);
+
   try {
-    return await room.switchActiveDevice(kind, deviceId, false);
+    const took = await room.switchActiveDevice(kind, deviceId, false);
+    if (!took) await rollBackDevice(room, kind, previous, deviceId);
+    return took;
   } catch (err) {
+    // A throw IS rolled back by livekit-client itself, so there is nothing to
+    // undo here — only to report.
     console.error('[devices] switching device failed:', err);
     return false;
+  }
+}
+
+/**
+ * Put the room back on the device it was using before a refused switch.
+ *
+ * 🔴 livekit-client writes the requested id into its capture defaults
+ * *before* attempting the switch, and restores it only if the attempt throws.
+ * A switch that merely returns `false` — which is what happens when the
+ * browser hands back a different device than the one asked for — leaves the
+ * capture default pointing at a device that does not work. The live track
+ * keeps running on the old one, so nothing looks wrong, until the next
+ * republish acquires against the stale default. Reported live on 2026-12-02
+ * as a microphone that changed between segments, long after the click.
+ */
+async function rollBackDevice(
+  room: DeviceSwitchable,
+  kind: 'audioinput' | 'videoinput',
+  previous: string | undefined,
+  refused: string,
+): Promise<void> {
+  // Nothing to go back to, or the room was already on the refused device and
+  // asking again would just repeat the failure.
+  if (!previous || previous === refused) return;
+
+  try {
+    await room.switchActiveDevice(kind, previous, false);
+  } catch (err) {
+    // The original refusal is what the caller needs to hear about; a failed
+    // rollback must not replace it.
+    console.error('[devices] restoring the previous device failed:', err);
   }
 }
 
