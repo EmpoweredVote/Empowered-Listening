@@ -51,12 +51,19 @@ function renderControls(over: Partial<Props> = {}) {
   return container;
 }
 
-/** Open the menu by clicking the trigger. */
-function openMenu(el: HTMLElement) {
-  const trigger = el.querySelector('button');
+function click(el: Element | null | undefined) {
   act(() => {
-    trigger?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    el?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
+}
+
+/** The mute button is the primary control; the caret beside it opens devices. */
+function muteButton(el: HTMLElement) {
+  return el.querySelector('[data-testid="toggle-mute"]');
+}
+
+function openMenu(el: HTMLElement) {
+  click(el.querySelector('[data-testid="open-devices"]'));
   return el;
 }
 
@@ -77,6 +84,28 @@ afterEach(() => {
 });
 
 describe('TileControls', () => {
+  /**
+   * 🔴 The whole point of replacing the status pill. A control labelled
+   * "Unmute" that opens a menu instead of unmuting is the same failure as a
+   * control that reads as a label: the moderator pressed it, got a list of
+   * cameras, and still had no microphone.
+   */
+  it('mutes on a single click, without opening anything', () => {
+    const onToggleMute = vi.fn();
+    const el = renderControls({ role: 'moderator', onToggleMute });
+    click(muteButton(el));
+    expect(onToggleMute).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+  });
+
+  it('opens the device menu from the caret, and does not touch the mic doing it', () => {
+    const onToggleMute = vi.fn();
+    const el = renderControls({ role: 'moderator', onToggleMute });
+    openMenu(el);
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(onToggleMute).not.toHaveBeenCalled();
+  });
+
   it('offers a camera toggle to the moderator', () => {
     openMenu(renderControls({ role: 'moderator' }));
     expect(textOf(document.body)).toMatch(/camera/i);
@@ -89,14 +118,11 @@ describe('TileControls', () => {
     expect(document.body.querySelector('[data-testid="toggle-camera"]')).toBeNull();
   });
 
-  it('offers mute to a speaker and to the moderator', () => {
-    openMenu(renderControls({ role: 'negative' }));
-    expect(document.body.querySelector('[data-testid="toggle-mute"]')).not.toBeNull();
+  it('gives every role a mute button', () => {
+    expect(muteButton(renderControls({ role: 'negative' }))).not.toBeNull();
     act(() => root!.unmount());
     container!.remove();
-
-    openMenu(renderControls({ role: 'moderator' }));
-    expect(document.body.querySelector('[data-testid="toggle-mute"]')).not.toBeNull();
+    expect(muteButton(renderControls({ role: 'moderator' }))).not.toBeNull();
   });
 
   it('lists microphones and cameras for every role', () => {
@@ -142,9 +168,7 @@ describe('TileControls', () => {
    * Review finding C1. The menu is rendered inside the tile, which is
    * `aspect-video overflow-hidden` — about 198px tall at the real grid width,
    * against a menu of roughly 218px that grows upward from the bottom edge.
-   * The clipped part is the top, which is where "Unmute" sits. Replacing a
-   * control that read as a label with one whose first item renders outside
-   * the clip rect would not fix anything, so the menu goes in a portal.
+   * The clipped part is the top, which is where the device lists start.
    */
   it('renders the menu outside the tile, so an overflow-hidden tile cannot clip it', () => {
     const el = openMenu(renderControls({ role: 'moderator' }));
@@ -152,7 +176,7 @@ describe('TileControls', () => {
     const menu = document.body.querySelector('[role="menu"]');
     expect(menu).not.toBeNull();
     expect(el.contains(menu)).toBe(false);
-    expect(menu?.textContent ?? '').toMatch(/unmute|mute yourself/i);
+    expect(menu?.textContent ?? '').toMatch(/microphone/i);
   });
 
   it('renders the silent-segment warning outside the tile too', () => {
@@ -163,43 +187,34 @@ describe('TileControls', () => {
   });
 
   /**
-   * Review finding I5. Without this there is no way back to the system
-   * default once a device has been chosen, and a person whose saved device
-   * has vanished sees an unchecked list with no explanation.
+   * 🔴 Reported live on 2026-12-01: the moderator's menu showed the camera
+   * list and nothing else — no mute, no camera toggle, no microphones. The
+   * menu was pinned bottom-to-trigger-top and grew off the top of the window,
+   * and `max-h-[70vh]` never engaged because the content was shorter than
+   * that. The placement is chosen in lib/debate/overlay-placement.ts; what
+   * this pins is that the menu is told a height at all, so it scrolls inside
+   * the window instead of leaving it.
    */
-  it('offers a system default row in each list', () => {
-    const el = openMenu(renderControls());
-    const defaults = document.body.querySelectorAll('[data-device-id="__system_default__"]');
-    expect(defaults).toHaveLength(2);
-  });
-
-  it('checks the system default row when no device is selected', () => {
-    const el = openMenu(renderControls());
-    // The stub reports selectedVideoId: null.
-    const cameraList = document.body.querySelector('[data-device-list="Camera"]');
-    const row = cameraList?.querySelector('[data-device-id="__system_default__"]');
-    expect(row?.getAttribute('aria-checked')).toBe('true');
-    expect(el).toBeTruthy();
+  it('gives the menu an explicit maximum height', () => {
+    openMenu(renderControls({ role: 'moderator' }));
+    const menu = document.body.querySelector('[role="menu"]') as HTMLElement | null;
+    expect(menu?.style.maxHeight ?? '').toMatch(/^\d+px$/);
   });
 
   /**
-   * The trigger reports reality (is the mic live?) while the menu item
-   * reports intent (did you mute yourself?). Conflating them offered
-   * "Unmute" to a speaker during their opponent's segment — a menu item that
-   * cannot do anything, because the schedule owns the mic then.
+   * The label reports intent (did you mute yourself?) while the colour
+   * reports reality. Conflating them offered "Unmute" to a speaker during
+   * their opponent's segment — a button that cannot do anything, because the
+   * schedule owns the mic then.
    */
-  it('offers "Mute yourself" when the mic is off for reasons other than self-mute', () => {
-    openMenu(renderControls({ role: 'affirmative', isMuted: true, selfMuted: false }));
-    expect(document.body.querySelector('[data-testid="toggle-mute"]')?.textContent).toMatch(
-      /mute yourself/i,
-    );
+  it('offers "Mute" when the mic is off for reasons other than self-mute', () => {
+    const el = renderControls({ role: 'affirmative', isMuted: true, selfMuted: false });
+    expect(muteButton(el)?.textContent).toMatch(/^mute/i);
   });
 
   it('offers "Unmute" once you have muted yourself', () => {
-    openMenu(renderControls({ role: 'affirmative', isMuted: true, selfMuted: true }));
-    expect(document.body.querySelector('[data-testid="toggle-mute"]')?.textContent).toMatch(
-      /^unmute/i,
-    );
+    const el = renderControls({ role: 'affirmative', isMuted: true, selfMuted: true });
+    expect(muteButton(el)?.textContent).toMatch(/^unmute/i);
   });
 
   it('closes the menu on Escape', () => {

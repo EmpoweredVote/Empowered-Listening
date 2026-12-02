@@ -3,14 +3,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useDevicePreference, SYSTEM_DEFAULT } from '@/hooks/useDevicePreference';
+import { placeOverlay, type OverlayPlacement } from '@/lib/debate/overlay-placement';
 import type { SeatRole } from '@/lib/debate/user-role';
 import type { DeviceOption } from '@/lib/debate/device-preference';
 
 interface TileControlsProps {
   role: SeatRole;
-  /** Whether the microphone is actually off right now — reality, for the trigger. */
+  /** Whether the microphone is actually off right now — reality, for the colour. */
   isMuted: boolean;
-  /** Whether this person chose to mute — intent, for the menu item's wording. */
+  /** Whether this person chose to mute — intent, for the button's wording. */
   selfMuted: boolean;
   onToggleMute: () => void;
   cameraOn: boolean;
@@ -20,14 +21,16 @@ interface TileControlsProps {
 }
 
 /**
- * The controls on your own tile: mute, camera (moderator only) and the device
- * pickers.
+ * The controls on your own tile: a mute button, and a caret that opens the
+ * camera toggle and the device pickers.
  *
- * 🔴 This is a button that looks like a button, deliberately. The control it
- * replaces was a status pill with the same shape whether or not it was
- * interactive — the row did not jump, which was the point — and the result
- * was that the moderator ran a whole debate beside a mic toggle that read as
- * a label, producing zero transcript rows. Legibility beats a stable row.
+ * 🔴 The mute button mutes. It is not a menu trigger, and that is the whole
+ * design. The control it replaced was a status pill with the same shape
+ * whether or not it was interactive, and a moderator ran an entire debate
+ * beside it producing zero transcript rows. The first replacement made the
+ * same mistake one level in: a button reading "Unmute" that opened a menu,
+ * reported live on 2026-12-01 as "it doesn't allow me to mute". A control
+ * named for an action performs that action on one press.
  */
 export function TileControls({
   role,
@@ -40,8 +43,8 @@ export function TileControls({
 }: TileControlsProps) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const [anchor, setAnchor] = useState<{ bottom: number; right: number } | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const [placement, setPlacement] = useState<OverlayPlacement | null>(null);
   const { microphones, cameras, selectedAudioId, selectedVideoId, selectMicrophone, selectCamera } =
     useDevicePreference();
 
@@ -49,15 +52,21 @@ export function TileControls({
   // drives their own hardware throughout — gets a toggle for it.
   const canToggleCamera = role === 'moderator';
 
-  // Measure the trigger whenever an overlay is showing, and again if the
+  // Measure the control whenever an overlay is showing, and again if the
   // window moves under it. A portalled overlay has no layout relationship to
   // the tile, so it has to be told where the tile is.
   useEffect(() => {
     if (!open && !mutedOnOwnSegment) return;
 
     function measure() {
-      const rect = triggerRef.current?.getBoundingClientRect();
-      if (rect) setAnchor({ bottom: rect.top, right: rect.right });
+      const rect = wrapperRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPlacement(
+        placeOverlay(
+          { top: rect.top, bottom: rect.bottom, right: rect.right },
+          { width: window.innerWidth, height: window.innerHeight },
+        ),
+      );
     }
 
     measure();
@@ -75,13 +84,13 @@ export function TileControls({
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         setOpen(false);
-        triggerRef.current?.focus();
+        menuButtonRef.current?.focus();
       }
     }
     function onPointerDown(event: MouseEvent) {
       const target = event.target as Node | null;
       if (!target) return;
-      // The menu is portalled, so "inside" means the trigger or the menu —
+      // The menu is portalled, so "inside" means the controls or the menu —
       // a containment check on the wrapper alone would close it on its own
       // first click.
       if (wrapperRef.current?.contains(target)) return;
@@ -97,24 +106,29 @@ export function TileControls({
     };
   }, [open]);
 
-  // 🔴 Both overlays are portalled to the body and positioned with viewport
-  // coordinates. The tile they sit in is `aspect-video overflow-hidden` and
-  // only about 198px tall at the real grid width, so a menu rendered inside
-  // it was clipped — and the clipped part was the top, where "Unmute" lives.
-  // Replacing a control that read as a label with one whose first item is
-  // invisible would have fixed nothing.
-  const overlayPosition = anchor
-    ? { bottom: `${Math.max(8, window.innerHeight - anchor.bottom + 8)}px`, right: `${Math.max(8, window.innerWidth - anchor.right)}px` }
+  // 🔴 Both overlays are portalled to the body, and the side they open on is
+  // chosen rather than assumed. See lib/debate/overlay-placement.ts: these
+  // tiles are the first row of the grid, so there is usually less room above
+  // the control than the menu needs, and pinning the menu's bottom to the
+  // control's top sent its first half off the top of the window.
+  const overlayStyle = placement
+    ? {
+        ...(placement.top !== undefined ? { top: `${placement.top}px` } : {}),
+        ...(placement.bottom !== undefined ? { bottom: `${placement.bottom}px` } : {}),
+        right: `${placement.right}px`,
+      }
     : undefined;
 
+  const muteLabel = selfMuted ? 'Unmute' : 'Mute';
+
   return (
-    <div ref={wrapperRef} className="relative flex items-center gap-1">
+    <div ref={wrapperRef} className="flex items-center">
       {mutedOnOwnSegment &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             role="alert"
-            style={overlayPosition}
+            style={overlayStyle}
             className="fixed z-[60] w-max max-w-[18rem] rounded-md bg-red-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-red-300"
           >
             You are muted — nobody can hear you, and this is your segment.
@@ -123,13 +137,11 @@ export function TileControls({
         )}
 
       <button
-        ref={triggerRef}
         type="button"
-        onClick={() => setOpen(v => !v)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={isMuted ? 'Muted — open audio and video controls' : 'Open audio and video controls'}
-        className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white shadow-sm ring-1 transition ${
+        data-testid="toggle-mute"
+        onClick={onToggleMute}
+        aria-label={isMuted ? `${muteLabel} — your microphone is off` : `${muteLabel} — your microphone is on`}
+        className={`rounded-l-full px-2.5 py-1 text-xs font-medium text-white shadow-sm ring-1 transition ${
           mutedOnOwnSegment
             ? 'bg-red-600 ring-red-400 hover:bg-red-500'
             : isMuted
@@ -137,7 +149,25 @@ export function TileControls({
               : 'bg-emerald-600 ring-emerald-400 hover:bg-emerald-500'
         }`}
       >
-        {isMuted ? 'Unmute' : 'Mic on'}
+        {muteLabel}
+      </button>
+
+      <button
+        ref={menuButtonRef}
+        type="button"
+        data-testid="open-devices"
+        onClick={() => setOpen(v => !v)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="Microphone and camera settings"
+        className={`rounded-r-full border-l border-white/25 px-2 py-1 text-xs font-medium text-white shadow-sm ring-1 transition ${
+          mutedOnOwnSegment
+            ? 'bg-red-600 ring-red-400 hover:bg-red-500'
+            : isMuted
+              ? 'bg-slate-700 ring-slate-500 hover:bg-slate-600'
+              : 'bg-emerald-600 ring-emerald-400 hover:bg-emerald-500'
+        }`}
+      >
         <span aria-hidden="true">▾</span>
       </button>
 
@@ -145,17 +175,9 @@ export function TileControls({
         <div
           role="menu"
           data-tile-menu=""
-          style={overlayPosition}
-          className="fixed z-[60] max-h-[70vh] w-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 text-left shadow-xl"
+          style={{ ...overlayStyle, maxHeight: `${placement?.maxHeight ?? 0}px` }}
+          className="fixed z-[60] w-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-900 text-left shadow-xl"
         >
-          <MenuAction
-            testId="toggle-mute"
-            label={selfMuted ? 'Unmute' : 'Mute yourself'}
-            onClick={() => {
-              onToggleMute();
-              setOpen(false);
-            }}
-          />
           {canToggleCamera && (
             <MenuAction
               testId="toggle-camera"
@@ -228,7 +250,7 @@ function DeviceList({
   ];
 
   return (
-    <div className="border-t border-slate-800 py-1" data-device-list={heading}>
+    <div className="border-t border-slate-800 py-1 first:border-t-0" data-device-list={heading}>
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
         {heading}
       </p>
