@@ -23,12 +23,18 @@ import type { SegmentRow } from '@/lib/debate/transitions';
 export async function performSegmentEnd(args: {
   debateId: string;
   segmentId: string;
-  moderatorUserId: string;
+  /**
+   * Whoever is ending it. Not necessarily the moderator since #136 — a speaker
+   * may finish their own segment — so the SQL function's third parameter is
+   * `p_caller_user_id` and this one follows its name. The authorisation is the
+   * SQL's, not this function's: it is passed through, never trusted here.
+   */
+  callerUserId: string;
 }): Promise<SegmentRow> {
-  const { debateId, segmentId, moderatorUserId } = args;
+  const { debateId, segmentId, callerUserId } = args;
   const pool = getPool();
 
-  const segment = await endSegment({ debateId, segmentId, moderatorUserId });
+  const segment = await endSegment({ debateId, segmentId, callerUserId });
 
   // end_segment flips the debate to 'completed' when this was the last
   // segment. That is the only case where the debate's media should be

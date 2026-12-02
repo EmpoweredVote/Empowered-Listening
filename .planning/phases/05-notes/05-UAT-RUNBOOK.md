@@ -3,9 +3,9 @@ status: ready to run
 phase: 05-notes
 source: [05-UAT.md]
 created: 2026-11-19
-updated: 2026-12-01
-against_commit: b8e111e
-supersedes: the 2026-11-19 revision written against 33f5c2d
+updated: 2026-12-02
+against_commit: feat/speaker-cockpit (not yet on master)
+supersedes: the 2026-12-01 revision written against b8e111e
 ---
 
 # Three-person verification sitting — runbook
@@ -18,12 +18,23 @@ Read the "Pre-flight" section before the other two are on a call. The 17 Novembe
 attempt died in its first five minutes with two people waiting, and the only
 defence against that is one person proving the path alone first.
 
-> **This revision replaces the one written on 19 November against `33f5c2d`.**
-> Nine PRs have landed since, and the previous revision told you to expect
-> several things that are now fixed. If you have a printout or a tab open from
-> the old one, throw it away — §5, §6 and §7 were the worst of it, and acting on
-> them would have three people filing closed issues as findings. §10 lists every
-> change.
+> **This revision replaces the one written on 1 December against `b8e111e`.**
+> 🔴 **The two-tab setup it described no longer exists.** The speaker cockpit
+> puts the transcript, the notes panel and the rebuttal checklist on the
+> speaker's own page and the run of show on the moderator's, so nobody opens
+> `/debates/<debateId>` any more except an observer. About a third of the old
+> revision — the whole of its §2 "Each speaker runs two tabs", its echo warning,
+> its Tab B hazard, and the placement of checks 4, 6, 7 and the export — told
+> you to use a UI that is gone. If you have a printout from it, throw it away.
+> §10 lists every change.
+>
+> The 2 December sitting (sitting 2 in `05-UAT.md`) already closed **B1, B2 and
+> B3** and re-confirmed transcript grouping and the Mux pipeline. They are kept
+> below because this sitting is the first one on the cockpit and the timer
+> surfaces all moved, but a repeat pass on them is a confirmation, not a
+> discovery. What is genuinely unexercised is checks **1, 2, 3, 5 (observer
+> half), R2 and Export**, all of which need a third person — plus everything in
+> §4a, which has never been run at all.
 
 ---
 
@@ -40,13 +51,24 @@ Six checks are open, and every one of them is blocked on people, not on code:
 | **R2** | three tabs open through a whole debate | never run |
 | **B1** | a segment running into bonus time | needs a live segment |
 
-Two more are worth taking in the same sitting now that the code behind them has
-landed, and they cost nothing extra once seven segments are running anyway:
+B2 and B3 — a segment left to expire on its own, and a bonus pool that does not
+refill between segments — **passed on 2 December** and are repeated here only
+because every timer surface moved into the cockpit. They cost nothing extra once
+seven segments are running anyway.
 
-| Check | What it needs | Why now |
+**The cockpit itself has never been in front of anyone.** It is one commit old
+and nothing on its branch had rendered in a browser before this sitting, so
+these are new and they are the reason the sitting is worth holding again:
+
+| Check | What it needs | Why it's new |
 |---|---|---|
-| **B2** (new) | a segment left to expire on its own | PR #76 moved expiry to the server. Nothing has watched it fire in a real debate |
-| **B3** (new) | two segments by the same speaker, both overrunning | PR #75 made the bonus pool deplete. The pool must not refill between segments |
+| **S1** (new) | a speaker pressing "I'm finished" on their own segment | #136. End-only; the moderator still starts the next one |
+| **C1** (new) | every seat looking at the waiting room before kickoff | it used to be the moderator's alone |
+| **C2** (new) | the moderator switching Run of show ↔ Notes with a note half typed | the moderator's notes used to live in a second tab |
+| **C3** (new) | `V` / `T` / `N`, and folding a zone by its chevron | a folded zone must leave the tab order without losing what is typed in it |
+| **C4** (new) | watching the panels fold as the floor changes hands | the behaviour the whole design rests on |
+| **C5** (new) | the page after End debate | tiles, transcript and notes stay; "I'm finished" is gone |
+| **C6** (new) | one speaker taking prep, with everyone watching their header | nothing has ever exercised prep on the cockpit, and prep has no server-side expiry |
 
 R1 is still the one that matters most. PR #98 regroups transcript rows on
 `speech_final` and moves `endpointing` from 10ms to 500ms, and **no unit test can
@@ -81,24 +103,56 @@ a second account, never with a second tab.
 Speakers need **no special role** — `POST /api/debates/[debateId]/token` asks only
 for a valid token and an unclaimed seat. Only the moderator needs the grant.
 
-### Each speaker runs two tabs
+### Each seat runs one tab — the cockpit
 
-This is the detail most likely to derail the sitting, so settle it before the
-debate starts rather than during it:
+**This is the change that makes this revision necessary.** Until now a speaker
+ran a debate out of two tabs and had to remember to mute the second one. That
+is over: everything a speaker or a moderator needs is on the page their own
+join link opens.
 
-- **Tab A — the speaker room**, `/join/speaker/<debateId>?s=<speakerId>`.
-  Microphone, timer, the debate itself.
-- **Tab B — the observer page**, `/debates/<debateId>`. This is where the
-  transcript, the notes panel and the **rebuttal checklist** live. The speaker
-  room does not have them.
+- **A speaker opens `/join/speaker/<debateId>?s=<speakerId>` and nothing else.**
+  One page: the video tiles, the segment clock, both bonus pools, the live
+  transcript, and their notes with the **rebuttal checklist** inside them.
+- **The moderator opens `/join/moderator/<debateId>?s=<speakerId>` and nothing
+  else.** Same page, except the third zone is tabbed **Run of show | Notes**,
+  defaulting to Run of show — start, end, repeat, prep per speaker, end debate.
+- **`/debates/<debateId>` is for observers only now.** The "Open transcript &
+  notes ↗" link is gone from both rooms. A speaker or moderator who opens the
+  observer page is doing something this sitting is not testing, and will hear
+  themselves.
 
-Checks 4, 6 and 7 all happen in Tab B while the other person is speaking in Tab A.
+🔴 **Nobody in a seat opens the observer page.** That page plays the broadcast
+stream, and if video is working it will feed the other speaker's audio into
+your own microphone. The cockpit has no player and cannot echo — that is the
+point of it. If someone in a seat opens `/debates/<debateId>` out of habit,
+close it. An echo loop also poisons R1.
 
-🔴 **If video works this time, Tab B will play the other speaker's audio and
-feed it straight back into Tab A's microphone.** The old runbook promised the two
-tabs would not echo; that promise rested on the Mux pipeline being dead, and it
-may not be any more (§5). **Mute Tab B, or wear headphones.** An echo loop also
-poisons R1, which is the most valuable result in the sitting.
+**What the cockpit does on its own, that nobody has watched it do:**
+
+- Which panels are open follows **who holds the floor**. While you speak, the
+  transcript and notes fold to vertical rails and the tiles widen. While the
+  other side speaks, both come back. During cross-examination the transcript is
+  open and the notes are folded. During prep both are open. Clicking a chevron
+  overrides it until the next segment or prep boundary. **A zone that folds
+  while you are typing in it hands focus to the video**, so the rest of the
+  sentence does not land on the `V`/`T`/`N` shortcuts.
+- **The header carries two clocks, and only one of them moves at a time.**
+  Normally it is the segment clock, big. The moment a speaker takes prep that
+  clock freezes and drops to a small grey line showing what it stopped at, and
+  a blue **Prep** countdown takes the big slot. Nothing ends prep on the
+  server — the moderator does — so that countdown is the only thing on any
+  screen saying how much of the four minutes is left.
+- **The rail's red elapsed figure means bonus time was spent**, not "ran longer
+  than its allotment". A segment with prep taken inside it ran longer by the
+  clock and shows it, in plain type, because prep costs the pool nothing.
+- **A folded panel is still there.** It narrows to a labelled rail with a
+  chevron; a half-typed note survives the fold. `V`, `T` and `N` jump to the
+  video, the transcript and the third zone, and expand it first.
+- **The whole frame is the buzzer** — plain, amber at 25% left, red at 10%,
+  pulsing red past the deadline, on every seat at once.
+- **Any tile but your own can be dropped** with the eye control at its
+  top-left; it comes back as a chip above the stage. Your own tile keeps the
+  only mic and camera control on the page and cannot be hidden.
 
 ---
 
@@ -107,9 +161,23 @@ poisons R1, which is the most valuable result in the sitting.
 Do this **before** anyone else is on the call. Every step here is a step that has
 already failed once.
 
-1. **Health.** `https://listening.empowered.vote/api/health` returns 200 — and
-   now reports the commit that is serving. Confirm it matches `origin/master`
-   (`git rev-parse origin/master`). At the time of writing both are `b8e111e`.
+1. 🔴 **Health, and the right build.**
+   `https://listening.empowered.vote/api/health` returns 200 and reports the
+   commit that is serving.
+
+   **This revision tests the speaker cockpit, which is on
+   `feat/speaker-cockpit` and is not on `master`.** Confirm the serving commit
+   is the head of that branch (`git rev-parse feat/speaker-cockpit`, or
+   whatever commit its PR merged as, once it has merged).
+
+   **If the deploy is `master` and the cockpit's PR has not merged, the sitting
+   is off.** You would be looking at the two-tab build this runbook no longer
+   describes: **S1 and every one of C1–C6 would fail**, not because anything is
+   broken but because the code under test is not deployed, and checks 4, 6 and
+   7 would be run in the wrong place. Three people would lose an evening to it.
+   The quickest way to tell from the browser: open a speaker link and look for
+   the "Open transcript & notes ↗" button under the tiles. **If it is there,
+   that is the old build.** Stop and say so.
 2. **Sign in and create a debate** at `/moderator/new`. If this 403s, stop — the
    moderator gate is the 17 Nov failure and nothing after it will work. (It reads
    `public.user_roles` rather than the token, so a WorkOS sign-in is fine;
@@ -146,15 +214,47 @@ for the one segment reserved for B1/B2, which is left to run out. All seven
 segments still have to be *started and ended*; the transitions are what B1, B2
 and R2 are testing, not the talking.
 
-### Phase A — seats and roles (covers checks 1, 3)
+### Phase A — seats, roles and the cockpit itself (covers checks 1, 3, C1–C3)
 
 1. Chris sends each speaker their own link. Each opens it, signs in, lands in the
-   room. Confirm in the moderator panel that both seats show as claimed.
-2. Each speaker opens **Tab B**, `/debates/<debateId>`, and mutes it.
+   room. Confirm in the Run of show tab that both seats show as claimed.
+2. **C1 (new) — the waiting room, and the ten minutes before kickoff.** Before
+   anything starts, *every* seat sees the per-seat connected/waiting readout
+   **inside the video area**, not only the moderator. Both panel zones are open
+   beside it. As each person arrives their row flips to "Connected" on
+   everyone's screen. This used to be the moderator's alone, which is why
+   nobody else could tell whether the other side had turned up.
+
+   🔴 **And, before anyone presses Start, each of the three answers all four:**
+   - *Can you see yourself?* Your own tile is below the waiting-room card, with
+     your name on the picture.
+   - *Can you mute and unmute yourself?* The mic button is on your own tile, at
+     its bottom-right. Nobody else's tile has one.
+   - *Can you choose a camera and a microphone?* The caret beside the mic
+     button opens the device pickers. Switch camera and watch the picture
+     change.
+   - *Did anything refuse?* A browser that would not hand over the microphone
+     or the camera says so **on your own tile**, in words. If you see that
+     message, say so now — this is the whole reason to check before kickoff
+     rather than at the buzzer.
+
+   This is the window where a device problem is cheap. It is also the check
+   that catches a specific regression: the waiting room once replaced the
+   tiles entirely, which took the only mic, camera and device picker in the
+   app off the page until segment 1 started. **If you cannot find your own
+   tile here, stop and say so** — it is not a cosmetic difference.
 3. **Check 1** — each speaker sees "Rebuttal checklist" above "Other notes" in
-   Tab B. *Both* speakers, not just one.
-4. **Check 3** — Chris opens `/debates/<debateId>` too and sees a flat "Notes"
-   list, no checklist, no "+ Rebuttal" on hover.
+   their **own** third zone. *Both* speakers, not just one. This is the check
+   that proves the dual-issuer identity path resolved the seat; a speaker
+   silently classified as an observer loses the checklist and sees no error.
+4. **Check 3** — Chris switches the third zone to its **Notes** tab and sees a
+   flat "Notes" list, no checklist, no "+ Rebuttal" on hover. Then switches
+   back to Run of show. **Type half a note first and switch tabs twice** — it
+   must still be there (C2).
+5. **C3 (new) — the shortcuts and the folds.** On one speaker's page: press
+   `T`, then `N`, then `V`; each jumps to that zone and expands it if it was
+   folded. Click a chevron to fold the transcript, then click it back. Nothing
+   below the fold is reachable by Tab while it is folded.
 
 ### Phase B — the signed-in observer (covers checks 2, 5)
 
@@ -167,59 +267,184 @@ either is fine:
   `d72df79a-2bf5-400c-b134-fdb50b8d454a` works and needs no fixture. The notes
   panel behaves the same on a completed debate.
 
-5. **Check 2** — one flat notes list. No "Rebuttal checklist" heading, no
+6. **Check 2** — one flat notes list. No "Rebuttal checklist" heading, no
    "+ Rebuttal" on hover.
-6. **Check 5 (observer half)** — select text in a transcript line. **No popup.**
+7. **Check 5 (observer half)** — select text in a transcript line. **No popup.**
    The moderator half already passed on 18 Nov; repeat it here anyway, it costs
    ten seconds.
 
-### Phase C — the debate (covers checks 7, R1, B1, B2, B3, R2)
+### Phase C — the debate (covers checks 4, 6, 7, S1, C4, C5, C6, R1, B1, B2, B3, R2)
 
-7. Chris starts segment 1 (Affirmative Constructive). **Watch what happens to
+8. Chris starts segment 1 (Affirmative Constructive). **Watch what happens to
    video** — see §5. The transcription worker starts either way.
-8. **Affirmative talks for ~60–90 seconds in full sentences**, with natural
-   pauses. Not single words, not a monologue without breath. This is the R1
-   evidence: `endpointing: 500` decides where one transcript row ends and the
-   next begins, and only real speech tests it.
-9. **Check 7** — while the affirmative is still speaking, the **negative** selects
-   text in a transcript line **in Tab B as it arrives** and adds it to the
-   checklist. Expected: the note is created and there is **no 400 in the
-   console.** The ❝ quote marker may be absent on a live-arriving line — that is
-   correct, not a failure.
-10. **Watch the transcript panel as it fills.** This is R1's real answer. Rows
+9. **C4 (new) — focus follows the floor, and the tiles stay on screen.** The
+   moment segment 1 starts, the **affirmative's** transcript and notes zones
+   fold to rails and their tiles widen; the **negative's** stay open; the
+   **moderator's** stay open. Nobody's panels disappear — a folded one is a
+   labelled rail with a chevron. This is the single most visible behaviour of
+   the cockpit and nothing has watched it happen.
+
+   🔴 **Tile sizing, at a cross-examination segment, on a 1440×900 screen.**
+   This is the one condition that has to be checked at that size and at a CX,
+   because that is where the stage is widest and the arithmetic is worst.
+   **All three tiles must be visible at once without scrolling the stage** —
+   no part of any tile below the fold, and no scrollbar on the video area.
+   Check the same at 1920×1080 if someone has that screen. A featured tile
+   that pushes the other two off the bottom means tile height is being
+   derived from stage width again, and cross-examination is exactly when a
+   debater needs to see the person questioning them. Also press `V` and then
+   the arrow keys: if a scrollbar did appear, the arrows must move it.
+
+   **And check who is in the big tile during each CX:** the affirmative must
+   see the **negative** and the negative must see the **affirmative** — each
+   debater looking at the other, not at themselves. The moderator sees the
+   affirmative. This is the same check in both CX segments, and getting a
+   mirror in either one is a failure.
+
+   **The label and the controls must sit on the picture**, not in black space
+   below it. The name at bottom-left and the mic at bottom-right belong to the
+   video; whether they are actually on it at the size the stage really is has
+   never been seen by anyone's eyes.
+
+   **Dropping a feed — described in §2 and exercised nowhere until now.** One
+   speaker clicks the eye at the **top-left of the moderator's tile**. That
+   feed becomes a "Show Mo" chip above the stage and the remaining tiles take
+   the space; clicking the chip brings it back. Then confirm **your own tile
+   has no eye on it at all** — it carries the only mic and camera control on
+   the page, and hiding it would strand you muted with no way back.
+
+   **And one question the code cannot answer.** Ask each speaker, out loud,
+   once their first segment is over: *"Did you want your checklist while you
+   were speaking?"* The automatic fold is this branch's biggest open design
+   bet — it is a default rather than a setting, and only a sitting can say
+   whether it is the right one. Write down what they say, in their own words,
+   even if the answer is "didn't notice".
+10. **Affirmative talks for ~60–90 seconds in full sentences**, with natural
+    pauses. Not single words, not a monologue without breath. This is the R1
+    evidence: `endpointing: 500` decides where one transcript row ends and the
+    next begins, and only real speech tests it.
+11. **Checks 4, 6 and 7 — all three now happen on the speaker's own page**, in
+    the transcript zone beside their video, while the other side is speaking.
+    They passed in November in a second tab; **the transcript panel has moved,
+    and they have never been run where they now live.** The **negative** does
+    all three while the affirmative is still talking:
+    - **Check 4** — select text in a settled transcript line. The floating
+      "Add to rebuttal list" button appears near the selection. Confirm it is
+      not clipped by the zone's edge — the zone is narrower than the observer
+      page's panel was.
+    - **Check 6** — add it. The note lands in the checklist in the **third
+      zone on the same page**, with the ❝ marker, and no tab switch happens.
+    - **Check 7** — repeat on a line **as it arrives**. The note is created and
+      there is **no 400 in the console**. The ❝ marker may be absent on a
+      live-arriving line — correct, not a failure. The known limitation stands:
+      a chunk arriving mid-selection auto-scrolls the panel and dismisses the
+      popup (see `05-UAT.md`, "Open, filed, not started").
+12. **Watch the transcript panel as it fills.** This is R1's real answer. Rows
     should read as sentences or clauses. If they come out as single words again,
     the grouping fix did not take and the sitting's most important result is
     already in. **Screenshot the panel either way** — that is the artefact that
     settles `endpointing`.
-11. Chris ends segment 1, starts segment 2, and so on through all seven. Each
+13. **S1 (new) — the speaker ends their own segment (#136).** On one segment,
+    **do not let Chris end it.** The speaker whose segment it is presses
+    **"I'm finished"** in their own control bar. Watch for all of:
+    - the control is **present only for the speaker whose segment is running**.
+      The other speaker does not have it at all — not greyed out, absent. The
+      moderator has it on every segment.
+    - during a **cross-examination** segment **both** debaters have it.
+    - the segment ends on every surface at once, and the moderator's Run of
+      show moves on to offering the next segment's Start.
+    - the pool arithmetic still holds — the charge goes through
+      `listening.end_segment` and nowhere else. §8's SQL settles it afterwards.
+    - **press it a second time, deliberately**, as soon as the first press has
+      gone through. Nothing happens: the control stays spent, reading
+      "Finishing…", until it disappears with the segment. **A red "Not
+      authorized to end this segment" is a failure** — the segment ended
+      perfectly and the message is about the second press, which is the worst
+      possible thing to show someone who has just finished speaking.
+14. **C6 (new) — prep. Nothing has ever exercised it on the cockpit.**
+    Part-way **through** a segment, with the clock still counting down, Chris
+    uses **Prep time** in the Run of show for **one** speaker.
+
+    🔴 **Not at a segment boundary.** Prep pauses the segment that is running,
+    so it needs one: between segments both Prep buttons are greyed out and
+    `listening.start_prep_time` would refuse it anyway ("Cannot start prep:
+    segment is not currently active"). **And start it before the buzzer**, not
+    after — `start_prep_time` charges any overrun to the pool before it
+    pauses, so prep taken on a segment that is already over its allotment does
+    spend bonus time and does redden that rail box. Correct behaviour, and it
+    would look exactly like a failure of the last bullet below.
+
+    This is five separate things and they are all worth watching:
+    - **Every seat's header, read out loud.** The big clock should now be a
+      blue **Prep** countdown running down from 4:00, with the segment clock
+      beside it, small and grey, frozen at whatever it stopped on. All three
+      seats should report the same reading to within a second. 🔴 **A frozen
+      segment clock with no prep countdown anywhere is a failure** — nothing
+      ends prep on the server, so that countdown is the only thing telling
+      Chris when to move on.
+    - **The frame stays plain.** Prep is not an overrun: no amber, no red, no
+      pulse, however far past the old deadline the wall clock is.
+    - **The panels re-open, on the speaker taking prep.** Prep counts as a
+      phase change, so a speaker who had folded a zone by hand gets it back
+      when prep starts — **and again when prep ends**. Have that speaker fold
+      their transcript *before* Chris starts prep, so there is something to
+      watch come back. Check both boundaries; the second one is the one that
+      is easy to forget.
+    - **A speaker cannot end a prep-paused segment.** The speaker taking prep
+      looks for "I'm finished": it should be **gone**, because their speaking
+      time is not running. Chris still has "End segment". Then Chris presses
+      **End prep** and the segment clock picks up from exactly where it froze.
+    - Afterwards, when that segment finishes, **look at its box in the rail**.
+      The elapsed figure includes the prep that was taken inside it, so it will
+      read longer than the allotment — and it must be in **plain type, not bold
+      red**, because prep cost nobody any bonus time. Both pools unchanged.
+      (This is the bullet that depends on prep having been started while the
+      clock was still counting down. If Chris started it after the buzzer,
+      expect the opposite and say so.)
+15. Chris ends the remaining segments, and so on through all seven. Each
     speaker says a sentence or two in their own segments so every segment has
     transcript rows attributed to the right seat.
-12. **B1 and B2 together — pick one segment and do not end it.** Let the clock run
+16. **B1 and B2 together — pick one segment and do not end it.** Let the clock run
     all the way out. Two things are being watched at once:
     - **B1 (issue #69)** — the timer goes normal → warning → red → expired → bonus
-      on **all three surfaces at once** (moderator, both speakers, observer).
-      Looking for: duplicated state, a frozen timer, surfaces disagreeing.
-    - **B2 (new)** — the segment **ends by itself**, on the server, at `end_time`
+      on **all four surfaces at once** (the moderator's cockpit, both speakers'
+      cockpits, the observer page). On a cockpit the **whole frame** carries it,
+      not just the clock: amber, then red, then a pulsing red past the deadline.
+      The frame and the header clock must never disagree — they read the same
+      state from the same tick. Looking for: duplicated state, a frozen timer,
+      surfaces disagreeing. **One person should check it under
+      `prefers-reduced-motion`** — the pulse must simply not exist there, with
+      the static red frame still carrying the state.
+    - **B2** — the segment **ends by itself**, on the server, at `end_time`
       plus whatever is left of that speaker's bonus pool. To prove it is really
       server-side, **Chris backgrounds the moderator tab** — switch to another
       application entirely — for the last thirty seconds. The segment must still
-      end. Under the old build this froze the debate for everyone; that is what
-      PR #76 changed, and nothing has watched it fire in a real debate.
-13. **B3 (new) — the pool must not refill.** The speaker who overran in step 12
+      end. (PASS on 2 December; this is a confirmation on the new surfaces.)
+17. **B3 — the pool must not refill.** The speaker who overran in step 16
     overruns again in their *next* segment. Their second bonus window must be
     **shorter**, by roughly what the first overrun cost. A second full 60 seconds
-    is the bug PR #75 fixed and would mean it regressed. §8 has the SQL that
-    settles it afterwards.
-14. Chris clicks **End debate.** It reports success now (#95 is closed), so you
-    should see the state change rather than wondering.
+    is the bug PR #75 fixed and would mean it regressed. **Both pools are now in
+    the header of every seat (#148)** — watch the drained bar on the speaker who
+    is not speaking too; it must not move, and during CX neither must. §8 has
+    the SQL that settles it afterwards.
+18. Chris opens the **Run of show** tab and clicks **End debate.** The wording
+    at the point of action now names what it releases — the LiveKit egress, the
+    Mux stream and the transcription worker. It reports success (#95 is closed),
+    so you should see the state change rather than wondering.
+19. **C5 (new) — the page after the end.** On a completed debate every seat
+    still has tiles, transcript and notes; the segment rail is a complete record
+    of what each segment cost; and **"I'm finished" is gone from every control
+    bar** — absent, not greyed. Nothing is endable and nothing says it is.
 
 ### Phase D — the export (covers R1)
 
-15. A speaker clicks Export in the notes panel on `/debates/<debateId>`.
-16. **Open the PDF.** The question is whether it is *readable*: transcript lines
+20. A speaker clicks **Export PDF** in the notes zone **of their own cockpit** —
+    they no longer have the observer page open. The moderator exports from the
+    **Notes** tab of their third zone.
+21. **Open the PDF.** The question is whether it is *readable*: transcript lines
     that read as sentences, one speaker heading per utterance rather than per
     word, notes in debate-time order.
-17. **A quoted note should now carry its `@ mm:ss` and sort with the transcript.**
+22. **A quoted note should now carry its `@ mm:ss` and sort with the transcript.**
     That is #101, fixed and backfilled (migration
     `20261120150208_backfill_quoted_note_times`). The old runbook told you to
     expect it broken and move on — if it *is* broken, that is a regression and a
@@ -227,18 +452,23 @@ either is fine:
 
 ### Phase E — console (covers R2)
 
-18. **R2** — check the console on all three tabs: moderator, a speaker, the
-    observer. Rolled-back writes log here, so an empty console is the result.
-    Do this *during* the run, not after — a reload clears it.
+23. **R2** — check the console on all three surfaces: the moderator's cockpit, a
+    speaker's cockpit, and the anonymous observer window. It is three tabs on
+    three machines now, not three tabs on one. Rolled-back writes log here, so an
+    empty console is the result. Do this *during* the run, not after — a reload
+    clears it.
 
 ---
 
-## 5. Video: genuinely unknown, and that is fine
+## 5. Video: expected to work, and not a Phase 5 failure either way
 
-**The old runbook said flatly that there would be no video.** LiveKit's transcode
-allowance was spent, and it was due to reset "~1 Dec 2026" — which is today. So
-one of two things will happen at the first segment start, and **neither is a
-Phase 5 failure**:
+**The November runbook said flatly that there would be no video.** The
+**Mux** transcode allowance was spent — not LiveKit's, which the previous two
+revisions both misattributed, and that matters because it points at the wrong
+dashboard when video fails. It was due to reset on ~1 December, and on the
+2 December sitting egress ran end to end on two complete debates: Mux went
+`active` and left `ready` assets. So the expected outcome at the first segment
+start is video, and **neither outcome is a Phase 5 failure**:
 
 - **Egress succeeds.** The observer page plays the debate. Good news, and it
   turns this sitting into partial evidence for the "video under load" question in
@@ -248,7 +478,9 @@ Phase 5 failure**:
   the transcription worker starts whether egress succeeds or not.
 
 Either way, say which one happened in `05-UAT.md`. Phase 5 is notes, not video;
-none of the six open checks depend on a player.
+none of the open checks depend on a player, and **no cockpit check does either** —
+a seat's tiles are LiveKit, not HLS, so a failed egress costs the observer
+their stream and costs the people in the room nothing.
 
 The orphan problem that used to follow a failed egress is fixed — see §6.
 
@@ -272,9 +504,10 @@ The orphan problem that used to follow a failed egress is fixed — see §6.
 - 🔴 **Two minutes of an empty room cancels the debate.** `abandon-watch` polls
   LiveKit presence and cancels a `live` debate whose room has been empty of
   speakers and moderator for two minutes (PR #114). **Do not take a break with
-  all three speaker-room tabs closed.** Observers hold no LiveKit seat and will
-  not keep it alive — Tab B does not count, only Tab A. If you need a break
-  mid-debate, leave one speaker room open.
+  every cockpit closed.** Observers hold no LiveKit seat and will not keep it
+  alive; an observer window open on `/debates/<debateId>` counts for nothing.
+  Now that nobody in a seat keeps a second tab, "leave one tab open" means
+  **leave one cockpit open** — closing it is the same as leaving the room.
 - **Speaker links are capabilities.** First opener takes the seat and there is no
   un-claiming it without a database write.
 - **Desktop only** for speaker and moderator. A phone gets the inline gate — it
@@ -294,7 +527,7 @@ of the table is no longer "expect this" but "this was fixed, say so if it isn't"
 
 | # | What the old runbook told you to expect | Status now |
 |---|---|---|
-| #101 | a quoted note exports with no `@ mm:ss`, above the transcript | **CLOSED** — fixed and backfilled. Expect the timestamp (step 17) |
+| #101 | a quoted note exports with no `@ mm:ss`, above the transcript | **CLOSED** — fixed and backfilled. Expect the timestamp (step 22) |
 | #100 | role resolution is first-match, not highest-role | **CLOSED** — PR #117 resolves by precedence |
 | #99 | orphaned Mux streams after each segment start | **CLOSED** — PR #105 deployed |
 | #95 | "End debate" gives no feedback, so don't double-click | **CLOSED** — it reports success |
@@ -304,13 +537,28 @@ of the table is no longer "expect this" but "this was fixed, say so if it isn't"
 `#69` is the only one still open, and closing it is one of the reasons for the
 sitting.
 
+**Two more that are not bugs and must not be filed as findings:**
+
+- **A speaker on the `inform` tier sees an upgrade prompt where their rebuttal
+  checklist should be.** `NotesPanel` gates note-taking on `connected` or
+  `empowered`, and the checklist lives inside notes. That was true before the
+  cockpit and the cockpit does not change it. It contradicts the promise that
+  the checklist is core speaker equipment and has its own issue; **make sure
+  both speakers are on `connected` or above before the sitting** or check 1
+  will fail for a reason that has nothing to do with identity.
+- **No speaker-side prep control.** Prep stays in the moderator's Run of show.
+  `listening.start_prep_time` already authorises the target speaker, so it is
+  available for the asking — deliberately not in this build.
+
 ---
 
 ## 8. After the sitting
 
 1. Record every result in `05-UAT.md` against the check number, with the date and
-   what was actually observed — not "PASS", but what you saw. **B2 and B3 are new
-   and have no rows there yet** — add them under B1.
+   what was actually observed — not "PASS", but what you saw. **S1 and C1–C6 are
+   new and have no rows there yet**; add them as a third sitting rather than
+   editing sitting 2's results. B1, B2 and B3 already have rows under sitting 2 —
+   note the re-run against them rather than starting new ones.
 2. **Settle B3 with SQL rather than by eye.** The invariant is
    `bonus_time_seconds + SUM(bonus_seconds_used) = 60` per speaker:
 
@@ -372,26 +620,50 @@ server-side segment auto-expire (#76), a bonus pool that persists and depletes
 rather than middleware, **because middleware cannot see the token** and never
 could. That is settled, not outstanding; see CLAUDE.md.
 
+**Unblocked by the cockpit, and next:** the **observer delay (#151)**. The
+transcript on `/debates/<debateId>` runs about ten seconds ahead of the video,
+because Deepgram is faster than the HLS pipeline. The fix is to hold the
+transcript back to match — which was impossible while speakers read that page
+for their checklist. Now that nobody in a seat opens it, the delay can be
+observer-only by construction. `/debates/<debateId>` is unchanged by this
+branch, specifically so that work lands cleanly on it.
+
 ---
 
 ## 10. What changed in this revision
 
-Against the 19 November revision, which was written at `33f5c2d`:
+Against the 1 December revision, which was written at `b8e111e`. Every row here
+exists because of the speaker cockpit (#136, #137, #148) unless it says otherwise.
 
 | § | Then | Now |
 |---|---|---|
-| 1 | six open checks | six, plus **B2** (server-side expiry) and **B3** (pool depletion), both newly testable |
-| 2 | one-seat rule justified by #100 | #100 is fixed; the rule stands for a different reason — precedence makes a dual-seated account read as *moderator* and mask checks 1–3 |
-| 2 | "the two tabs will not echo" | **they may now** — mute Tab B or wear headphones |
-| 3 | — | sign-in moved out of `localStorage` into page memory (F6-04/F6-05); **hard-reload stale tabs** |
-| 3 | health returns 200 | health also reports the serving commit — check it against `origin/master` |
-| 4 | end every segment early | one segment is now **left to expire**, for B1 and B2 together |
-| 4 | "End debate is silent, click once" | #95 closed — it reports success |
-| 4 | expect #101 on the export, move on | #101 closed and backfilled — a missing `@ mm:ss` is now a **regression** |
-| 5 | flatly no video, no recording | **unknown** — the allowance was due to reset today. Either outcome is fine for Phase 5 |
-| 5 | bonus arithmetic and auto-expire held out of the build | both **merged** (#75, #76) and now under test |
-| 6 | "the moderator's tab must stay open" | **false now** — #76 moved expiry to the server, and B2 deliberately tests that |
-| 6 | expect ~7 Mux orphans | #105/#99 closed — orphans are now a finding |
-| 6 | — | two new hazards: **no local dev against the shared instance**, and **two minutes of an empty room cancels the debate** (#114) |
-| 7 | five open issues | **only #69 open**; the rest closed |
-| 9 | five outstanding gaps | three built; the list is now video-under-load, the sweep cron, single-instance timers, `latency_mode`, Phase 6 |
+| 1 | six open checks, plus B2 and B3 | B2 and B3 **passed on 2 December**; seven cockpit checks are new — **S1** and **C1–C6** |
+| 2 | **"Each speaker runs two tabs"**, Tab A and Tab B | 🔴 **gone.** One tab per seat. The transcript, notes and rebuttal checklist are on the speaker's own page; the run of show is on the moderator's |
+| 2 | "mute Tab B or wear headphones" | **nobody in a seat opens the observer page at all.** The cockpit has no player and cannot echo |
+| 2 | — | what the cockpit does on its own: focus follows the floor, folded panels are rails, the frame is the buzzer, any tile but your own can be dropped |
+| 4a | "Chris opens `/debates/<debateId>` too" (check 3) | the moderator's **Notes tab**, inside their own page |
+| 4a | — | **C1** (waiting room for every seat), **C2** (a half-typed note survives a tab switch), **C3** (shortcuts and folds) |
+| 4c | checks 4, 6, 7 "in Tab B" | all three **in the speaker's own transcript zone**, beside their video. The panel moved; they have never been run where they now live |
+| 4c | — | **S1** — a speaker ends their own segment (#136). Present only for the seat whose segment is running; both debaters during CX |
+| 4c | B1 on three surfaces, the timer only | **four** surfaces, and the **whole frame** carries the state. One pass under `prefers-reduced-motion` |
+| 4c | B3 watched by eye on one pool | **both pools are in every header** (#148) — the idle one must not move, and neither must during CX |
+| 4c | — | **C5** — after End debate the page stays useful and "I'm finished" is **absent**, not greyed |
+| 4d | export "in the notes panel on `/debates/<debateId>`" | export from the speaker's **own** notes zone; the moderator from their **Notes** tab |
+| 4e | R2 "three tabs" | three *surfaces* on three machines — there is no second tab to check |
+| 6 | "Tab B does not count, only Tab A" | **leave one cockpit open**; closing it is leaving the room |
+| 7 | five issues, four closed | plus two **non-bugs**: the `inform`-tier checklist gate (put both speakers on `connected` first) and the absent speaker-side prep control |
+| 1, 4 | B2/B3 "new, never run" | both **PASS** (2 December, `05-UAT.md` sitting 2); repeated here only because the surfaces moved |
+| 3 | "confirm the deploy matches `origin/master`… both are `b8e111e`" | 🔴 **wrong build.** `b8e111e` is what the *superseded* revision targeted; this one needs `feat/speaker-cockpit`. **The sitting is off if the deploy is master** — the "Open transcript & notes ↗" button under the tiles is how you tell |
+| 4c | C4 watched the panels only | C4 also checks **tile sizing at 1440×900 during a CX** — all three tiles on screen with no stage scrollbar — and `V` then arrow keys |
+| 5 | "**LiveKit's** transcode allowance was spent… reset ~1 Dec, which is today" | it is **Mux's**, which is the dashboard to open when video fails; it reset, and egress ran end to end on 2 December |
+
+Four more rows, added after the whole-branch review on 2 December. Each one
+closes a gap the reviewer found in this document rather than in the code: a
+volunteer following it would not have exercised any of them.
+
+| § | Then | Now |
+|---|---|---|
+| 4c | nothing anywhere said "take prep" | **C6** — prep, in full, taken **part-way through a segment with the clock still running**: the header's two clocks, the plain frame, the panels re-opening at *both* prep boundaries, a speaker who cannot end a prep-paused segment, and what the rail says about it afterwards |
+| 4a | C1 checked the waiting-room readout | C1 also asks the four questions that matter before kickoff — **can you see yourself, mute yourself, pick a camera, and did anything refuse** — which is what catches the tiles going missing from the stage |
+| 4c | dropping a feed was described in §2 and checked nowhere | C4 drops the moderator's feed, restores it from the chip, and confirms **your own tile has no eye on it** |
+| 4c | "Did the panels fold?", which the code already answers | plus **"Did you want your checklist while you were speaking?"** — the branch's biggest open design bet, and only a sitting answers it |

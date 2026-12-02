@@ -347,6 +347,3 @@
   --color-ev-dataviz-10-5: #41454E;
 /* ev-ui:tokens:end */
 }
-
-@keyframes lk-timer-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
-.lk-timer-blink { animation: lk-timer-blink 1s step-start infinite; }

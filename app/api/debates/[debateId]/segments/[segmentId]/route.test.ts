@@ -21,8 +21,12 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
  */
 
 const query = vi.fn();
-const requireModeratorFromRequest = vi.fn();
+const requireUserFromRequest = vi.fn();
+const hasModeratorRole = vi.fn();
 const startSegment = vi.fn();
+const performSegmentEnd = vi.fn();
+const cancelSegmentExpiry = vi.fn();
+const scheduleSegmentExpiry = vi.fn();
 const applySegmentMicPermissions = vi.fn();
 const notifyDebateChanged = vi.fn();
 const sweepOrphanedEgress = vi.fn();
@@ -40,13 +44,22 @@ class FakeModeratorGateError extends Error {
 
 vi.mock('@/lib/db/pool', () => ({ getPool: () => ({ query }) }));
 vi.mock('@/lib/auth/require-moderator', () => ({
-  requireModeratorFromRequest: (req: unknown) => requireModeratorFromRequest(req),
+  requireUserFromRequest: (req: unknown) => requireUserFromRequest(req),
+  hasModeratorRole: (id: unknown) => hasModeratorRole(id),
   ModeratorGateError: FakeModeratorGateError,
 }));
 vi.mock('@/lib/debate/transitions', () => ({
   startSegment: (a: unknown) => startSegment(a),
   endSegment: vi.fn(),
   repeatSegment: vi.fn(),
+}));
+vi.mock('@/lib/debate/end-segment-flow', () => ({
+  performSegmentEnd: (a: unknown) => performSegmentEnd(a),
+  revokeSpeakerMics: vi.fn(),
+}));
+vi.mock('@/lib/debate/expiry-registry', () => ({
+  cancelSegmentExpiry: (a: unknown) => cancelSegmentExpiry(a),
+  scheduleSegmentExpiry: (...a: unknown[]) => scheduleSegmentExpiry(...a),
 }));
 vi.mock('@/lib/debate/mic-control', () => ({
   applySegmentMicPermissions: (...a: unknown[]) => applySegmentMicPermissions(...a),
@@ -128,8 +141,11 @@ const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 beforeEach(() => {
   vi.clearAllMocks();
   activeWorkers.clear();
-  requireModeratorFromRequest.mockResolvedValue(USER_ID);
+  requireUserFromRequest.mockResolvedValue(USER_ID);
+  hasModeratorRole.mockResolvedValue(true);
   startSegment.mockResolvedValue({ id: SEGMENT_ID, sequence_order: 1 });
+  performSegmentEnd.mockResolvedValue({ id: SEGMENT_ID, sequence_order: 1 });
+  scheduleSegmentExpiry.mockResolvedValue(undefined);
   applySegmentMicPermissions.mockResolvedValue(undefined);
   notifyDebateChanged.mockResolvedValue(undefined);
   sweepOrphanedEgress.mockResolvedValue(undefined);
@@ -208,5 +224,125 @@ describe('POST segments — egress bootstrap rollback (#99)', () => {
     expect(res.status).toBe(200);
     expect(createMuxLiveStream).not.toHaveBeenCalled();
     expect(deleteMuxLiveStream).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Who the route lets end a segment — issue #136.
+ *
+ * The gate that binds is `listening.end_segment`; this is the early refusal in
+ * front of it, so a speaker gets a 403 rather than a RAISE EXCEPTION surfaced
+ * as a 500. What these pin is the *widening*: `end` now admits the segment's
+ * own speaker, while `start` and `repeat` stay the moderator's alone.
+ */
+const SEAT_AFF = 'b0e4a3c2-0000-4000-8000-0000000000a1';
+const SEAT_NEG = 'b0e4a3c2-0000-4000-8000-0000000000e2';
+const MOD_USER = '9d2b1f44-0000-4000-8000-0000000000d3';
+
+/** The two reads `mayEndSegment` makes, plus the route's own segment lookup. */
+function poolRespondsForEnd({
+  speakerId = SEAT_AFF as string | null,
+  status = 'active',
+} = {}) {
+  query.mockImplementation(async (sql: string) => {
+    if (/FROM\s+listening\.debate_speakers\b/i.test(sql)) {
+      return {
+        rows: [
+          { id: SEAT_AFF, user_id: USER_ID, role: 'affirmative' },
+          { id: SEAT_NEG, user_id: 'someone-else', role: 'negative' },
+          { id: 'seat-mod', user_id: MOD_USER, role: 'moderator' },
+        ],
+        rowCount: 3,
+      };
+    }
+    if (/SELECT\s+speaker_id,\s*status/i.test(sql)) {
+      return { rows: [{ speaker_id: speakerId, status }], rowCount: 1 };
+    }
+    if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
+      return { rows: [{ allocated_seconds: 360 }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  });
+}
+
+describe('POST segments — who may end one (#136)', () => {
+  beforeEach(() => {
+    poolRespondsForEnd();
+  });
+
+  it('lets the speaker whose segment it is end it, with no moderator role', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(200);
+    // The caller's own id reaches the RPC — not a moderator's borrowed one.
+    expect(performSegmentEnd).toHaveBeenCalledWith({
+      debateId: DEBATE_ID,
+      segmentId: SEGMENT_ID,
+      callerUserId: USER_ID,
+    });
+  });
+
+  it('refuses the other speaker with 403, not 500', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForEnd({ speakerId: SEAT_NEG });
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'Not authorized to end this segment' });
+    expect(performSegmentEnd).not.toHaveBeenCalled();
+  });
+
+  it('lets either debater end a cross-examination, which has no speaker', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForEnd({ speakerId: null });
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(performSegmentEnd).toHaveBeenCalled();
+  });
+
+  it('still lets the moderator end a segment that is not their own', async () => {
+    hasModeratorRole.mockResolvedValue(true);
+    // Not their seat, and paused rather than active — the seat rule refuses
+    // both, and the role is what carries the moderator through.
+    poolRespondsForEnd({ speakerId: SEAT_NEG, status: 'paused' });
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(performSegmentEnd).toHaveBeenCalled();
+  });
+
+  it('keeps start as the moderator\'s alone', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'Missing listening_moderator role' });
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('keeps repeat as the moderator\'s alone', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+
+    const res = await POST(request('repeat'), ctx());
+
+    expect(res.status).toBe(403);
+    expect(performSegmentEnd).not.toHaveBeenCalled();
+  });
+
+  it('answers 401 for a bad token without reaching the seat rule', async () => {
+    requireUserFromRequest.mockRejectedValue(new FakeModeratorGateError(401, 'Missing Authorization header'));
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(401);
+    expect(hasModeratorRole).not.toHaveBeenCalled();
+    expect(performSegmentEnd).not.toHaveBeenCalled();
   });
 });

@@ -22,9 +22,22 @@ interface SpeakerTileProps {
    * `useMicAutoPublish` already consults. See `lib/debate/mic-rules.ts`.
    */
   role?: 'affirmative' | 'negative' | 'moderator' | 'panelist';
+  /**
+   * Fill the box the parent gives, instead of deriving height from width.
+   *
+   * 🔴 The default (`aspect-video w-full`) makes the tile's height a function
+   * of the stage's width, and nothing caps it. In the cockpit that put the
+   * non-featured tiles below the fold during a cross-examination — the one
+   * moment you most need to see the person questioning you. `CockpitStage`
+   * passes `fill` and hands this a 16:9 box it has already fitted inside the
+   * grid cell, so the name and `TileControls` sit on the picture rather than
+   * under it. `object-contain` because a camera that is not 16:9 should
+   * letterbox inside that box rather than be cropped by `object-cover`.
+   */
+  fill?: boolean;
 }
 
-export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTileProps) {
+export function SpeakerTile({ expectedIdentity, displayName, role, fill = false }: SpeakerTileProps) {
   const remoteParticipants = useRemoteParticipants();
   const { localParticipant } = useLocalParticipant();
 
@@ -66,9 +79,16 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
     });
 
   return (
-    <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-900">
+    <div
+      className={`relative w-full overflow-hidden rounded-lg bg-slate-900 ${
+        fill ? 'h-full min-h-0' : 'aspect-video'
+      }`}
+    >
       {videoRef ? (
-        <VideoTrack trackRef={videoRef} className="h-full w-full object-cover" />
+        <VideoTrack
+          trackRef={videoRef}
+          className={`h-full w-full ${fill ? 'object-contain' : 'object-cover'}`}
+        />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-slate-400">
           {participant ? 'Camera off' : 'Waiting...'}

@@ -13,13 +13,24 @@ import {
   type EndDebateState,
   type EndOutcome,
 } from '@/lib/debate/end-debate-state';
-import { SegmentTimer } from './SegmentTimer';
-import { PrepTimeDisplay } from './PrepTimeDisplay';
-import { BonusTimeDisplay } from './BonusTimeDisplay';
 
 interface ModeratorPanelProps {
   debateId: string;
 }
+
+/**
+ * The moderator's run of show: start / end / repeat, prep per speaker, end
+ * debate, cancel.
+ *
+ * It renders inside the cockpit's third zone (`RunOfShowZone`) and nowhere
+ * else, so its surfaces are the dark ones that zone uses. It was a white card
+ * on a light page until the cockpit landed; a white card dropped into
+ * `slate-900` is the one thing on the page that does not belong to it.
+ *
+ * No clocks: the cockpit header carries the segment clock, the prep clock and
+ * both bonus pools, for every seat. `SegmentTimer`, `PrepTimeDisplay` and
+ * `BonusTimeDisplay` were deleted when it did.
+ */
 
 export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
 
@@ -94,7 +105,7 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
 
     const verb = outcome === 'completed' ? 'finish' : 'cancel';
     if (!window.confirm(
-      `This will ${verb} the debate and shut down the video stream, recording and transcription. Continue?`,
+      `This will ${verb} the debate and release the LiveKit egress, the Mux stream and the transcription worker. Continue?`,
     )) return;
 
     setEndState(next);
@@ -123,21 +134,15 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
   const displayMeta = activeMeta ?? upcomingMeta;
 
   return (
-    <aside className="rounded-lg border border-slate-200 bg-white p-4">
+    <aside className="rounded-lg border border-slate-700 bg-slate-900 p-4 text-slate-200">
       <header className="mb-4">
-        <h2 className="text-lg font-semibold text-ev-muted-blue">Moderator controls</h2>
-        <p className="text-sm text-slate-600">
+        <h2 className="text-base font-semibold text-slate-100">Moderator controls</h2>
+        <p className="text-sm text-slate-400">
           {displayMeta
             ? `Segment ${displayMeta.sequenceOrder}/7 — ${displayMeta.displayName}`
             : 'Debate complete'}
         </p>
       </header>
-
-      <div className="mb-4 flex items-center gap-3">
-        <SegmentTimer className="text-3xl" />
-        <PrepTimeDisplay />
-        <BonusTimeDisplay />
-      </div>
 
       <div className="flex flex-wrap gap-2">
         {active && (
@@ -145,7 +150,7 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
             <button
               onClick={() => segmentAction('end', active)}
               disabled={segmentBusy}
-              className="rounded bg-slate-800 px-3 py-1.5 text-sm text-white disabled:opacity-50">
+              className="rounded bg-slate-700 px-3 py-1.5 text-sm text-white hover:bg-slate-600 disabled:opacity-50">
               End segment
             </button>
             <button
@@ -166,8 +171,8 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
         )}
       </div>
 
-      <div className="mt-4 border-t border-slate-200 pt-4">
-        <h3 className="text-sm font-semibold text-slate-700">Prep time</h3>
+      <div className="mt-4 border-t border-slate-700 pt-4">
+        <h3 className="text-sm font-semibold text-slate-200">Prep time</h3>
         <div className="mt-2 flex flex-wrap gap-2">
           {affSpeaker && (
             <PrepButton
@@ -199,24 +204,25 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
           one egress ran for six hours against an empty room. Kept in its own
           section, away from "End segment", because the two are a bad pair to
           confuse. */}
-      <div className="mt-4 border-t border-slate-200 pt-4">
-        <h3 className="text-sm font-semibold text-slate-700">End debate</h3>
-        <p className="mt-1 text-xs text-slate-500">
-          Shuts down the video stream, recording and transcription. Closing this tab does not.
+      <div className="mt-4 border-t border-slate-700 pt-4">
+        <h3 className="text-sm font-semibold text-slate-200">End debate</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Releases the LiveKit egress, the Mux stream and the transcription worker. Closing this tab does not,
+          and an egress left running keeps billing for an empty room.
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button
             onClick={() => endDebate('completed')}
             disabled={endView.disabled}
             aria-busy={endState.phase === 'ending'}
-            className="rounded bg-slate-800 px-3 py-1.5 text-sm text-white disabled:opacity-50">
+            className="rounded bg-slate-700 px-3 py-1.5 text-sm text-white hover:bg-slate-600 disabled:opacity-50">
             {endView.finishLabel}
           </button>
           <button
             onClick={() => endDebate('cancelled')}
             disabled={endView.disabled}
             aria-busy={endState.phase === 'ending'}
-            className="rounded border border-red-300 bg-white px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 disabled:opacity-50">
+            className="rounded border border-red-500 px-3 py-1.5 text-sm text-red-400 hover:bg-red-950 disabled:opacity-50">
             {endView.cancelLabel}
           </button>
         </div>
@@ -229,10 +235,10 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
             aria-live="polite"
             className={`mt-2 text-xs ${
               endView.status.tone === 'error'
-                ? 'font-medium text-red-700'
+                ? 'font-medium text-red-400'
                 : endView.status.tone === 'done'
-                  ? 'text-emerald-700'
-                  : 'text-slate-600'
+                  ? 'text-emerald-400'
+                  : 'text-slate-400'
             }`}>
             {endView.status.message}
           </p>
@@ -290,7 +296,7 @@ function PrepButton({
     <button
       onClick={go}
       disabled={disabled}
-      className="rounded border border-slate-300 px-3 py-1.5 text-sm disabled:opacity-50">
+      className="rounded border border-slate-600 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-800 disabled:opacity-50">
       {action === 'start' ? 'Start' : 'End'} prep — {speaker.display_name} ({speaker.prep_time_seconds}s pool)
     </button>
   );

@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requireModeratorFromRequest, ModeratorGateError } from '@/lib/auth/require-moderator';
+import {
+  requireUserFromRequest,
+  hasModeratorRole,
+  ModeratorGateError,
+} from '@/lib/auth/require-moderator';
 import { startSegment, repeatSegment } from '@/lib/debate/transitions';
 import { applySegmentMicPermissions } from '@/lib/debate/mic-control';
 import { performSegmentEnd } from '@/lib/debate/end-segment-flow';
+import { canEndSegment } from '@/lib/debate/end-segment-authz';
 import { scheduleSegmentExpiry, cancelSegmentExpiry } from '@/lib/debate/expiry-registry';
 import { getPool } from '@/lib/db/pool';
 import { activeWorkers } from '@/lib/transcription/registry';
@@ -21,15 +26,70 @@ const bodySchema = z.object({
   action: z.enum(['start', 'end', 'repeat']),
 });
 
+/**
+ * May this caller end this segment? The route's half of issue #136.
+ *
+ * Two ways in, and either is enough:
+ *
+ *  - they hold the `listening_moderator` role — the same database read the
+ *    moderator gate has always done, so nothing a moderator can do today
+ *    becomes harder. This also covers the cases the seat rule deliberately
+ *    does not, such as ending a segment that prep has paused;
+ *  - or they hold the seat this segment belongs to, by `canEndSegment`.
+ *
+ * 🔴 This is an early refusal, not the gate. `listening.end_segment` makes the
+ * same decision in SQL and is what actually binds, because the pool connects
+ * as `postgres` and bypasses RLS. Answering 403 here only means the caller
+ * gets a clear status instead of a `RAISE EXCEPTION` surfaced as a 500.
+ *
+ * The seat test is tried first: a moderator holds a `debate_speakers` row too,
+ * so in the ordinary case this answers in one query instead of two.
+ */
+async function mayEndSegment(
+  debateId: string,
+  segmentId: string,
+  callerUserId: string,
+): Promise<boolean> {
+  const pool = getPool();
+
+  const [segmentResult, seatResult] = await Promise.all([
+    pool.query<{ speaker_id: string | null; status: string }>(
+      `SELECT speaker_id, status FROM listening.debate_segments
+        WHERE id = $1 AND debate_id = $2`,
+      [segmentId, debateId],
+    ),
+    pool.query<{ id: string; user_id: string | null; role: string }>(
+      `SELECT id, user_id, role FROM listening.debate_speakers WHERE debate_id = $1`,
+      [debateId],
+    ),
+  ]);
+
+  if (
+    canEndSegment({
+      segment: segmentResult.rows[0] ?? null,
+      speakers: seatResult.rows,
+      userId: callerUserId,
+    })
+  ) {
+    return true;
+  }
+
+  return hasModeratorRole(callerUserId);
+}
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ debateId: string; segmentId: string }> },
 ) {
   const { debateId, segmentId } = await params;
 
-  let moderatorUserId: string;
+  // Authentication first, exactly as before: who is asking, and a 401 for a
+  // missing, malformed or unverifiable token before anything else is
+  // considered. Authorisation now depends on which action was asked for, so
+  // it waits for the body — but 401 still comes before 400, as it did.
+  let callerUserId: string;
   try {
-    moderatorUserId = await requireModeratorFromRequest(req);
+    callerUserId = await requireUserFromRequest(req);
   } catch (e) {
     if (e instanceof ModeratorGateError) return NextResponse.json({ error: e.message }, { status: e.status });
     // Not a ModeratorGateError means verifyToken itself threw — unknown
@@ -45,6 +105,23 @@ export async function POST(
   const parsed = bodySchema.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   const { action } = parsed.data;
+
+  // Authorisation.
+  //
+  // `start` and `repeat` are unchanged — the moderator's alone, decided by the
+  // same `hasModeratorRole` read against the same verified id, answering the
+  // same 403, that `requireModeratorFromRequest` performed here before. Only
+  // `end` is widened (#136), and only to the seat whose segment it is.
+  //
+  // The 403 below must not be confused with the 401 above: a bad token is not
+  // an unauthorised one, and the two are answered on separate paths.
+  if (action === 'end') {
+    if (!(await mayEndSegment(debateId, segmentId, callerUserId))) {
+      return NextResponse.json({ error: 'Not authorized to end this segment' }, { status: 403 });
+    }
+  } else if (!(await hasModeratorRole(callerUserId))) {
+    return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });
+  }
 
   // Resolve allocated_seconds for the segment — needed for start / repeat
   const pool = getPool();
@@ -68,7 +145,7 @@ export async function POST(
          WHERE id = $1 AND status = 'scheduled'`,
         [debateId],
       );
-      const segment = await startSegment({ debateId, segmentId, moderatorUserId, durationSeconds });
+      const segment = await startSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
       await applySegmentMicPermissions(debateId, segmentId);
 
       // Server-authoritative expiry. The moderator's tab no longer drives this.
@@ -194,7 +271,7 @@ export async function POST(
       // the server has to do the whole job, not most of it.
       let segment;
       try {
-        segment = await performSegmentEnd({ debateId, segmentId, moderatorUserId });
+        segment = await performSegmentEnd({ debateId, segmentId, callerUserId });
       } catch (endErr) {
         // The deadline was dropped above on the assumption this would work.
         // It did not, so the segment is still active with nothing scheduled
@@ -210,7 +287,7 @@ export async function POST(
     }
 
     // 'repeat' — full reset of the segment timer + clear bonus used; re-apply mic permissions
-    const segment = await repeatSegment({ debateId, segmentId, moderatorUserId, durationSeconds });
+    const segment = await repeatSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
     await applySegmentMicPermissions(debateId, segmentId);
     // repeat resets end_time, so the old deadline is wrong — re-arm from the
     // new one before telling anyone the clock is running again.

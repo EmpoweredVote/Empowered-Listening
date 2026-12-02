@@ -42,6 +42,12 @@ interface RoleRow {
  * returns a jsonb array of role rows (or `[]`), and already filters
  * `revoked_at IS NULL`.
  *
+ * Exported because the segment route needs the gate's two halves separately:
+ * ending a segment is no longer the moderator's alone (#136), so that route
+ * resolves the caller once and then asks this question only as one of two ways
+ * in. Reusing it rather than writing a second role query is the point — two
+ * copies of "who is a moderator" would be two things to keep in step.
+ *
  * Falls back to reading `public.user_roles` directly if that function is
  * missing or answers in a shape we do not recognise — a schema change on the
  * accounts side should not silently lock every moderator out of a live debate.
@@ -49,7 +55,7 @@ interface RoleRow {
  * same `revoked_at IS NULL` filter, and no `roles.is_active` check, so the two
  * paths cannot disagree about who is a moderator.
  */
-async function hasModeratorRole(userId: string): Promise<boolean> {
+export async function hasModeratorRole(userId: string): Promise<boolean> {
   const pool = getPool();
 
   try {
@@ -104,9 +110,38 @@ export async function requireModerator(token: string): Promise<string> {
   return userId;
 }
 
-export async function requireModeratorFromRequest(req: NextRequest): Promise<string> {
+/** The bearer token, or null. One copy, so the two gates cannot disagree. */
+function bearerFrom(req: NextRequest): string | null {
   const authHeader = req.headers.get('authorization');
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  return authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+}
+
+/**
+ * Who is asking — authentication only, no role check.
+ *
+ * The first half of the moderator gate, on its own. A route that admits more
+ * than moderators still has to know who the caller is before it can ask
+ * whether this particular one is allowed: `end` on the segment route now
+ * accepts the speaker whose segment it is (#136), so it resolves identity with
+ * this and authorises afterwards.
+ *
+ * Returns the INTERNAL user id, the same one `requireModerator` returns, with
+ * the same issuer-aware resolution — `external_id` for WorkOS, `sub` for
+ * Supabase. Never the raw `sub` of a WorkOS token (CLAUDE.md).
+ *
+ * Throws `ModeratorGateError(401)` for a missing or non-Bearer header, and
+ * whatever `verifyToken` throws for a token that does not verify — the same
+ * two failures, distinguishable the same way, as the full gate.
+ */
+export async function requireUserFromRequest(req: NextRequest): Promise<string> {
+  const token = bearerFrom(req);
+  if (!token) throw new ModeratorGateError(401, 'Missing Authorization header');
+  const { userId } = await verifyToken(token);
+  return userId;
+}
+
+export async function requireModeratorFromRequest(req: NextRequest): Promise<string> {
+  const token = bearerFrom(req);
   if (!token) throw new ModeratorGateError(401, 'Missing Authorization header');
   return requireModerator(token);
 }

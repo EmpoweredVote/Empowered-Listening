@@ -4,12 +4,13 @@ import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { authFetch, redirectToLogin } from '@/lib/auth/client-session';
 import { DebateRoom } from '@/components/debate/DebateRoom';
-import type { DebateSpeakerInfo } from '@/components/debate/ParticipantGrid';
+import type { DebateSpeakerInfo } from '@/components/debate/speaker-info';
 
 interface Props {
   debateId: string;
   speakerId: string;
   speakers: DebateSpeakerInfo[];
+  topic: string | null;
 }
 
 type State =
@@ -17,7 +18,7 @@ type State =
   | { status: 'error'; message: string }
   | { status: 'ready'; token: string; serverUrl: string };
 
-export function ModeratorJoinClient({ debateId, speakerId, speakers }: Props) {
+export function ModeratorJoinClient({ debateId, speakerId, speakers, topic }: Props) {
   const [state, setState] = useState<State>({ status: 'loading' });
   // Signed-in-ness, not the token itself: a timed renewal changes the token,
   // and must not fetch a new room token and reconnect the room.
@@ -65,7 +66,8 @@ export function ModeratorJoinClient({ debateId, speakerId, speakers }: Props) {
       token={state.token}
       serverUrl={state.serverUrl}
       speakers={speakers}
-      isModerator={true}
+      speakerId={speakerId}
+      topic={topic}
     />
   );
 }
