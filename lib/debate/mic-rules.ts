@@ -97,17 +97,17 @@ export function isSilentOnOwnSegment(input: {
  * `NotFoundError` means it is gone. Reported live on 2026-12-02 as a mute
  * button that appeared to do nothing, because the rejection was discarded.
  */
-export function micStartFailureMessage(err: unknown): string {
+export function mediaStartFailureMessage(kind: 'microphone' | 'camera', err: unknown): string {
   const name = (err as { name?: string } | null)?.name ?? '';
 
   if (name === 'NotReadableError' || name === 'TrackStartError') {
-    return 'Your microphone could not be started — it may be in use by another app. Close it there and try again.';
+    return `Your ${kind} could not be started — it may be in use by another app. Close it there and try again.`;
   }
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-    return 'This browser is blocking the microphone. Allow it in the address bar, then try again.';
+    return `This browser is blocking the ${kind}. Allow it in the address bar, then try again.`;
   }
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-    return 'No microphone was found. Check it is plugged in, then pick it from this menu.';
+    return `No ${kind} was found. Check it is plugged in, then pick it from this menu.`;
   }
-  return 'Your microphone could not be started. Check the device menu below.';
+  return `Your ${kind} could not be started. Check the device menu below.`;
 }

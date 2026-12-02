@@ -116,10 +116,22 @@ describe('TileControls', () => {
     expect(document.body.querySelector('[data-testid="toggle-camera"]')).not.toBeNull();
   });
 
-  /** The camera is not on the segment schedule and nobody asked for it. */
-  it('does not offer a camera toggle to a speaker', () => {
+  /**
+   * 🔴 This used to assert the opposite, on the reasoning that the camera is
+   * not on the segment schedule so only the moderator needs a toggle. That
+   * reasoning was about the debate. It is not about the room someone is
+   * sitting in: a speaker whose child wanders in behind them needs the camera
+   * off in one press, and it is not the moderator's to turn off for them.
+   * Reported live on 2026-12-02.
+   */
+  it('offers a camera toggle to a speaker too', () => {
     openMenu(renderControls({ role: 'affirmative' }));
-    expect(document.body.querySelector('[data-testid="toggle-camera"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="toggle-camera"]')).not.toBeNull();
+  });
+
+  it('offers a camera toggle to the negative as well', () => {
+    openMenu(renderControls({ role: 'negative' }));
+    expect(document.body.querySelector('[data-testid="toggle-camera"]')).not.toBeNull();
   });
 
   it('gives every role a mute button', () => {

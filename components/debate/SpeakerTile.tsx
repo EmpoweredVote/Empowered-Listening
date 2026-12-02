@@ -6,7 +6,7 @@ import type { Participant } from 'livekit-client';
 import { TileControls } from './TileControls';
 import { useMicStore } from '@/store/micStore';
 import { useDebateStore } from '@/store/debateStore';
-import { shouldPublishMic, isSilentOnOwnSegment, micStartFailureMessage } from '@/lib/debate/mic-rules';
+import { shouldPublishMic, isSilentOnOwnSegment, mediaStartFailureMessage } from '@/lib/debate/mic-rules';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface SpeakerTileProps {
@@ -45,8 +45,8 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
 
   const selfMuted = useMicStore(s => s.selfMuted);
   const setSelfMuted = useMicStore(s => s.setSelfMuted);
-  const setMicError = useMicStore(s => s.setMicError);
-  const micError = useMicStore(s => s.micError);
+  const setDeviceError = useMicStore(s => s.setDeviceError);
+  const deviceError = useMicStore(s => s.deviceError);
   const activeSegment = useDebateStore(s => s.getActiveSegment());
 
   // Would the schedule give this seat the floor if they had not muted
@@ -100,10 +100,10 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
                 // browser refusing the microphone produced no log, no message
                 // and no change — a button that looked broken. Reported live
                 // on 2026-12-02.
-                setMicError(null);
+                setDeviceError(null);
                 localParticipant.setMicrophoneEnabled(!micOn).catch((err: unknown) => {
                   console.error('[mic] the moderator microphone could not be started:', err);
-                  setMicError(micStartFailureMessage(err));
+                  setDeviceError(mediaStartFailureMessage('microphone', err));
                 });
               } else {
                 // A speaker's is the schedule's decision; this only records
@@ -112,7 +112,18 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
               }
             }}
             cameraOn={cameraOn}
-            onToggleCamera={() => void localParticipant.setCameraEnabled(!cameraOn)}
+            onToggleCamera={() => {
+              // 🔴 Not `void`. The same discarded rejection as the mic: this
+              // is the control someone reaches for when their child walks in
+              // behind them, and it failing in silence is the worst moment
+              // available for that. Reported live on 2026-12-02 as a camera
+              // that would not switch off.
+              setDeviceError(null);
+              localParticipant.setCameraEnabled(!cameraOn).catch((err: unknown) => {
+                console.error('[camera] the camera could not be switched:', err);
+                setDeviceError(mediaStartFailureMessage('camera', err));
+              });
+            }}
             // Silent while the floor is yours, whatever the cause — muted on
             // purpose, permission revoked, or a device that went away and
             // left `setMicrophoneEnabled` rejecting into the console.
@@ -120,7 +131,7 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
             // A refused microphone, in words. Shown wherever it happened —
             // not only during your own segment, because a moderator who
             // cannot unmute needs to know immediately, not at the buzzer.
-            errorMessage={micError}
+            errorMessage={deviceError}
           />
         ) : (
           <Pill on={micOn} onLabel="mic on" offLabel="mic off" />

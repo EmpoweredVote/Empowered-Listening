@@ -58,9 +58,17 @@ export function TileControls({
     switchError,
   } = useDevicePreference();
 
-  // The camera is not on the segment schedule, so only the moderator — who
-  // drives their own hardware throughout — gets a toggle for it.
-  const canToggleCamera = role === 'moderator';
+  // 🔴 Everyone, not just the moderator. The camera is not on the segment
+  // schedule, which was the old argument for giving only the moderator a
+  // toggle — but that argument is about the debate, not about the room
+  // someone is sitting in. A speaker whose child wanders in behind them needs
+  // the camera off in one press, during their own segment, without asking the
+  // moderator. Reported live on 2026-12-02.
+  //
+  // Nothing contends with this: `applySegmentMicPermissions` grants CAMERA in
+  // `canPublishSources` for every state, and `useMicAutoPublish` touches only
+  // the microphone. Turning your own camera off stays off.
+  const canToggleCamera = true;
 
   // Measure the control whenever an overlay is showing, and again if the
   // window moves under it. A portalled overlay has no layout relationship to
