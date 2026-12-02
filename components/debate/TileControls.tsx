@@ -6,6 +6,7 @@ import { useDevicePreference, SYSTEM_DEFAULT } from '@/hooks/useDevicePreference
 import { placeOverlay, type OverlayPlacement } from '@/lib/debate/overlay-placement';
 import type { SeatRole } from '@/lib/debate/user-role';
 import type { DeviceOption } from '@/lib/debate/device-preference';
+import { MicIcon } from './MicIcon';
 
 interface TileControlsProps {
   role: SeatRole;
@@ -243,35 +244,6 @@ export function TileControls({
 }
 
 
-/**
- * The microphone, as a state not an instruction.
- *
- * 🔴 The control used to read "Mute" on a green pill and "Unmute" on a grey
- * one: the word described the action, the colour described the state, and the
- * two vocabularies had to be reconciled by the person reading them mid-debate.
- * Reported on 2026-12-02 -- "I can figure out what it means, but it should be
- * an icon, green when it is on and grey when it is not." Now both say the
- * same thing.
- *
- * It stays a button, loudly: the ring, the hover, the cursor and the caret
- * beside it. An icon on a coloured pill is exactly the shape that cost a
- * moderator their whole transcript on 2026-12-01 by reading as a status
- * badge, so the affordances that make it look pressable are load-bearing, and
- * the action still reaches a screen reader through aria-label.
- */
-function MicIcon({ live }: { live: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none"
-         stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
-      <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
-      <path d="M12 18v4" />
-      {/* The slash is the whole difference between the two states, so it is
-          drawn thicker than the mic and never relies on colour alone. */}
-      {!live && <path d="M3 3l18 18" strokeWidth={2.5} />}
-    </svg>
-  );
-}
 
 function MenuAction({
   testId,

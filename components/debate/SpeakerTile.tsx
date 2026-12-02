@@ -4,6 +4,7 @@ import { useRemoteParticipants, useLocalParticipant, VideoTrack, useTracks } fro
 import { Track } from 'livekit-client';
 import type { Participant } from 'livekit-client';
 import { TileControls } from './TileControls';
+import { MicIcon } from './MicIcon';
 import { useMicStore } from '@/store/micStore';
 import { useDebateStore } from '@/store/debateStore';
 import { shouldPublishMic, isSilentOnOwnSegment, mediaStartFailureMessage } from '@/lib/debate/mic-rules';
@@ -134,7 +135,7 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
             errorMessage={deviceError}
           />
         ) : (
-          <Pill on={micOn} onLabel="mic on" offLabel="mic off" />
+          <MicBadge on={micOn} />
         )}
       </div>
     </div>
@@ -142,23 +143,29 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
 }
 
 /**
- * The read-only status pill, for everyone else's tile.
+ * The read-only microphone badge, for everyone else's tile.
  *
- * It used to double as the moderator's own mic button, keeping the same shape
- * either way so the row would not jump when it became interactive. That cost a
- * whole debate's moderator transcript on 2026-12-01: the control read as a
- * label and was never pressed. Your own tile renders TileControls instead,
- * which looks like what it is.
+ * Same picture as the control on your own tile, so one fact reads the same
+ * way across the grid -- it used to say "mic on" in words beside a tile that
+ * said it with an icon, which is two presentations of one thing side by side.
+ *
+ * 🔴 It is deliberately NOT a button and must never look like one: no ring,
+ * no hover, no cursor change, no caret. Those affordances are the only thing
+ * separating this from the real control now that they share an icon, and a
+ * status badge that reads as a control is how a moderator ran a whole debate
+ * beside a mic toggle they never pressed (2026-12-01).
  */
-function Pill({ on, onLabel, offLabel }: { on: boolean; onLabel: string; offLabel: string }) {
-  const label = on ? onLabel : offLabel;
+function MicBadge({ on }: { on: boolean }) {
+  const label = on ? 'microphone on' : 'microphone off';
   const colour = on ? 'bg-emerald-600' : 'bg-slate-700';
   return (
     <span
-      className={`rounded-full px-2 py-1 text-xs text-white ${colour}`}
+      className={`flex items-center rounded-full px-2 py-1.5 text-white ${colour}`}
+      role="img"
       aria-label={label}
+      data-mic-badge={on ? 'on' : 'off'}
     >
-      {label}
+      <MicIcon live={on} className="h-3.5 w-3.5" />
     </span>
   );
 }
