@@ -13,9 +13,6 @@ import {
   type EndDebateState,
   type EndOutcome,
 } from '@/lib/debate/end-debate-state';
-import { SegmentTimer } from './SegmentTimer';
-import { PrepTimeDisplay } from './PrepTimeDisplay';
-import { BonusTimeDisplay } from './BonusTimeDisplay';
 
 interface ModeratorPanelProps {
   debateId: string;
@@ -94,7 +91,7 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
 
     const verb = outcome === 'completed' ? 'finish' : 'cancel';
     if (!window.confirm(
-      `This will ${verb} the debate and shut down the video stream, recording and transcription. Continue?`,
+      `This will ${verb} the debate and release the LiveKit egress, the Mux stream and the transcription worker. Continue?`,
     )) return;
 
     setEndState(next);
@@ -132,12 +129,6 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
             : 'Debate complete'}
         </p>
       </header>
-
-      <div className="mb-4 flex items-center gap-3">
-        <SegmentTimer className="text-3xl" />
-        <PrepTimeDisplay />
-        <BonusTimeDisplay />
-      </div>
 
       <div className="flex flex-wrap gap-2">
         {active && (
@@ -202,7 +193,8 @@ export function ModeratorPanel({ debateId }: ModeratorPanelProps) {
       <div className="mt-4 border-t border-slate-200 pt-4">
         <h3 className="text-sm font-semibold text-slate-700">End debate</h3>
         <p className="mt-1 text-xs text-slate-500">
-          Shuts down the video stream, recording and transcription. Closing this tab does not.
+          Releases the LiveKit egress, the Mux stream and the transcription worker. Closing this tab does not,
+          and an egress left running keeps billing for an empty room.
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
           <button
