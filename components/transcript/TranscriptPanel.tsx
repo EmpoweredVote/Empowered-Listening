@@ -7,6 +7,7 @@ import { TranscriptSelectionPopup } from './TranscriptSelectionPopup';
 import type { UserRole } from '@/hooks/useUserRole';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems } from '@/lib/transcript/render-items';
+import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
 
 interface Speaker {
   displayName: string;
@@ -71,6 +72,8 @@ export function TranscriptPanel({
   const [interims, setInterims] = useState<Record<string, string>>({}); // speakerId → text
   const [showModerator, setShowModerator] = useState(true);
   const [isFollowingLive, setIsFollowingLive] = useState(true);
+  /** True while a transcript selection is being dragged or waits to be filed. */
+  const [selectionHeld, setSelectionHeld] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -101,12 +104,25 @@ export function TranscriptPanel({
       });
   }, [debateId]);
 
-  // Scroll to bottom when entries or interims change while following live
+  // Scroll to bottom when entries or interims change while following live.
+  //
+  // 🔴 Not while someone is selecting text in the panel -- see
+  // lib/transcript/auto-scroll.ts. Chasing new rows during a selection moved
+  // the text under the cursor and fired the scroll event that dismisses the
+  // '+ Rebuttal' popup, so quoting a line only worked when nobody was talking.
   useEffect(() => {
-    if (isFollowingLiveRef.current && scrollRef.current) {
+    if (shouldAutoScroll({ followingLive: isFollowingLiveRef.current, selectionHeld }) && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [entries, interims]);
+  }, [entries, interims, selectionHeld]);
+
+  // Catch up once the selection is released, so letting go does not leave the
+  // reader stranded mid-transcript with live speech running on without them.
+  useEffect(() => {
+    if (!selectionHeld && isFollowingLiveRef.current && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [selectionHeld]);
 
   // Handle scroll: pause auto-scroll when user scrolls up
   const handleScroll = useCallback(() => {
@@ -274,6 +290,7 @@ export function TranscriptPanel({
           debateId={debateId}
           token={token}
           containerRef={scrollRef}
+          onHoldChange={setSelectionHeld}
         />
       )}
     </div>
