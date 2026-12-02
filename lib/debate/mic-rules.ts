@@ -87,3 +87,27 @@ export function isSilentOnOwnSegment(input: {
 }): boolean {
   return input.scheduleWantsMe && !input.micLive;
 }
+
+/**
+ * Why `setMicrophoneEnabled` refused, in words the person can act on.
+ *
+ * 🔴 The browser's own exception names are the only signal available here,
+ * and they are precise: `NotReadableError` means the OS or another
+ * application already holds the device, `NotAllowedError` means permission,
+ * `NotFoundError` means it is gone. Reported live on 2026-12-02 as a mute
+ * button that appeared to do nothing, because the rejection was discarded.
+ */
+export function micStartFailureMessage(err: unknown): string {
+  const name = (err as { name?: string } | null)?.name ?? '';
+
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Your microphone could not be started — it may be in use by another app. Close it there and try again.';
+  }
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'This browser is blocking the microphone. Allow it in the address bar, then try again.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'No microphone was found. Check it is plugged in, then pick it from this menu.';
+  }
+  return 'Your microphone could not be started. Check the device menu below.';
+}

@@ -18,6 +18,8 @@ interface TileControlsProps {
   onToggleCamera: () => void;
   /** True when this person is muted and the segment would otherwise give them the floor. */
   mutedOnOwnSegment: boolean;
+  /** Why the microphone could not be started, when it could not. */
+  errorMessage?: string | null;
 }
 
 /**
@@ -40,6 +42,7 @@ export function TileControls({
   cameraOn,
   onToggleCamera,
   mutedOnOwnSegment,
+  errorMessage = null,
 }: TileControlsProps) {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -63,7 +66,7 @@ export function TileControls({
   // window moves under it. A portalled overlay has no layout relationship to
   // the tile, so it has to be told where the tile is.
   useEffect(() => {
-    if (!open && !mutedOnOwnSegment) return;
+    if (!open && !mutedOnOwnSegment && !errorMessage) return;
 
     function measure() {
       const rect = wrapperRef.current?.getBoundingClientRect();
@@ -83,7 +86,7 @@ export function TileControls({
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [open, mutedOnOwnSegment]);
+  }, [open, mutedOnOwnSegment, errorMessage]);
 
   useEffect(() => {
     if (!open) return;
@@ -130,7 +133,7 @@ export function TileControls({
 
   return (
     <div ref={wrapperRef} className="flex items-center">
-      {mutedOnOwnSegment &&
+      {(mutedOnOwnSegment || errorMessage) &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
@@ -138,7 +141,7 @@ export function TileControls({
             style={overlayStyle}
             className="fixed z-[60] w-max max-w-[18rem] rounded-md bg-red-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-red-300"
           >
-            You are muted — nobody can hear you, and this is your segment.
+            {errorMessage ?? 'You are muted — nobody can hear you, and this is your segment.'}
           </div>,
           document.body,
         )}

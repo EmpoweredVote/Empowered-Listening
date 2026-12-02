@@ -2,6 +2,7 @@ import 'server-only';
 import { getPool } from '@/lib/db/pool';
 import { setMicPermission } from '@/lib/livekit/room-service';
 import { LD_SEGMENTS, type LDSegmentType } from '@/lib/debate/segments';
+import { micPermissionTargets, isAbsentParticipantError } from '@/lib/debate/mic-targets';
 
 /**
  * Reads the segment + all three speakers from the DB, then issues setMicPermission calls
@@ -28,8 +29,9 @@ export async function applySegmentMicPermissions(debateId: string, segmentId: st
   const { rows: speakerRows } = await pool.query<{
     role: 'affirmative' | 'negative' | 'moderator';
     livekit_identity: string;
+    user_id: string | null;
   }>(
-    `SELECT role, livekit_identity FROM listening.debate_speakers WHERE debate_id = $1`,
+    `SELECT role, livekit_identity, user_id FROM listening.debate_speakers WHERE debate_id = $1`,
     [debateId],
   );
   const { rows: debateRows } = await pool.query<{ livekit_room_name: string }>(
@@ -39,24 +41,27 @@ export async function applySegmentMicPermissions(debateId: string, segmentId: st
   if (debateRows.length === 0) throw new Error('Debate not found');
   const roomName = debateRows[0].livekit_room_name;
 
-  const aff = speakerRows.find(r => r.role === 'affirmative');
-  const neg = speakerRows.find(r => r.role === 'negative');
-  if (!aff || !neg) throw new Error('Missing affirmative or negative speaker row');
-
   const meta = LD_SEGMENTS.find(s => s.segmentType === segmentType);
   if (!meta) throw new Error(`Unknown segment_type: ${segmentType}`);
 
-  // Decide publish rights
-  let affPub: boolean, negPub: boolean;
-  if (meta.activeSpeakerRole === 'both') { affPub = true; negPub = true; }
-  else if (meta.activeSpeakerRole === 'affirmative') { affPub = true; negPub = false; }
-  else { affPub = false; negPub = true; }  // 'negative'
+  // 🔴 Only the seats someone actually holds. See lib/debate/mic-targets.ts:
+  // an unclaimed seat has an identity LiveKit has never seen, and failing on
+  // it took down the egress, the transcription worker, the expiry timer and
+  // the realtime notification, all of which run after this call.
+  const targets = micPermissionTargets(speakerRows, meta.activeSpeakerRole);
 
-  const results = await Promise.allSettled([
-    setMicPermission(roomName, aff.livekit_identity, affPub),
-    setMicPermission(roomName, neg.livekit_identity, negPub),
-  ]);
-  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  const results = await Promise.allSettled(
+    targets.map(t => setMicPermission(roomName, t.identity, t.canPublish)),
+  );
+
+  // A speaker who has claimed their seat but is not connected right now —
+  // reloading, reconnecting, stepped out — is not a reason to fail the
+  // segment either. Their permissions are reapplied on the next transition
+  // and by `participantPermissionsChanged` when they return.
+  const failures = results
+    .filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    .filter(r => !isAbsentParticipantError(r.reason));
+
   if (failures.length > 0) {
     const reasons = failures.map(r => String(r.reason)).join('; ');
     throw new Error(`LiveKit updateParticipant failed for ${failures.length} speaker(s): ${reasons}`);

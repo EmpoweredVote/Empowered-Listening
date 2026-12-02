@@ -6,7 +6,7 @@ import type { Participant } from 'livekit-client';
 import { TileControls } from './TileControls';
 import { useMicStore } from '@/store/micStore';
 import { useDebateStore } from '@/store/debateStore';
-import { shouldPublishMic, isSilentOnOwnSegment } from '@/lib/debate/mic-rules';
+import { shouldPublishMic, isSilentOnOwnSegment, micStartFailureMessage } from '@/lib/debate/mic-rules';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface SpeakerTileProps {
@@ -45,6 +45,8 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
 
   const selfMuted = useMicStore(s => s.selfMuted);
   const setSelfMuted = useMicStore(s => s.setSelfMuted);
+  const setMicError = useMicStore(s => s.setMicError);
+  const micError = useMicStore(s => s.micError);
   const activeSegment = useDebateStore(s => s.getActiveSegment());
 
   // Would the schedule give this seat the floor if they had not muted
@@ -93,7 +95,16 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
               if (role === 'moderator') {
                 // The moderator's mic is manual and off the schedule, so it is
                 // toggled directly — nothing else is writing to it.
-                void localParticipant.setMicrophoneEnabled(!micOn);
+                //
+                // 🔴 The rejection is not discarded. `void` here meant a
+                // browser refusing the microphone produced no log, no message
+                // and no change — a button that looked broken. Reported live
+                // on 2026-12-02.
+                setMicError(null);
+                localParticipant.setMicrophoneEnabled(!micOn).catch((err: unknown) => {
+                  console.error('[mic] the moderator microphone could not be started:', err);
+                  setMicError(micStartFailureMessage(err));
+                });
               } else {
                 // A speaker's is the schedule's decision; this only records
                 // the intent that useMicAutoPublish reads.
@@ -106,6 +117,10 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
             // purpose, permission revoked, or a device that went away and
             // left `setMicrophoneEnabled` rejecting into the console.
             mutedOnOwnSegment={isSilentOnOwnSegment({ scheduleWantsMe, micLive: micOn })}
+            // A refused microphone, in words. Shown wherever it happened —
+            // not only during your own segment, because a moderator who
+            // cannot unmute needs to know immediately, not at the buzzer.
+            errorMessage={micError}
           />
         ) : (
           <Pill on={micOn} onLabel="mic on" offLabel="mic off" />

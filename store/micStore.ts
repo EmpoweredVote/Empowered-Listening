@@ -13,6 +13,17 @@ interface MicState {
   /** The segment the mute was set during, or null when not muted. */
   mutedInSegmentId: string | null;
   setSelfMuted: (muted: boolean, activeSegmentId: string | undefined) => void;
+  /**
+   * Why the microphone is not live when someone asked for it.
+   *
+   * 🔴 The moderator's toggle used to discard the promise from
+   * `setMicrophoneEnabled` with `void`. Reported live on 2026-12-02 as "I am
+   * muted whether I press mute or not": the browser was refusing the
+   * microphone, nothing was logged, nothing was shown, and the button simply
+   * appeared not to work.
+   */
+  micError: string | null;
+  setMicError: (message: string | null) => void;
 }
 
 export const useMicStore = create<MicState>(set => ({
@@ -23,4 +34,6 @@ export const useMicStore = create<MicState>(set => ({
       selfMuted: muted,
       mutedInSegmentId: muted ? (activeSegmentId ?? null) : null,
     }),
+  micError: null,
+  setMicError: message => set({ micError: message }),
 }));
