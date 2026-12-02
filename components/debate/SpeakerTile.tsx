@@ -27,11 +27,12 @@ interface SpeakerTileProps {
    *
    * 🔴 The default (`aspect-video w-full`) makes the tile's height a function
    * of the stage's width, and nothing caps it. In the cockpit that put the
-   * non-featured tiles ~186px below the fold at 1440×900 during a
-   * cross-examination — the one moment you most need to see the person
-   * questioning you. `CockpitStage` passes `fill` and sizes its own grid rows
-   * against the zone's height; the video then letterboxes with
-   * `object-contain` rather than being cropped by `object-cover`.
+   * non-featured tiles below the fold during a cross-examination — the one
+   * moment you most need to see the person questioning you. `CockpitStage`
+   * passes `fill` and hands this a 16:9 box it has already fitted inside the
+   * grid cell, so the name and `TileControls` sit on the picture rather than
+   * under it. `object-contain` because a camera that is not 16:9 should
+   * letterbox inside that box rather than be cropped by `object-cover`.
    */
   fill?: boolean;
 }

@@ -29,8 +29,10 @@
  * remove a tile from here. The component renders it as a tile that says it is
  * waiting.
  *
- * Pure: no React, no clock. The width is not decided here either — the shell
- * owns the grid columns and narrows the stage as feeds are hidden.
+ * Pure: no React, no clock. The width is not decided here either — `CockpitShell`
+ * sizes the three columns, and it does so from the panel state alone, so hiding
+ * a feed gives the remaining tiles more of the same stage rather than a
+ * narrower one.
  */
 
 export interface StageLayout {
