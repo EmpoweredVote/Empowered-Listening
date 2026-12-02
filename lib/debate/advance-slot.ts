@@ -17,9 +17,16 @@ import type { DebateSegmentRow } from '@/store/debateStore';
 import { canEndSegment, type EndSegmentSeat } from '@/lib/debate/end-segment-authz';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
+/**
+ * `busyLabel` is what the control says while the press is in flight, and it is
+ * decided here alongside `label` for the same reason: the moderator is ending
+ * somebody else's speech. A speaker who presses "I'm finished" and then reads
+ * "Ending…" has been handed the moderator's voice, so the role-aware label is
+ * role-aware in both of its states or in neither.
+ */
 export type SlotAction =
-  | { kind: 'start'; segmentId: string; label: string }
-  | { kind: 'end'; segmentId: string; label: string };
+  | { kind: 'start'; segmentId: string; label: string; busyLabel: string }
+  | { kind: 'end'; segmentId: string; label: string; busyLabel: string };
 
 export interface AdvanceSlotInput {
   debateStatus: 'scheduled' | 'live' | 'completed' | 'cancelled' | null;
@@ -58,12 +65,20 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           kind: 'end',
           segmentId: running.id,
           label: viewerRole === 'moderator' ? 'End segment' : "I'm finished",
+          busyLabel: viewerRole === 'moderator' ? 'Ending…' : 'Finishing…',
         };
       }
     } else if (isModerator) {
       const next = ordered.find((s) => s.status === 'upcoming');
       if (next) {
-        action = { kind: 'start', segmentId: next.id, label: `Start ${abbreviationFor(next)}` };
+        // Starting is the moderator's job in every seat that can see it, so
+        // this one does not vary.
+        action = {
+          kind: 'start',
+          segmentId: next.id,
+          label: `Start ${abbreviationFor(next)}`,
+          busyLabel: 'Starting…',
+        };
       }
     }
   }

@@ -57,8 +57,18 @@ async function flush() {
   });
 }
 
-const END_S1: SlotAction = { kind: 'end', segmentId: 's1', label: "I'm finished" };
-const START_S2: SlotAction = { kind: 'start', segmentId: 's2', label: 'Start NC' };
+const END_S1: SlotAction = {
+  kind: 'end',
+  segmentId: 's1',
+  label: "I'm finished",
+  busyLabel: 'Finishing…',
+};
+const START_S2: SlotAction = {
+  kind: 'start',
+  segmentId: 's2',
+  label: 'Start NC',
+  busyLabel: 'Starting…',
+};
 
 beforeEach(() => authFetch.mockReset());
 
@@ -84,6 +94,26 @@ describe('AdvanceSlot', () => {
   });
 
   /**
+   * The busy word travels down with the decision too, so the slot speaks in
+   * the viewer's own voice in both states. `advanceSlot` owns which word that
+   * is; this pins only that the component renders it rather than one of its
+   * own.
+   */
+  it("renders the decision's busy label, whosever voice it is", async () => {
+    let settle!: (v: unknown) => void;
+    authFetch.mockReturnValue(new Promise(r => (settle = r)));
+    const el = render({
+      action: { kind: 'end', segmentId: 's1', label: 'End segment', busyLabel: 'Ending…' },
+      takeKey: 's1#t1',
+    });
+
+    await act(async () => advanceButton(el)!.click());
+    expect(advanceButton(el)!.textContent).toContain('Ending…');
+
+    await act(async () => settle({ ok: true }));
+  });
+
+  /**
    * 🔴 A successful press never gives the control back for its own take. It
    * stays disabled until Realtime reports the segment completed, which is a
    * beat after the 200 comes back. Re-arming inside that window put a second
@@ -106,6 +136,9 @@ describe('AdvanceSlot', () => {
 
     const btn = advanceButton(el)!;
     expect(btn.disabled).toBe(true);
+    // The busy word is the decision's, not this component's: a speaker who
+    // pressed "I'm finished" must not then read the moderator's "Ending…".
+    expect(btn.textContent).toContain('Finishing…');
 
     // A second, slower press reaches nothing — and raises no error beside a
     // segment that ended perfectly.
@@ -256,7 +289,7 @@ describe('AdvanceSlot', () => {
 
     // The repeat lands: s1 is running again on a new `actual_start`.
     rerender({
-      action: { kind: 'end', segmentId: 's1', label: 'End segment' },
+      action: { kind: 'end', segmentId: 's1', label: 'End segment', busyLabel: 'Ending…' },
       takeKey: 's1#2026-12-02T10:09:00Z',
       repeat: { segmentId: 's1', label: 'Repeat AC' },
     });
@@ -323,7 +356,10 @@ describe('AdvanceSlot', () => {
     // s1's press is in flight and has not resolved.
 
     // The moderator ends s1 and starts s2; the speaker ends s2 successfully.
-    rerender({ action: { kind: 'end', segmentId: 's2', label: "I'm finished" }, takeKey: 's2#t1' });
+    rerender({
+      action: { kind: 'end', segmentId: 's2', label: "I'm finished", busyLabel: 'Finishing…' },
+      takeKey: 's2#t1',
+    });
     await act(async () => advanceButton(el)!.click());
     await flush();
     expect(authFetch).toHaveBeenCalledTimes(2);

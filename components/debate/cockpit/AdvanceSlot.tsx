@@ -53,17 +53,13 @@ export interface AdvanceSlotProps {
 }
 
 /**
- * What the press says while it is in flight. Keyed on the kind rather than on
- * the viewer's role: `SlotAction` carries one label, and a neutral progress
- * word is true in either seat — the moderator is ending somebody else's
- * speech, and "Ending…" describes that as honestly as it describes a speaker
- * finishing their own.
+ * What Repeat says while its press is in flight. The primary action's busy
+ * label comes down with the decision (`SlotAction.busyLabel`), because it is
+ * role-aware — the moderator is ending somebody else's speech — and this
+ * component derives no wording. Repeat is moderator-only, so it has no role
+ * to vary with and the one word lives here.
  */
-const BUSY_LABEL: Record<SlotAction['kind'] | 'repeat', string> = {
-  start: 'Starting…',
-  end: 'Ending…',
-  repeat: 'Repeating…',
-};
+const REPEATING = 'Repeating…';
 
 /**
  * One control's press bookkeeping, keyed on the take the press was made on.
@@ -184,7 +180,7 @@ export function AdvanceSlot({ debateId, action, takeKey, repeat }: AdvanceSlotPr
             aria-busy={actionBusy}
             className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
-            {actionBusy ? BUSY_LABEL[action.kind] : action.label}
+            {actionBusy ? action.busyLabel : action.label}
           </button>
         )}
         {/* A correction, and it must not read as the way forward: quiet beside
@@ -198,7 +194,7 @@ export function AdvanceSlot({ debateId, action, takeKey, repeat }: AdvanceSlotPr
             aria-busy={repeatBusy}
             className="rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >
-            {repeatBusy ? BUSY_LABEL.repeat : repeat.label}
+            {repeatBusy ? REPEATING : repeat.label}
           </button>
         )}
       </div>

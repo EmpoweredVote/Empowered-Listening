@@ -43,7 +43,12 @@ const asNeg = { userId: NEG.user_id, viewerRole: 'negative' as const, isModerato
 
 describe('advanceSlot', () => {
   it('offers the moderator the first segment before kickoff', () => {
-    expect(advanceSlot(input()).action).toEqual({ kind: 'start', segmentId: 'seg-1', label: 'Start AC' });
+    expect(advanceSlot(input()).action).toEqual({
+      kind: 'start',
+      segmentId: 'seg-1',
+      label: 'Start AC',
+      busyLabel: 'Starting…',
+    });
   });
   it('offers no start to a debater', () => {
     expect(advanceSlot(input(asAff)).action).toBeNull();
@@ -54,12 +59,38 @@ describe('advanceSlot', () => {
   });
   it('offers the floor-holder their end', () => {
     const r = advanceSlot(input({ ...asAff, segments: segs({ 1: 'active' }) }));
-    expect(r.action).toEqual({ kind: 'end', segmentId: 'seg-1', label: "I'm finished" });
+    expect(r.action).toEqual({
+      kind: 'end',
+      segmentId: 'seg-1',
+      label: "I'm finished",
+      busyLabel: 'Finishing…',
+    });
   });
   it('offers the moderator an end while a segment runs', () => {
     const r = advanceSlot(input({ segments: segs({ 1: 'active' }) }));
-    expect(r.action).toEqual({ kind: 'end', segmentId: 'seg-1', label: 'End segment' });
+    expect(r.action).toEqual({
+      kind: 'end',
+      segmentId: 'seg-1',
+      label: 'End segment',
+      busyLabel: 'Ending…',
+    });
   });
+  /**
+   * 🔴 The busy label is role-aware for the same reason the idle one is: the
+   * moderator is ending somebody else's speech. A speaker who presses "I'm
+   * finished" and then reads "Ending…" has been handed the moderator's voice.
+   * One running segment, two seats, two voices — in both states.
+   */
+  it("keeps the busy label in the viewer's own voice", () => {
+    const segments = segs({ 1: 'active' });
+    expect(advanceSlot(input({ ...asAff, segments })).action?.busyLabel).toBe('Finishing…');
+    expect(advanceSlot(input({ segments })).action?.busyLabel).toBe('Ending…');
+    // And the negative, on the cross-examination either debater may end.
+    const cx = segs({ 1: 'completed', 2: 'active' });
+    expect(advanceSlot(input({ ...asNeg, segments: cx })).action?.busyLabel).toBe('Finishing…');
+    expect(advanceSlot(input({ segments: cx })).action?.busyLabel).toBe('Ending…');
+  });
+
   it('offers both debaters an end during cross-examination', () => {
     const segments = segs({ 1: 'completed', 2: 'active' });
     expect(advanceSlot(input({ ...asAff, segments })).action?.kind).toBe('end');
@@ -82,11 +113,13 @@ describe('advanceSlot', () => {
       kind: 'start',
       segmentId: 'seg-2',
       label: 'Start CX',
+      busyLabel: 'Starting…',
     });
     expect(advanceSlot(input({ segments: segs({ 1: 'completed', 2: 'completed' }) })).action).toEqual({
       kind: 'start',
       segmentId: 'seg-3',
       label: 'Start NC',
+      busyLabel: 'Starting…',
     });
   });
   it('offers nothing on a cancelled debate that still has upcoming segments', () => {
