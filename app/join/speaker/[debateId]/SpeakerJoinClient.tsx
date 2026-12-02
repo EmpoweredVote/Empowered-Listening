@@ -10,6 +10,7 @@ interface Props {
   debateId: string;
   speakerId: string;
   speakers: DebateSpeakerInfo[];
+  topic: string | null;
 }
 
 type State =
@@ -17,7 +18,7 @@ type State =
   | { status: 'error'; message: string }
   | { status: 'ready'; token: string; serverUrl: string };
 
-export function SpeakerJoinClient({ debateId, speakerId, speakers }: Props) {
+export function SpeakerJoinClient({ debateId, speakerId, speakers, topic }: Props) {
   const [state, setState] = useState<State>({ status: 'loading' });
   // Signed-in-ness, not the token itself: a timed renewal changes the token,
   // and must not fetch a new room token and reconnect the room.
@@ -65,6 +66,8 @@ export function SpeakerJoinClient({ debateId, speakerId, speakers }: Props) {
       token={state.token}
       serverUrl={state.serverUrl}
       speakers={speakers}
+      speakerId={speakerId}
+      topic={topic}
     />
   );
 }

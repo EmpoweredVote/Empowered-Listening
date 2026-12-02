@@ -55,6 +55,28 @@ export interface CockpitStageProps {
   wide: boolean;
 }
 
+/** A struck-through eye: stop showing me this feed. Decorative; the button is labelled. */
+function EyeOffIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 3l18 18" />
+      <path d="M10.6 10.6a2 2 0 002.8 2.8" />
+      <path d="M9.4 5.2A9.6 9.6 0 0112 5c5 0 9 4.5 9 7a11.7 11.7 0 01-2.4 3.4" />
+      <path d="M6.2 6.6C4 8.2 3 10.5 3 12c0 2.5 4 7 9 7a9.6 9.6 0 004.3-1" />
+    </svg>
+  );
+}
+
 export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageProps) {
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
 
@@ -110,14 +132,20 @@ export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageP
                 role={seat.role}
               />
               {canHideSeat(id, mySeatId) && (
+                // Top-left, which is the one corner of a tile nothing else
+                // claims: `SpeakerTile` puts the name at bottom-left and
+                // `TileControls` — the page's only mic and camera control —
+                // at bottom-right. An eye, so it reads as "stop watching"
+                // rather than as something that removes the person.
                 <button
                   type="button"
                   data-hide-seat
+                  title={`Hide ${label(seat)}`}
                   aria-label={`Hide ${label(seat)}`}
                   onClick={() => hide(id)}
-                  className="absolute right-2 top-2 rounded bg-black/60 px-2 py-0.5 text-xs text-white hover:bg-black/80"
+                  className="absolute left-2 top-2 rounded bg-black/60 p-1 text-white hover:bg-black/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                 >
-                  Hide
+                  <EyeOffIcon />
                 </button>
               )}
             </div>

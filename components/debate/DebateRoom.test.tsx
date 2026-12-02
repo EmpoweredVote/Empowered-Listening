@@ -1,0 +1,258 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { DebateRoom } from './DebateRoom';
+import type { DebateSpeakerInfo } from './ParticipantGrid';
+import {
+  useDebateStore,
+  type DebateSegmentRow,
+  type DebateSpeakerRow,
+} from '@/store/debateStore';
+import { useNotesStore } from '@/store/notesStore';
+
+/**
+ * The cockpit, mounted — the two states nothing else exercises end to end.
+ *
+ * Everything the shell, the stage and the rail decide has its own unit test
+ * against a pure function. What is only testable here is the wiring: that the
+ * waiting room reaches the stage zone before kickoff for a *speaker* and not
+ * just the moderator, and that a completed debate keeps its page while losing
+ * its End control (Review Focus 5).
+ */
+
+// LiveKit is stood in for: the room is a passthrough and nobody but the viewer
+// is connected. SpeakerTile and TileControls render for real underneath.
+vi.mock('@livekit/components-react', () => ({
+  LiveKitRoom: (props: { children?: unknown }) => props.children,
+  RoomAudioRenderer: () => null,
+  useRemoteParticipants: () => [],
+  useLocalParticipant: () => ({
+    localParticipant: {
+      identity: 'aff',
+      isMicrophoneEnabled: true,
+      isCameraEnabled: true,
+      setMicrophoneEnabled: async () => {},
+      setCameraEnabled: async () => {},
+    },
+  }),
+  useTracks: () => [],
+  useRoomContext: () => null,
+  VideoTrack: () => null,
+}));
+
+// The three subscriptions this page opens for real. The store is seeded
+// directly instead.
+vi.mock('@/hooks/useDebateSync', () => ({ useDebateSync: () => {} }));
+vi.mock('@/hooks/useMicAutoPublish', () => ({ useMicAutoPublish: () => {} }));
+vi.mock('@/hooks/useTranscriptSync', () => ({ useTranscriptSync: () => {} }));
+
+const role = vi.hoisted(() => ({
+  current: {
+    userId: 'user-aff' as string | null,
+    displayName: 'Ada',
+    userRole: 'speaker' as 'speaker' | 'moderator' | 'observer' | 'anonymous',
+    tier: 'connected' as 'inform' | 'connected' | 'empowered' | null,
+    token: 'tok' as string | null,
+    loading: false,
+  },
+}));
+vi.mock('@/hooks/useUserRole', () => ({ useUserRole: () => role.current }));
+
+const SEATS: DebateSpeakerInfo[] = [
+  { id: 'spk-aff', role: 'affirmative', displayName: 'Ada', livekitIdentity: 'aff' },
+  { id: 'spk-mod', role: 'moderator', displayName: 'Mo', livekitIdentity: 'mod' },
+  { id: 'spk-neg', role: 'negative', displayName: 'Grace', livekitIdentity: 'neg' },
+];
+
+const STORE_SPEAKERS: DebateSpeakerRow[] = [
+  {
+    id: 'spk-aff',
+    debate_id: 'deb-1',
+    user_id: 'user-aff',
+    role: 'affirmative',
+    display_name: 'Ada',
+    bonus_time_seconds: 60,
+    prep_time_seconds: 240,
+    livekit_identity: 'aff',
+  },
+  {
+    id: 'spk-mod',
+    debate_id: 'deb-1',
+    user_id: 'user-mod',
+    role: 'moderator',
+    display_name: 'Mo',
+    bonus_time_seconds: 0,
+    prep_time_seconds: 0,
+    livekit_identity: 'mod',
+  },
+  {
+    id: 'spk-neg',
+    debate_id: 'deb-1',
+    user_id: 'user-neg',
+    role: 'negative',
+    display_name: 'Grace',
+    bonus_time_seconds: 60,
+    prep_time_seconds: 240,
+    livekit_identity: 'neg',
+  },
+];
+
+function completedSegment(): DebateSegmentRow {
+  return {
+    id: 'seg-7',
+    debate_id: 'deb-1',
+    segment_type: 'affirmative_rebuttal_2',
+    speaker_id: 'spk-aff',
+    sequence_order: 7,
+    allocated_seconds: 180,
+    bonus_seconds_used: 0,
+    actual_start: new Date(Date.now() - 300_000).toISOString(),
+    actual_end: new Date(Date.now() - 120_000).toISOString(),
+    status: 'completed',
+    end_time: new Date(Date.now() - 120_000).toISOString(),
+    prep_time_end_time: null,
+    paused_remaining_seconds: null,
+  };
+}
+
+/** Segment 1, running, the affirmative's. */
+function activeSegment(): DebateSegmentRow {
+  return {
+    ...completedSegment(),
+    id: 'seg-1',
+    segment_type: 'affirmative_constructive',
+    sequence_order: 1,
+    allocated_seconds: 360,
+    actual_end: null,
+    status: 'active',
+    end_time: new Date(Date.now() + 200_000).toISOString(),
+  };
+}
+
+function seed(args: { status: 'scheduled' | 'live' | 'completed'; segments?: DebateSegmentRow[] }) {
+  useDebateStore.setState({
+    debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1' },
+    segments: Object.fromEntries((args.segments ?? []).map(s => [s.id, s])),
+    speakers: Object.fromEntries(STORE_SPEAKERS.map(s => [s.id, s])),
+    snapshotError: null,
+  });
+}
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function render(over: { speakerId?: string; isModerator?: boolean } = {}) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() =>
+    root!.render(
+      <DebateRoom
+        debateId="deb-1"
+        token="livekit-token"
+        serverUrl="wss://example.invalid"
+        speakers={SEATS}
+        speakerId={over.speakerId ?? 'spk-aff'}
+        topic="Resolved: municipal broadband"
+        isModerator={over.isModerator ?? false}
+      />,
+    ),
+  );
+  return container;
+}
+
+const q = (el: HTMLElement, sel: string) => el.querySelector(sel);
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // Only the shell's 200ms tick, so a render that outlives the test cannot
+  // setState outside act(). Date and React's scheduler are left alone.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  // NotesPanel and TranscriptPanel each load from the API on mount.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({ ok: true, json: async () => ({ notes: [], entries: [] }) })),
+  );
+});
+
+afterEach(() => {
+  if (root) act(() => root!.unmount());
+  container?.remove();
+  root = null;
+  container = null;
+  useDebateStore.getState().reset();
+  useNotesStore.setState({ notes: [] });
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('DebateRoom — the cockpit mounted', () => {
+  it('shows a speaker the waiting room in the stage zone, with both panels open', () => {
+    seed({ status: 'scheduled' });
+    const el = render();
+
+    const stage = q(el, '[data-zone="stage"]');
+    expect(stage).not.toBeNull();
+    // Inside the stage, not above the page — and for a speaker, not only for
+    // the moderator: a speaker needs to know the other side has arrived too.
+    expect(stage!.querySelector('[data-waiting-room]')).not.toBeNull();
+    expect(el.querySelector('[data-stage]')).toBeNull();
+
+    expect(q(el, '[data-zone="transcript"]')!.getAttribute('data-collapsed')).toBe('false');
+    expect(q(el, '[data-zone="notes"]')!.getAttribute('data-collapsed')).toBe('false');
+  });
+
+  it('keeps tiles, transcript and notes on a completed debate, with no End control', () => {
+    seed({ status: 'completed', segments: [completedSegment()] });
+    const el = render();
+
+    // Review Focus 5. Nothing is endable and nothing looks as though it is:
+    // the control is absent, not disabled.
+    expect(q(el, '[data-control="end-segment"]')).toBeNull();
+
+    const stage = q(el, '[data-zone="stage"]');
+    expect(stage!.querySelector('[data-waiting-room]')).toBeNull();
+    expect(stage!.querySelector('[data-stage]')).not.toBeNull();
+    for (const seat of SEATS) {
+      expect(stage!.querySelector(`[data-seat-id="${seat.id}"]`)).not.toBeNull();
+    }
+
+    expect(el.textContent).toContain('Transcript will appear here when speakers begin.');
+    expect(q(el, '[aria-label="Export notes as PDF"]')).not.toBeNull();
+  });
+
+  it('offers End to the seat whose segment is running, and not to the other one', () => {
+    seed({ status: 'live', segments: [activeSegment()] });
+    const mine = render({ speakerId: 'spk-aff' });
+    expect(q(mine, '[data-control="end-segment"]')).not.toBeNull();
+
+    act(() => root!.unmount());
+    container!.remove();
+
+    // Same debate, same running segment, the other seat's account.
+    role.current = { ...role.current, userId: 'user-neg' };
+    const theirs = render({ speakerId: 'spk-neg' });
+    expect(q(theirs, '[data-control="end-segment"]')).toBeNull();
+    role.current = { ...role.current, userId: 'user-aff' };
+  });
+
+  it("gives the moderator the run of show where a speaker's notes would be", () => {
+    role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+    seed({ status: 'live', segments: [activeSegment()] });
+    const el = render({ speakerId: 'spk-mod', isModerator: true });
+
+    const aside = q(el, '[data-zone-content="notes"]');
+    expect(aside!.querySelector('[data-run-of-show]')).not.toBeNull();
+    // The zone is labelled for what it holds, and so is the footer hint.
+    expect(q(el, '[data-zone="notes"]')!.getAttribute('aria-label')).toBe('Run of show');
+    expect(el.textContent).toContain('N run of show');
+    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+  });
+
+  it('sends nobody to the observer page any more', () => {
+    seed({ status: 'live', segments: [completedSegment()] });
+    const el = render();
+    expect(el.querySelector('a[href="/debates/deb-1"]')).toBeNull();
+  });
+});

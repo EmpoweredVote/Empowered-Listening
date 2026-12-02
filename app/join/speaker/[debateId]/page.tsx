@@ -40,11 +40,19 @@ export default async function SpeakerJoinPage(props: {
     livekitIdentity: r.livekit_identity,
   }));
 
+  // The cockpit header shows the topic, and the realtime snapshot does not
+  // carry it — `debates` is keyed by primary key here, not scanned.
+  const { rows: debateRows } = await pool.query<{ topic: string | null }>(
+    `SELECT topic FROM listening.debates WHERE id = $1`,
+    [debateId],
+  );
+
   return (
     <SpeakerJoinClient
       debateId={debateId}
       speakerId={speakerId}
       speakers={speakers}
+      topic={debateRows[0]?.topic ?? null}
     />
   );
 }

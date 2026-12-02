@@ -6,10 +6,15 @@ import { authFetch } from '@/lib/auth/client-session';
 /**
  * The control bar at the foot of the cockpit.
  *
- * It carries the speaker's "I'm finished" control (#136) and the shortcut
- * hints, and nothing else. Mic and camera stay on the viewer's own tile, where
- * `TileControls` already is — a second device picker here would duplicate
- * #142/#146/#147.
+ * It carries the speaker's "I'm finished" control (#136) and nothing else. Mic
+ * and camera stay on the viewer's own tile, where `TileControls` already is — a
+ * second device picker here would duplicate #142/#146/#147.
+ *
+ * 🔴 The shortcut hint is not here. `CockpitShell`'s footer renders one, named
+ * for whatever the third zone actually holds (`N notes`, or `N run of show` for
+ * a moderator). A second hint here read "N add a note" on every page, which was
+ * both a duplicate and, for a moderator, a description of something the key
+ * does not do.
  *
  * With `canEnd` false the control is not rendered, rather than rendered
  * disabled: on a completed debate nothing is endable and nothing should look
@@ -75,9 +80,6 @@ export function CockpitControls({ debateId, segmentId, canEnd }: CockpitControls
           {error}
         </p>
       )}
-      <p className="ml-auto text-xs text-slate-400">
-        <kbd className="rounded border border-slate-600 px-1">N</kbd> add a note
-      </p>
     </div>
   );
 }
