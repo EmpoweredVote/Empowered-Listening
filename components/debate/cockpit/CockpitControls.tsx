@@ -55,6 +55,23 @@ export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: Coc
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  /**
+   * 🔴 A successful press never clears `busy`. The control stays disabled
+   * until Realtime reports the segment completed and the caller stops
+   * rendering it — which is a beat after the 200 comes back, not the same
+   * moment.
+   *
+   * Clearing it in a `finally` re-armed the button inside that window, and a
+   * second press there reaches the route, finds the segment already
+   * `completed`, fails `canEndSegment`, fails the moderator-role check for a
+   * speaker, and 403s into a red "Not authorized to end this segment" beside
+   * a segment that ended perfectly. The UAT runbook asks the tester to press
+   * it twice (§4 step 13), so it was going to be seen on the night.
+   *
+   * The ref guard below is the other half and stays: it closes the
+   * synchronous double-click, which `disabled` alone cannot because React has
+   * not re-rendered yet. This is the slower second press.
+   */
   async function finish() {
     if (!segmentId || busyRef.current) return;
     busyRef.current = true;
@@ -66,16 +83,18 @@ export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: Coc
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'end' }),
       });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
-        setError(typeof body?.error === 'string' ? body.error : res.statusText || 'Could not end the segment');
-      }
+      // Deliberately leaves `busy` set: the segment is over, and the only
+      // correct next state for this control is gone.
+      if (res.ok) return;
+      const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+      setError(typeof body?.error === 'string' ? body.error : res.statusText || 'Could not end the segment');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
     }
+    // Reached only when the press failed, and then the control has to come
+    // back — the segment is still running and somebody still has to end it.
+    busyRef.current = false;
+    setBusy(false);
   }
 
   return (

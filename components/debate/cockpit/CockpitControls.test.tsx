@@ -104,6 +104,52 @@ describe('CockpitControls', () => {
     expect(theirs.textContent).not.toContain("I'm finished");
   });
 
+  /**
+   * The window between the 200 and the Realtime update that unmounts this
+   * control. Re-arming the button there meant a second press hit a segment
+   * that was already `completed` and came back 403 "Not authorized to end this
+   * segment", next to a segment that had ended perfectly. The runbook asks the
+   * tester to press it twice.
+   */
+  it('stays spent after a successful press, until the control goes away', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ segmentId: 's1', canEnd: true });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+
+    const btn = endButton(el)!;
+    expect(btn.disabled).toBe(true);
+    expect(btn.textContent).toContain('Finishing…');
+
+    // A second, slower press reaches nothing.
+    await act(async () => btn.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  /** A press that failed has to come back: the segment is still running. */
+  it('re-arms itself when the press failed', async () => {
+    authFetch.mockResolvedValue({
+      ok: false,
+      statusText: 'Service Unavailable',
+      json: async () => ({}),
+    });
+    const el = render({ segmentId: 's1', canEnd: true });
+
+    await act(async () => endButton(el)!.click());
+    await flush();
+
+    const btn = endButton(el)!;
+    expect(btn.disabled).toBe(false);
+    expect(btn.textContent).toContain("I'm finished");
+
+    await act(async () => btn.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses a second press while the first is in flight', async () => {
     let resolve!: (v: unknown) => void;
     authFetch.mockReturnValue(new Promise(r => (resolve = r)));
