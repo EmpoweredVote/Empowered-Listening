@@ -243,10 +243,13 @@ export function CockpitShell({
   const gridTemplateColumns = [
     // 🔴 `20rem`, not `0`. Both panels at their maximum reserve ~808px of
     // chrome, and desktop-only is enforced by user agent, not by width or
-    // zoom — so a 1280×800 laptop at 125% zoom is 1024 CSS px wide and gets a
-    // stage of ~216px to divide between three tiles, which is not video. A
-    // floor means that case fails into a horizontal scrollbar instead, which
-    // a person can at least see and act on.
+    // zoom — so a 1280×800 laptop at 125% zoom is 1024 CSS px wide, and the
+    // stage was 216px to divide between three tiles, which is not video. The
+    // floor takes that case to 320px (measured), the panels giving up the
+    // difference. Both widths fit without a scrollbar; one appears only below
+    // ~872px, where the floor plus the panels' own minimums exceed the
+    // viewport — which is the point of a floor, to fail into something a
+    // person can see rather than into unusable video.
     'minmax(20rem, 1fr)',
     panels.transcript ? 'minmax(18rem, 26rem)' : RAIL_WIDTH,
     panels.notes ? 'minmax(16rem, 24rem)' : RAIL_WIDTH,

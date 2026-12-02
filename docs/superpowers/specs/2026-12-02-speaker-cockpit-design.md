@@ -415,3 +415,46 @@ with a reason, but should do so deliberately.
 - Which letters the keyboard shortcuts use.
 - Icon choices for the hide-feed and collapse controls.
 - Whether `SpeakerView` is deleted or reduced.
+
+---
+
+## Deviations from this spec, as built
+
+Three places where the code knowingly does something else. Recorded here
+because the alternative is a future reader finding code that contradicts an
+approved spec with no record of why — all three were decided in the final
+whole-branch review on 2026-12-02 and are in `lib/debate/segment-rail.ts` and
+`components/debate/cockpit/SegmentRail.tsx`.
+
+**1. The rail's emphasis keys on `bonus_seconds_used > 0`, not on
+`elapsed > allocated_seconds`** (against the second bullet of "The segment rail"
+above). The spec gives a rule *and* its reason — "because the difference came
+out of someone's bonus pool" — and the two disagree. `start_prep_time` pauses
+an already-active segment, so up to four minutes of prep sit inside
+`actual_end − actual_start` while the clock is stopped and the pool is
+untouched: a segment with prep taken in it read as minutes over, in bold red,
+beside a pool readout correctly showing nothing spent. The elapsed figure is
+still wall-clock, exactly as the first bullet says. Only the emphasis moved, to
+the thing the spec said it meant.
+
+**2. The rail's boxes are not keyboard-focusable** (against the fourth bullet).
+`role="group"` plus `tabIndex={0}` on seven `<li>`s took the items out of the
+list in the accessibility tree and put seven stops that do nothing in front of
+every real control on the page. Removing the tabindex is a **real loss and is
+accepted as one**: a sighted keyboard-only user can no longer bring up the
+tooltip, and so can no longer tell the two CX boxes apart, which is the one
+thing that bullet exists for. A screen-reader user is unaffected — the full
+name, the allotment and what the segment used are on `aria-label`, which a
+`listitem` carries — and a pointer gets the same string from `title`. Seven
+dead tab stops ahead of every control was the worse trade. A roving tabindex
+over the rail would give both and is the obvious follow-up.
+
+**3. The current segment's box is tinted but not taller** (against the third
+bullet). The tint by side is built; the extra height is not. The rail sits
+inside the header whose measured height (~169px) is what `CockpitStage`'s
+arithmetic divides the stage against, and a box that grows when the first
+segment starts moves the whole page under it mid-sitting — which is the same
+reflow the spec's own "the space below it stays empty" clause exists to
+prevent, one level up. Doing it properly means every box reserving the taller
+height from the start, which is a bigger change than that review should make.
+Deferred, not dropped.

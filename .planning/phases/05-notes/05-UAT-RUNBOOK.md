@@ -361,10 +361,20 @@ either is fine:
       authorized to end this segment" is a failure** — the segment ended
       perfectly and the message is about the second press, which is the worst
       possible thing to show someone who has just finished speaking.
-14. **C6 (new) — prep. Nothing has ever exercised it on the cockpit.** At one
-    segment boundary, before starting the next segment, Chris uses **Prep
-    time** in the Run of show for **one** speaker. This is five separate
-    things and they are all worth watching:
+14. **C6 (new) — prep. Nothing has ever exercised it on the cockpit.**
+    Part-way **through** a segment, with the clock still counting down, Chris
+    uses **Prep time** in the Run of show for **one** speaker.
+
+    🔴 **Not at a segment boundary.** Prep pauses the segment that is running,
+    so it needs one: between segments both Prep buttons are greyed out and
+    `listening.start_prep_time` would refuse it anyway ("Cannot start prep:
+    segment is not currently active"). **And start it before the buzzer**, not
+    after — `start_prep_time` charges any overrun to the pool before it
+    pauses, so prep taken on a segment that is already over its allotment does
+    spend bonus time and does redden that rail box. Correct behaviour, and it
+    would look exactly like a failure of the last bullet below.
+
+    This is five separate things and they are all worth watching:
     - **Every seat's header, read out loud.** The big clock should now be a
       blue **Prep** countdown running down from 4:00, with the segment clock
       beside it, small and grey, frozen at whatever it stopped on. All three
@@ -388,6 +398,9 @@ either is fine:
       The elapsed figure includes the prep that was taken inside it, so it will
       read longer than the allotment — and it must be in **plain type, not bold
       red**, because prep cost nobody any bonus time. Both pools unchanged.
+      (This is the bullet that depends on prep having been started while the
+      clock was still counting down. If Chris started it after the buzzer,
+      expect the opposite and say so.)
 15. Chris ends the remaining segments, and so on through all seven. Each
     speaker says a sentence or two in their own segments so every segment has
     transcript rows attributed to the right seat.
@@ -650,7 +663,7 @@ volunteer following it would not have exercised any of them.
 
 | § | Then | Now |
 |---|---|---|
-| 4c | nothing anywhere said "take prep" | **C6** — prep, in full: the header's two clocks, the plain frame, the panels re-opening at *both* prep boundaries, a speaker who cannot end a prep-paused segment, and what the rail says about it afterwards |
+| 4c | nothing anywhere said "take prep" | **C6** — prep, in full, taken **part-way through a segment with the clock still running**: the header's two clocks, the plain frame, the panels re-opening at *both* prep boundaries, a speaker who cannot end a prep-paused segment, and what the rail says about it afterwards |
 | 4a | C1 checked the waiting-room readout | C1 also asks the four questions that matter before kickoff — **can you see yourself, mute yourself, pick a camera, and did anything refuse** — which is what catches the tiles going missing from the stage |
 | 4c | dropping a feed was described in §2 and checked nowhere | C4 drops the moderator's feed, restores it from the chip, and confirms **your own tile has no eye on it** |
 | 4c | "Did the panels fold?", which the code already answers | plus **"Did you want your checklist while you were speaking?"** — the branch's biggest open design bet, and only a sitting answers it |
