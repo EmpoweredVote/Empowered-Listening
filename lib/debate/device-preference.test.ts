@@ -6,6 +6,7 @@ import {
   toDeviceOptions,
   DEVICE_PREFERENCE_KEY,
   applyDeviceSelection,
+  deviceSwitchFailureMessage,
 } from './device-preference';
 
 /** A minimal in-memory Storage, enough for these tests. */
@@ -189,5 +190,30 @@ describe('toDeviceOptions', () => {
     expect(
       toDeviceOptions([{ deviceId: '', kind: 'audioinput', label: '' }], 'audioinput'),
     ).toEqual([]);
+  });
+});
+
+/**
+ * 🔴 Reported live on 2026-12-01: a speaker picked a different camera, the
+ * picture flashed, and nothing changed. That is the correct refusal —
+ * livekit-client restarts the track and compares the resulting track's real
+ * device id against the one asked for, returning false when
+ * the browser quietly handed back a different camera. We already decline to
+ * save a refused switch. What we did not do was say so, which leaves someone
+ * clicking the same row over and over with no idea why.
+ */
+describe('deviceSwitchFailureMessage', () => {
+  it('names the camera and says what to try', () => {
+    const message = deviceSwitchFailureMessage('videoinput');
+    expect(message).toMatch(/camera/i);
+    expect(message).toMatch(/another app|in use/i);
+  });
+
+  it('names the microphone for an audio switch', () => {
+    expect(deviceSwitchFailureMessage('audioinput')).toMatch(/microphone/i);
+  });
+
+  it('does not blame the person who clicked', () => {
+    expect(deviceSwitchFailureMessage('videoinput')).not.toMatch(/you (did|chose|picked)/i);
   });
 });

@@ -125,6 +125,21 @@ export async function applyDeviceSelection(
 }
 
 /**
+ * What to tell someone whose device switch was refused.
+ *
+ * 🔴 A refused switch is not silent in the browser — the picture flashes,
+ * because livekit-client restarts the track before it can tell whether it got
+ * the device it asked for. So the person sees *something happen* and then
+ * nothing change, which reads as a broken button rather than a refusal. On a
+ * video call the overwhelmingly likely cause is that the other app already
+ * holds the camera; most webcams cannot be opened twice.
+ */
+export function deviceSwitchFailureMessage(kind: 'audioinput' | 'videoinput'): string {
+  const noun = kind === 'audioinput' ? 'microphone' : 'camera';
+  return `Couldn't switch to that ${noun}. It may be in use by another app — close it there and try again.`;
+}
+
+/**
  * Enumerated devices of one kind, with a usable name.
  *
  * Browsers report an empty `label` until permission has been granted, and an

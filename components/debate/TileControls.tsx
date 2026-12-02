@@ -45,8 +45,15 @@ export function TileControls({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [placement, setPlacement] = useState<OverlayPlacement | null>(null);
-  const { microphones, cameras, selectedAudioId, selectedVideoId, selectMicrophone, selectCamera } =
-    useDevicePreference();
+  const {
+    microphones,
+    cameras,
+    selectedAudioId,
+    selectedVideoId,
+    selectMicrophone,
+    selectCamera,
+    switchError,
+  } = useDevicePreference();
 
   // The camera is not on the segment schedule, so only the moderator — who
   // drives their own hardware throughout — gets a toggle for it.
@@ -187,6 +194,20 @@ export function TileControls({
                 setOpen(false);
               }}
             />
+          )}
+
+          {/* 🔴 A refused switch still flashes the picture, because the track
+              is restarted before anyone can tell whether it got the device
+              asked for. Without this the flash is the only feedback and the
+              row simply does not move. */}
+          {switchError && (
+            <p
+              role="status"
+              data-testid="device-error"
+              className="border-t border-slate-800 bg-amber-950/60 px-3 py-2 text-xs text-amber-200 first:border-t-0"
+            >
+              {switchError}
+            </p>
           )}
 
           <DeviceList

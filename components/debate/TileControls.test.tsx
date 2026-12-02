@@ -10,9 +10,12 @@ import { TileControls } from './TileControls';
  * lib/debate/device-preference.test.ts; here they are stubbed so these tests
  * are about which controls each role gets.
  */
+let switchError: string | null = null;
+
 vi.mock('@/hooks/useDevicePreference', () => ({
   SYSTEM_DEFAULT: '__system_default__',
   useDevicePreference: () => ({
+    switchError,
     microphones: [
       { deviceId: 'mic-a', label: 'Logitech BRIO' },
       { deviceId: 'mic-b', label: 'MacBook Pro Microphone' },
@@ -74,6 +77,7 @@ function textOf(el: HTMLElement): string {
 beforeEach(() => {
   container = null;
   root = null;
+  switchError = null;
 });
 
 afterEach(() => {
@@ -215,6 +219,25 @@ describe('TileControls', () => {
   it('offers "Unmute" once you have muted yourself', () => {
     const el = renderControls({ role: 'affirmative', isMuted: true, selfMuted: true });
     expect(muteButton(el)?.textContent).toMatch(/^unmute/i);
+  });
+
+  /**
+   * 🔴 Reported live on 2026-12-01: a speaker picked another camera, the
+   * picture flashed, and nothing changed. The refusal was correct — the
+   * browser handed back a different camera than the one asked for, almost
+   * certainly because the video-call app already held it — and we correctly
+   * did not save it. We just never said so, so it read as a dead button.
+   */
+  it('shows why a refused switch did not take', () => {
+    switchError = "Couldn't switch to that camera. It may be in use by another app.";
+    openMenu(renderControls({ role: 'moderator' }));
+    const status = document.body.querySelector('[data-testid="device-error"]');
+    expect(status?.textContent ?? '').toMatch(/in use by another app/i);
+  });
+
+  it('says nothing when the last switch was fine', () => {
+    openMenu(renderControls({ role: 'moderator' }));
+    expect(document.body.querySelector('[data-testid="device-error"]')).toBeNull();
   });
 
   it('closes the menu on Escape', () => {
