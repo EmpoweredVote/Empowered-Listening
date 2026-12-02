@@ -2,16 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useDebateStore } from '@/store/debateStore';
-
-type TimerState = 'normal' | 'warning' | 'red_mode' | 'expired';
-
-function computeState(remainingMs: number, totalMs: number): TimerState {
-  if (remainingMs <= 0) return 'expired';
-  const pct = remainingMs / totalMs;
-  if (pct <= 0.10) return 'red_mode';
-  if (pct <= 0.25) return 'warning';
-  return 'normal';
-}
+import { segmentTimerState, type SegmentTimerState } from '@/lib/debate/timer-state';
 
 function formatMMSS(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -21,7 +12,7 @@ function formatMMSS(ms: number): string {
 }
 
 // Claude's-discretion colors (CONTEXT.md locked progression: neutral → amber → red → flash)
-const STATE_CLASSES: Record<TimerState, string> = {
+const STATE_CLASSES: Record<SegmentTimerState, string> = {
   normal:   'text-slate-200 bg-slate-800',
   warning:  'text-slate-900 bg-amber-400',
   red_mode: 'text-white bg-red-600',
@@ -36,6 +27,7 @@ export function SegmentTimer({ className = '' }: SegmentTimerProps) {
   // Subscribe to the active segment — re-renders when status / end_time changes
   const segmentId = useDebateStore(s => s.getActiveSegment()?.id ?? null);
   const totalMs = useDebateStore(s => (s.getActiveSegment()?.allocated_seconds ?? 0) * 1000);
+  const segmentStatus = useDebateStore(s => s.getActiveSegment()?.status ?? null);
   const [, forceTick] = useState(0);
 
   // Local tick — drives the countdown display without storing ticks in Zustand
@@ -47,7 +39,7 @@ export function SegmentTimer({ className = '' }: SegmentTimerProps) {
   if (!segmentId) return null;
 
   const remainingMs = useDebateStore.getState().computeRemainingMs();
-  const state = computeState(remainingMs, totalMs);
+  const state = segmentTimerState({ remainingMs, totalMs, segmentStatus });
 
   return (
     <div
