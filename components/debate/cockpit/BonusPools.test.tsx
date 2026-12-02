@@ -48,4 +48,46 @@ describe('BonusPools', () => {
     const el = render(spent, null);
     expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).toContain('0:00');
   });
+
+  it("gives the viewer's own pool a visible cue, and no other pool one", () => {
+    const el = render(POOLS, 'n');
+    expect(el.querySelector('[data-pool-role="negative"]')?.textContent).toContain('You');
+    expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).not.toContain('You');
+  });
+
+  it('mutes a spent pool', () => {
+    const spent = [{ ...POOLS[0], remainingSeconds: 0, draining: false }, POOLS[1]];
+    const el = render(spent, null);
+    const box = el.querySelector('[data-pool-role="affirmative"]')!;
+    expect(box.getAttribute('data-spent')).toBe('true');
+    expect(box.className).toContain('opacity-60');
+    expect(el.querySelector('[data-pool-role="negative"]')?.getAttribute('data-spent')).toBeNull();
+  });
+
+  /** Spent-but-still-draining (segment not yet ended) must not read as the loudest state. */
+  it('mutes a spent pool even while the clock is still on it', () => {
+    const spent = [{ ...POOLS[0], remainingSeconds: 0, draining: true }, POOLS[1]];
+    const box = render(spent, null).querySelector('[data-pool-role="affirmative"]')!;
+    expect(box.getAttribute('data-spent')).toBe('true');
+    expect(box.className).not.toContain('bg-red-800');
+  });
+
+  /** After end_segment charges, a pool can be stored as 0 — the fraction guard. */
+  it('renders a pool stored as zero seconds as 0:00 with an empty bar', () => {
+    const empty = [{ ...POOLS[0], poolSeconds: 0, remainingSeconds: 0, draining: false }, POOLS[1]];
+    const box = render(empty, null).querySelector('[data-pool-role="affirmative"]') as HTMLElement;
+    expect(box.textContent).toContain('0:00');
+    expect(box.querySelector<HTMLElement>('[style]')?.style.width).toBe('0%');
+  });
+
+  it('falls back to the role when a seat has no name', () => {
+    const el = render([{ ...POOLS[0], displayName: '' }, POOLS[1]], null);
+    expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).toContain('Affirmative');
+  });
+
+  it('says in words which pool is draining', () => {
+    const el = render(POOLS, null);
+    expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).toContain('using bonus time');
+    expect(el.querySelector('[data-pool-role="negative"]')?.textContent).not.toContain('using bonus time');
+  });
 });
