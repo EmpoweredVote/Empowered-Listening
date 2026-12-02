@@ -297,6 +297,69 @@ describe('CockpitShell', () => {
     expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
   });
 
+  /**
+   * The fold is automatic, so it can take the focus out from under someone
+   * mid-keystroke. `inert` blurs whatever was inside the zone and focus falls
+   * to `document`, where `v`, `t` and `n` are live — so the rest of the
+   * sentence being typed starts jumping between zones. It goes to the stage,
+   * which is always open and always scrollable.
+   */
+  it('moves focus to the stage when a zone folds under it', () => {
+    // The opponent is speaking: both zones open, the viewer is writing.
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 420,
+      endsInMs: 300_000,
+      speakerId: NEGATIVE.id,
+    });
+    const el = render('affirmative');
+    const field = el.querySelector<HTMLTextAreaElement>('[data-testid="aside-field"]')!;
+    act(() => field.focus());
+    expect(document.activeElement).toBe(field);
+
+    // Their own segment starts: both zones fold.
+    act(() => {
+      seedSegment({
+        id: 'seg-1ar',
+        segmentType: 'affirmative_rebuttal_1',
+        sequenceOrder: 5,
+        allocatedSeconds: 240,
+        endsInMs: 200_000,
+      });
+    });
+
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(document.activeElement).toBe(el.querySelector('[data-zone="stage"]'));
+  });
+
+  it('leaves focus alone when the fold did not take it', () => {
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 420,
+      endsInMs: 300_000,
+      speakerId: NEGATIVE.id,
+    });
+    const el = render('affirmative');
+    // The transcript's chevron: in the zone, but outside the part that gets
+    // clipped and inerted, so it stays visible and focusable through the fold.
+    const outside = el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!;
+    act(() => outside.focus());
+
+    act(() => {
+      seedSegment({
+        id: 'seg-1ar',
+        segmentType: 'affirmative_rebuttal_1',
+        sequenceOrder: 5,
+        allocatedSeconds: 240,
+        endsInMs: 200_000,
+      });
+    });
+
+    expect(document.activeElement).toBe(outside);
+  });
+
   it('carries the segment timer state on the root', () => {
     // A tenth of the allotment left is red_mode, per segmentTimerState.
     seedSegment({

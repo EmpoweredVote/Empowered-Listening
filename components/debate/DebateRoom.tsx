@@ -5,7 +5,7 @@ import { LiveKitRoom, RoomAudioRenderer } from '@livekit/components-react';
 import type { RoomOptions } from 'livekit-client';
 import '@livekit/components-styles';
 import { readDevicePreference } from '@/lib/debate/device-preference';
-import type { DebateSpeakerInfo } from './ParticipantGrid';
+import type { DebateSpeakerInfo } from './speaker-info';
 import { WaitingRoom } from './WaitingRoom';
 import { CockpitShell } from './cockpit/CockpitShell';
 import { CockpitStage, type StageSeat } from './cockpit/CockpitStage';

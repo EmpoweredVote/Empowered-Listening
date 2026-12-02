@@ -117,6 +117,39 @@ export function CockpitShell({
     [activeSegmentId, segmentStatus],
   );
 
+  // 🔴 When a zone folds itself, focus has to go somewhere deliberate.
+  //
+  // The fold is automatic — your segment starts, the notes zone goes `inert`,
+  // and the browser blurs the textarea you were typing into. Focus then falls
+  // to `document`, where `v`, `t` and `n` are live shortcuts, so the next
+  // three letters of the sentence you were mid-way through start jumping
+  // between zones. The stage is the one place that is always open, always
+  // visible and scrollable with the arrow keys, so that is where it goes.
+  //
+  // Only when the fold is what cost the focus: focus somewhere else entirely
+  // is left exactly where it is.
+  const previousPanels = useRef(panels);
+  useEffect(() => {
+    const before = previousPanels.current;
+    previousPanels.current = panels;
+    const justFolded = (before.transcript && !panels.transcript) || (before.notes && !panels.notes);
+    if (!justFolded) return;
+
+    // Scoped to the clipped content, not the whole zone: a folded zone's rail
+    // keeps its chevron focusable and visible, and somebody who tabbed to it
+    // should stay there.
+    const active = document.activeElement;
+    const content = active?.closest?.('[data-zone-content]') ?? null;
+    const name = content?.getAttribute('data-zone-content');
+    const strandedInside =
+      (name === 'transcript' && !panels.transcript) || (name === 'notes' && !panels.notes);
+    if (active && active !== document.body && !strandedInside) return;
+
+    stageRef.current?.focus();
+    // `panels` is rebuilt every render; the two booleans are the change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panels.transcript, panels.notes]);
+
   // Keyboard shortcuts, same convention as the observer page's DesktopLayout:
   // bound on `document` and skipped whenever the event came from somewhere the
   // viewer is typing — without that guard a speaker mid-note jumps out of it.
@@ -208,7 +241,13 @@ export function CockpitShell({
     LD_SEGMENTS.find(s => s.segmentType === activeSegment?.segment_type)?.displayName ?? null;
 
   const gridTemplateColumns = [
-    'minmax(0, 1fr)',
+    // 🔴 `20rem`, not `0`. Both panels at their maximum reserve ~808px of
+    // chrome, and desktop-only is enforced by user agent, not by width or
+    // zoom — so a 1280×800 laptop at 125% zoom is 1024 CSS px wide and gets a
+    // stage of ~216px to divide between three tiles, which is not video. A
+    // floor means that case fails into a horizontal scrollbar instead, which
+    // a person can at least see and act on.
+    'minmax(20rem, 1fr)',
     panels.transcript ? 'minmax(18rem, 26rem)' : RAIL_WIDTH,
     panels.notes ? 'minmax(16rem, 24rem)' : RAIL_WIDTH,
   ].join(' ');

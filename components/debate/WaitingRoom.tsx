@@ -1,7 +1,7 @@
 'use client';
 
 import { useRemoteParticipants, useLocalParticipant } from '@livekit/components-react';
-import type { DebateSpeakerInfo } from './ParticipantGrid';
+import type { DebateSpeakerInfo } from './speaker-info';
 
 interface WaitingRoomProps {
   speakers: DebateSpeakerInfo[];

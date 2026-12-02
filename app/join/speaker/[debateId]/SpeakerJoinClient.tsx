@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { authFetch, redirectToLogin } from '@/lib/auth/client-session';
 import { DebateRoom } from '@/components/debate/DebateRoom';
-import type { DebateSpeakerInfo } from '@/components/debate/ParticipantGrid';
+import type { DebateSpeakerInfo } from '@/components/debate/speaker-info';
 
 interface Props {
   debateId: string;
