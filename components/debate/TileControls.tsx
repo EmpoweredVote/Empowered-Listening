@@ -159,7 +159,8 @@ export function TileControls({
         data-testid="toggle-mute"
         onClick={onToggleMute}
         aria-label={isMuted ? `${muteLabel} — your microphone is off` : `${muteLabel} — your microphone is on`}
-        className={`rounded-l-full px-2.5 py-1 text-xs font-medium text-white shadow-sm ring-1 transition ${
+        title={isMuted ? 'Your microphone is off — click to turn it on' : 'Your microphone is on — click to mute'}
+        className={`flex items-center rounded-l-full px-2.5 py-1.5 text-white shadow-sm ring-1 transition ${
           mutedOnOwnSegment
             ? 'bg-red-600 ring-red-400 hover:bg-red-500'
             : isMuted
@@ -167,7 +168,8 @@ export function TileControls({
               : 'bg-emerald-600 ring-emerald-400 hover:bg-emerald-500'
         }`}
       >
-        {muteLabel}
+        <MicIcon live={!isMuted} />
+        <span className="sr-only">{muteLabel}</span>
       </button>
 
       <button
@@ -237,6 +239,37 @@ export function TileControls({
         document.body,
       )}
     </div>
+  );
+}
+
+
+/**
+ * The microphone, as a state not an instruction.
+ *
+ * 🔴 The control used to read "Mute" on a green pill and "Unmute" on a grey
+ * one: the word described the action, the colour described the state, and the
+ * two vocabularies had to be reconciled by the person reading them mid-debate.
+ * Reported on 2026-12-02 -- "I can figure out what it means, but it should be
+ * an icon, green when it is on and grey when it is not." Now both say the
+ * same thing.
+ *
+ * It stays a button, loudly: the ring, the hover, the cursor and the caret
+ * beside it. An icon on a coloured pill is exactly the shape that cost a
+ * moderator their whole transcript on 2026-12-01 by reading as a status
+ * badge, so the affordances that make it look pressable are load-bearing, and
+ * the action still reaches a screen reader through aria-label.
+ */
+function MicIcon({ live }: { live: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-4 w-4" fill="none"
+         stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z" />
+      <path d="M19 10v1a7 7 0 0 1-14 0v-1" />
+      <path d="M12 18v4" />
+      {/* The slash is the whole difference between the two states, so it is
+          drawn thicker than the mic and never relies on colour alone. */}
+      {!live && <path d="M3 3l18 18" strokeWidth={2.5} />}
+    </svg>
   );
 }
 
