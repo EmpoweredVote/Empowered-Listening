@@ -13,11 +13,19 @@ import { CockpitControls } from './CockpitControls';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function render(props: { segmentId: string | null; canEnd: boolean }) {
+function render(props: {
+  segmentId: string | null;
+  canEnd: boolean;
+  viewerRole?: 'affirmative' | 'negative' | 'moderator';
+}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<CockpitControls debateId="d1" {...props} />));
+  act(() =>
+    root!.render(
+      <CockpitControls debateId="d1" viewerRole="affirmative" {...props} />,
+    ),
+  );
   return container;
 }
 
@@ -77,6 +85,23 @@ describe('CockpitControls', () => {
 
     const alert = el.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Only the speaker may end this segment');
+  });
+
+  /**
+   * `canEndSegment` is true for the moderator on any active segment, so the
+   * moderator sees this control on somebody else's speech. It must not say
+   * "I'm finished" about a speech they are not giving.
+   */
+  it('speaks in the viewer\'s own voice', () => {
+    const mine = render({ segmentId: 's1', canEnd: true, viewerRole: 'negative' });
+    expect(endButton(mine)!.textContent).toContain("I'm finished");
+
+    act(() => root!.unmount());
+    container!.remove();
+
+    const theirs = render({ segmentId: 's1', canEnd: true, viewerRole: 'moderator' });
+    expect(endButton(theirs)!.textContent).toContain('End segment');
+    expect(theirs.textContent).not.toContain("I'm finished");
   });
 
   it('refuses a second press while the first is in flight', async () => {

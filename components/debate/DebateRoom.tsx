@@ -25,11 +25,18 @@ interface DebateRoomProps {
   token: string;
   serverUrl: string;
   speakers: DebateSpeakerInfo[];
-  /** The `debate_speakers` row this person joined as — the seat, not the user. */
+  /**
+   * The `debate_speakers` row this person joined as — the seat, not the user.
+   *
+   * 🔴 This is also the only thing that says whether the viewer is the
+   * moderator. There used to be an `isModerator` prop beside it, set by which
+   * join page rendered the room, and the two could disagree: opening
+   * `/join/speaker/<id>?s=<the moderator's seat>` gave a viewer whose panels
+   * never receded (correct) but whose third zone was a notes panel with no run
+   * of show (wrong). One fact, one source.
+   */
   speakerId: string;
   topic: string | null;
-  /** true => this tab is the moderator's; the third zone is the run of show. */
-  isModerator?: boolean;
 }
 
 /** segment_type → who holds the floor, read from the canonical table. */
@@ -66,13 +73,11 @@ function InnerRoom({
   speakers,
   speakerId,
   topic,
-  isModerator,
 }: {
   debateId: string;
   speakers: DebateSpeakerInfo[];
   speakerId: string;
   topic: string | null;
-  isModerator: boolean;
 }) {
   useMicAutoPublish();
 
@@ -97,6 +102,9 @@ function InnerRoom({
   // An unknown seat never holds the floor, and 'moderator' is the role for
   // which nothing ever recedes — the safe default when the seat cannot be read.
   const viewerRole: 'affirmative' | 'negative' | 'moderator' = mySeat?.role ?? 'moderator';
+  // The *run of show*, though, is not given away on a fallback: an unreadable
+  // seat gets the notes panel it can use rather than controls it cannot.
+  const isModerator = mySeat?.role === 'moderator';
 
   // Only a running segment has a floor. Prep (`paused`) hands it to nobody:
   // the speaker is building their case, not delivering it, so no tile is
@@ -144,10 +152,16 @@ function InnerRoom({
 
   // Before the first segment the stage holds the waiting room instead of the
   // tiles, for every seat — a speaker needs to know the other side has arrived
-  // as much as the moderator does. A *completed* debate keeps its tiles: the
-  // page stays useful afterwards rather than collapsing, and the control bar's
-  // End is already gone because `canEndSegment` requires an active segment.
-  const beforeKickoff = debateStatus !== 'live' && debateStatus !== 'completed';
+  // as much as the moderator does. A debate with no store row yet reads
+  // 'scheduled', so this is also what shows before the snapshot lands.
+  //
+  // A *completed* debate keeps its tiles: the page stays useful afterwards
+  // rather than collapsing, and the control bar's End is already gone because
+  // `canEndSegment` requires an active segment. A *cancelled* one says so —
+  // `abandon-watch` can cancel a debate mid-sitting, and "Waiting for
+  // participants" is the wrong thing to tell a room it has just emptied.
+  const beforeKickoff = debateStatus === 'scheduled';
+  const cancelled = debateStatus === 'cancelled';
 
   return (
     <CockpitShell
@@ -156,9 +170,19 @@ function InnerRoom({
       topic={topic}
       asideLabel={isModerator ? 'Run of show' : 'Notes'}
       stage={
-        <div className="h-full overflow-y-auto p-2">
+        // No scroller here: the focusable zone in `CockpitShell` is the
+        // scrolling element, so that `V` lands somewhere the arrow keys work.
+        <div className="h-full p-2">
           {beforeKickoff ? (
             <WaitingRoom speakers={speakers} />
+          ) : cancelled ? (
+            <section className="mx-auto w-full max-w-md rounded-lg border border-slate-700 bg-slate-900 p-4 text-slate-200">
+              <h2 className="text-sm font-semibold text-slate-100">This debate was cancelled</h2>
+              <p className="mt-1 text-sm text-slate-400">
+                Nothing more will be recorded. The transcript and any notes you took are still
+                here.
+              </p>
+            </section>
           ) : (
             <CockpitStage
               seats={stageSeats}
@@ -190,6 +214,7 @@ function InnerRoom({
           debateId={debateId}
           segmentId={activeSegment?.id ?? null}
           canEnd={canEnd}
+          viewerRole={viewerRole}
         />
       }
     />
@@ -203,7 +228,6 @@ export function DebateRoom({
   speakers,
   speakerId,
   topic,
-  isModerator = false,
 }: DebateRoomProps) {
   useDebateSync(debateId);
 
@@ -233,13 +257,7 @@ export function DebateRoom({
       className="h-screen bg-slate-950"
     >
       <RoomAudioRenderer />
-      <InnerRoom
-        debateId={debateId}
-        speakers={speakers}
-        speakerId={speakerId}
-        topic={topic}
-        isModerator={isModerator}
-      />
+      <InnerRoom debateId={debateId} speakers={speakers} speakerId={speakerId} topic={topic} />
     </LiveKitRoom>
   );
 }

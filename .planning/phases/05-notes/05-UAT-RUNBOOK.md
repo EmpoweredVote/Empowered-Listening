@@ -149,9 +149,23 @@ close it. An echo loop also poisons R1.
 Do this **before** anyone else is on the call. Every step here is a step that has
 already failed once.
 
-1. **Health.** `https://listening.empowered.vote/api/health` returns 200 — and
-   now reports the commit that is serving. Confirm it matches `origin/master`
-   (`git rev-parse origin/master`). At the time of writing both are `b8e111e`.
+1. 🔴 **Health, and the right build.**
+   `https://listening.empowered.vote/api/health` returns 200 and reports the
+   commit that is serving.
+
+   **This revision tests the speaker cockpit, which is on
+   `feat/speaker-cockpit` and is not on `master`.** Confirm the serving commit
+   is the head of that branch (`git rev-parse feat/speaker-cockpit`, or
+   whatever commit its PR merged as, once it has merged).
+
+   **If the deploy is `master` and the cockpit's PR has not merged, the sitting
+   is off.** You would be looking at the two-tab build this runbook no longer
+   describes: **S1 and every one of C1–C5 would fail**, not because anything is
+   broken but because the code under test is not deployed, and checks 4, 6 and
+   7 would be run in the wrong place. Three people would lose an evening to it.
+   The quickest way to tell from the browser: open a speaker link and look for
+   the "Open transcript & notes ↗" button under the tiles. **If it is there,
+   that is the old build.** Stop and say so.
 2. **Sign in and create a debate** at `/moderator/new`. If this 403s, stop — the
    moderator gate is the 17 Nov failure and nothing after it will work. (It reads
    `public.user_roles` rather than the token, so a WorkOS sign-in is fine;
@@ -232,12 +246,23 @@ either is fine:
 
 8. Chris starts segment 1 (Affirmative Constructive). **Watch what happens to
    video** — see §5. The transcription worker starts either way.
-9. **C4 (new) — focus follows the floor.** The moment segment 1 starts, the
-   **affirmative's** transcript and notes zones fold to rails and their tiles
-   widen; the **negative's** stay open; the **moderator's** stay open. Nobody's
-   panels disappear — a folded one is a labelled rail with a chevron. This is
-   the single most visible behaviour of the cockpit and nothing has watched it
-   happen.
+9. **C4 (new) — focus follows the floor, and the tiles stay on screen.** The
+   moment segment 1 starts, the **affirmative's** transcript and notes zones
+   fold to rails and their tiles widen; the **negative's** stay open; the
+   **moderator's** stay open. Nobody's panels disappear — a folded one is a
+   labelled rail with a chevron. This is the single most visible behaviour of
+   the cockpit and nothing has watched it happen.
+
+   🔴 **Tile sizing, at a cross-examination segment, on a 1440×900 screen.**
+   This is the one condition that has to be checked at that size and at a CX,
+   because that is where the stage is widest and the arithmetic is worst.
+   **All three tiles must be visible at once without scrolling the stage** —
+   no part of any tile below the fold, and no scrollbar on the video area.
+   Check the same at 1920×1080 if someone has that screen. A featured tile
+   that pushes the other two off the bottom means tile height is being
+   derived from stage width again, and cross-examination is exactly when a
+   debater needs to see the person questioning them. Also press `V` and then
+   the arrow keys: if a scrollbar did appear, the arrows must move it.
 10. **Affirmative talks for ~60–90 seconds in full sentences**, with natural
     pauses. Not single words, not a monologue without breath. This is the R1
     evidence: `endpointing: 500` decides where one transcript row ends and the
@@ -335,12 +360,15 @@ either is fine:
 
 ---
 
-## 5. Video: genuinely unknown, and that is fine
+## 5. Video: expected to work, and not a Phase 5 failure either way
 
-**The old runbook said flatly that there would be no video.** LiveKit's transcode
-allowance was spent, and it was due to reset "~1 Dec 2026" — which is today. So
-one of two things will happen at the first segment start, and **neither is a
-Phase 5 failure**:
+**The November runbook said flatly that there would be no video.** The
+**Mux** transcode allowance was spent — not LiveKit's, which the previous two
+revisions both misattributed, and that matters because it points at the wrong
+dashboard when video fails. It was due to reset on ~1 December, and on the
+2 December sitting egress ran end to end on two complete debates: Mux went
+`active` and left `ready` assets. So the expected outcome at the first segment
+start is video, and **neither outcome is a Phase 5 failure**:
 
 - **Egress succeeds.** The observer page plays the debate. Good news, and it
   turns this sitting into partial evidence for the "video under load" question in
@@ -350,7 +378,9 @@ Phase 5 failure**:
   the transcription worker starts whether egress succeeds or not.
 
 Either way, say which one happened in `05-UAT.md`. Phase 5 is notes, not video;
-none of the six open checks depend on a player.
+none of the open checks depend on a player, and **no cockpit check does either** —
+a seat's tiles are LiveKit, not HLS, so a failed egress costs the observer
+their stream and costs the people in the room nothing.
 
 The orphan problem that used to follow a failed egress is fixed — see §6.
 
@@ -523,3 +553,6 @@ exists because of the speaker cockpit (#136, #137, #148) unless it says otherwis
 | 6 | "Tab B does not count, only Tab A" | **leave one cockpit open**; closing it is leaving the room |
 | 7 | five issues, four closed | plus two **non-bugs**: the `inform`-tier checklist gate (put both speakers on `connected` first) and the absent speaker-side prep control |
 | 1, 4 | B2/B3 "new, never run" | both **PASS** (2 December, `05-UAT.md` sitting 2); repeated here only because the surfaces moved |
+| 3 | "confirm the deploy matches `origin/master`… both are `b8e111e`" | 🔴 **wrong build.** `b8e111e` is what the *superseded* revision targeted; this one needs `feat/speaker-cockpit`. **The sitting is off if the deploy is master** — the "Open transcript & notes ↗" button under the tiles is how you tell |
+| 4c | C4 watched the panels only | C4 also checks **tile sizing at 1440×900 during a CX** — all three tiles on screen with no stage scrollbar — and `V` then arrow keys |
+| 5 | "**LiveKit's** transcode allowance was spent… reset ~1 Dec, which is today" | it is **Mux's**, which is the dashboard to open when video fails; it reset, and egress ran end to end on 2 December |

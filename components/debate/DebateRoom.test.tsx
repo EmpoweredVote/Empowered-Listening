@@ -130,7 +130,10 @@ function activeSegment(): DebateSegmentRow {
   };
 }
 
-function seed(args: { status: 'scheduled' | 'live' | 'completed'; segments?: DebateSegmentRow[] }) {
+function seed(args: {
+  status: 'scheduled' | 'live' | 'completed' | 'cancelled';
+  segments?: DebateSegmentRow[];
+}) {
   useDebateStore.setState({
     debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1' },
     segments: Object.fromEntries((args.segments ?? []).map(s => [s.id, s])),
@@ -142,7 +145,12 @@ function seed(args: { status: 'scheduled' | 'live' | 'completed'; segments?: Deb
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function render(over: { speakerId?: string; isModerator?: boolean } = {}) {
+/**
+ * The seat is the only thing that says who the viewer is — there is no
+ * `isModerator` prop any more, because the join page and the seat could
+ * disagree about one fact.
+ */
+function render(over: { speakerId?: string } = {}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -155,7 +163,6 @@ function render(over: { speakerId?: string; isModerator?: boolean } = {}) {
         speakers={SEATS}
         speakerId={over.speakerId ?? 'spk-aff'}
         topic="Resolved: municipal broadband"
-        isModerator={over.isModerator ?? false}
       />,
     ),
   );
@@ -240,14 +247,27 @@ describe('DebateRoom — the cockpit mounted', () => {
   it("gives the moderator the run of show where a speaker's notes would be", () => {
     role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
     seed({ status: 'live', segments: [activeSegment()] });
-    const el = render({ speakerId: 'spk-mod', isModerator: true });
+    const el = render({ speakerId: 'spk-mod' });
 
     const aside = q(el, '[data-zone-content="notes"]');
     expect(aside!.querySelector('[data-run-of-show]')).not.toBeNull();
     // The zone is labelled for what it holds, and so is the footer hint.
     expect(q(el, '[data-zone="notes"]')!.getAttribute('aria-label')).toBe('Run of show');
     expect(el.textContent).toContain('N run of show');
+
+    // The moderator may end any active segment, so they get the control on
+    // somebody else's speech — and it must not say "I'm finished" about it.
+    expect(q(el, '[data-control="end-segment"]')!.textContent).toContain('End segment');
+    expect(q(el, '[data-cockpit-controls]')!.textContent).not.toContain("I'm finished");
     role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+  });
+
+  it('says a cancelled debate was cancelled, rather than waiting for participants', () => {
+    seed({ status: 'cancelled' });
+    const el = render();
+    const stage = q(el, '[data-zone="stage"]')!;
+    expect(stage.textContent).toContain('This debate was cancelled');
+    expect(stage.querySelector('[data-waiting-room]')).toBeNull();
   });
 
   it('sends nobody to the observer page any more', () => {

@@ -19,18 +19,26 @@ export default async function ModeratorJoinPage(props: {
   if (!speakerId) notFound();
 
   const pool = getPool();
-  const { rows } = await pool.query<{
-    id: string;
-    role: 'affirmative' | 'negative' | 'moderator';
-    display_name: string;
-    livekit_identity: string;
-  }>(
-    `SELECT id, role, display_name, livekit_identity
-     FROM listening.debate_speakers
-     WHERE debate_id = $1
-     ORDER BY role`,
-    [debateId],
-  );
+  // Both are primary-key lookups and neither depends on the other, so they go
+  // in parallel rather than adding a round trip to the join path. The cockpit
+  // header shows the topic, and the realtime snapshot does not carry it.
+  const [{ rows }, { rows: debateRows }] = await Promise.all([
+    pool.query<{
+      id: string;
+      role: 'affirmative' | 'negative' | 'moderator';
+      display_name: string;
+      livekit_identity: string;
+    }>(
+      `SELECT id, role, display_name, livekit_identity
+       FROM listening.debate_speakers
+       WHERE debate_id = $1
+       ORDER BY role`,
+      [debateId],
+    ),
+    pool.query<{ topic: string | null }>(`SELECT topic FROM listening.debates WHERE id = $1`, [
+      debateId,
+    ]),
+  ]);
   if (rows.length !== 3) notFound();
 
   const speakers = rows.map(r => ({
@@ -39,13 +47,6 @@ export default async function ModeratorJoinPage(props: {
     displayName: r.display_name,
     livekitIdentity: r.livekit_identity,
   }));
-
-  // The cockpit header shows the topic, and the realtime snapshot does not
-  // carry it — `debates` is keyed by primary key here, not scanned.
-  const { rows: debateRows } = await pool.query<{ topic: string | null }>(
-    `SELECT topic FROM listening.debates WHERE id = $1`,
-    [debateId],
-  );
 
   return (
     <ModeratorJoinClient

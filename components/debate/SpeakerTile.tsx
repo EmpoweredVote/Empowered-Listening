@@ -22,9 +22,21 @@ interface SpeakerTileProps {
    * `useMicAutoPublish` already consults. See `lib/debate/mic-rules.ts`.
    */
   role?: 'affirmative' | 'negative' | 'moderator' | 'panelist';
+  /**
+   * Fill the box the parent gives, instead of deriving height from width.
+   *
+   * 🔴 The default (`aspect-video w-full`) makes the tile's height a function
+   * of the stage's width, and nothing caps it. In the cockpit that put the
+   * non-featured tiles ~186px below the fold at 1440×900 during a
+   * cross-examination — the one moment you most need to see the person
+   * questioning you. `CockpitStage` passes `fill` and sizes its own grid rows
+   * against the zone's height; the video then letterboxes with
+   * `object-contain` rather than being cropped by `object-cover`.
+   */
+  fill?: boolean;
 }
 
-export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTileProps) {
+export function SpeakerTile({ expectedIdentity, displayName, role, fill = false }: SpeakerTileProps) {
   const remoteParticipants = useRemoteParticipants();
   const { localParticipant } = useLocalParticipant();
 
@@ -66,9 +78,16 @@ export function SpeakerTile({ expectedIdentity, displayName, role }: SpeakerTile
     });
 
   return (
-    <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-slate-900">
+    <div
+      className={`relative w-full overflow-hidden rounded-lg bg-slate-900 ${
+        fill ? 'h-full min-h-0' : 'aspect-video'
+      }`}
+    >
       {videoRef ? (
-        <VideoTrack trackRef={videoRef} className="h-full w-full object-cover" />
+        <VideoTrack
+          trackRef={videoRef}
+          className={`h-full w-full ${fill ? 'object-contain' : 'object-cover'}`}
+        />
       ) : (
         <div className="flex h-full items-center justify-center text-sm text-slate-400">
           {participant ? 'Camera off' : 'Waiting...'}

@@ -68,7 +68,6 @@ export function ModeratorJoinClient({ debateId, speakerId, speakers, topic }: Pr
       speakers={speakers}
       speakerId={speakerId}
       topic={topic}
-      isModerator={true}
     />
   );
 }

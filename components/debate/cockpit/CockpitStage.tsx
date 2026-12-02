@@ -27,6 +27,17 @@ import { canHideSeat, stageLayout } from '@/lib/debate/stage-layout';
  * narrows the stage as feeds are hidden; this fills whatever box it is given
  * and exposes `data-visible-count` and `data-featured-seat` for the shell to
  * read. Data attributes are named for what they mean in the layout rules.
+ *
+ * 🔴 **Height is capped against the zone, never derived from the width.** Every
+ * row here is a `minmax(0, …)` fraction of the box this component was given, and
+ * `SpeakerTile` is passed `fill` so it takes its height from the cell. The
+ * obvious arrangement — a 16:9 tile at `w-full` — makes height a function of
+ * stage width, and a wide stage then runs off the bottom: at 1440×900 with the
+ * notes folded (which is exactly the cross-examination rule) a featured tile
+ * plus its row of two came to ~828px inside a ~642px zone, putting the two
+ * non-featured tiles ~186px below the fold. Cross-examination is the one moment
+ * a debater most needs to see the person questioning them. No test in this repo
+ * can see this — jsdom has no layout — so it is a rule to hold by reading.
  */
 
 export interface StageSeat {
@@ -87,12 +98,62 @@ export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageP
   const hide = (id: string) => setHiddenIds(ids => (ids.includes(id) ? ids : [...ids, id]));
   const restore = (id: string) => setHiddenIds(ids => ids.filter(x => x !== id));
 
+  /** One tile plus its hide control. */
+  const tile = (id: string) => {
+    const seat = seatById.get(id)!;
+    const featured = layout.featured === id;
+    return (
+      <div
+        key={id}
+        data-seat-id={id}
+        data-featured={featured ? 'true' : undefined}
+        className="relative min-h-0 min-w-0"
+      >
+        <SpeakerTile
+          // An unclaimed seat has no identity; '' matches no participant,
+          // so the tile reads "Waiting..." instead of throwing.
+          expectedIdentity={seat.livekitIdentity ?? ''}
+          displayName={label(seat)}
+          role={seat.role}
+          // 🔴 Height comes from the grid cell, never from the tile's width.
+          fill
+        />
+        {canHideSeat(id, mySeatId) && (
+          // Top-left, which is the one corner of a tile nothing else
+          // claims: `SpeakerTile` puts the name at bottom-left and
+          // `TileControls` — the page's only mic and camera control —
+          // at bottom-right. An eye, so it reads as "stop watching"
+          // rather than as something that removes the person.
+          <button
+            type="button"
+            data-hide-seat
+            title={`Hide ${label(seat)}`}
+            aria-label={`Hide ${label(seat)}`}
+            onClick={() => hide(id)}
+            className="absolute left-2 top-2 rounded bg-black/60 p-1 text-white hover:bg-black/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          >
+            <EyeOffIcon />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  /** Evenly divided columns, never `repeat(0, …)` — that is invalid CSS. */
+  const columns = (n: number) => `repeat(${Math.max(n, 1)}, minmax(0, 1fr))`;
+
+  const rest = layout.visible.filter(id => id !== layout.featured);
+
   return (
     <div
       data-stage
       data-visible-count={layout.visible.length}
       data-featured-seat={layout.featured ?? undefined}
-      className="flex flex-col gap-2"
+      className="grid h-full min-h-0 gap-2"
+      // The chips row takes what it needs; the tiles take the rest and no more.
+      style={{
+        gridTemplateRows: layout.hidden.length > 0 ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)',
+      }}
     >
       {layout.hidden.length > 0 && (
         <div className="flex flex-wrap gap-2">
@@ -113,45 +174,33 @@ export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageP
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
-        {layout.visible.map(id => {
-          const seat = seatById.get(id)!;
-          const featured = layout.featured === id;
-          return (
-            <div
-              key={id}
-              data-seat-id={id}
-              data-featured={featured ? 'true' : undefined}
-              className={`relative min-w-0 ${featured ? 'basis-full' : 'flex-1 basis-40'}`}
-            >
-              <SpeakerTile
-                // An unclaimed seat has no identity; '' matches no participant,
-                // so the tile reads "Waiting..." instead of throwing.
-                expectedIdentity={seat.livekitIdentity ?? ''}
-                displayName={label(seat)}
-                role={seat.role}
-              />
-              {canHideSeat(id, mySeatId) && (
-                // Top-left, which is the one corner of a tile nothing else
-                // claims: `SpeakerTile` puts the name at bottom-left and
-                // `TileControls` — the page's only mic and camera control —
-                // at bottom-right. An eye, so it reads as "stop watching"
-                // rather than as something that removes the person.
-                <button
-                  type="button"
-                  data-hide-seat
-                  title={`Hide ${label(seat)}`}
-                  aria-label={`Hide ${label(seat)}`}
-                  onClick={() => hide(id)}
-                  className="absolute left-2 top-2 rounded bg-black/60 p-1 text-white hover:bg-black/80 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
-                >
-                  <EyeOffIcon />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {layout.featured && rest.length > 0 ? (
+        // Featured over the rest. Both rows are `minmax(0, …)` fractions of
+        // the zone, so the whole stage is exactly as tall as the space it was
+        // given — there is no arrangement of seats that puts a tile below the
+        // fold. 2:1 keeps the small row at a usable head-and-shoulders size,
+        // which is what cross-examination needs.
+        <div
+          data-stage-rows
+          className="grid min-h-0 gap-2"
+          style={{ gridTemplateRows: 'minmax(0, 2fr) minmax(0, 1fr)' }}
+        >
+          {tile(layout.featured)}
+          <div className="grid min-h-0 gap-2" style={{ gridTemplateColumns: columns(rest.length) }}>
+            {rest.map(tile)}
+          </div>
+        </div>
+      ) : (
+        // One row: the wide stage while the viewer holds the floor, or a
+        // featured seat that is the only one left showing.
+        <div
+          data-stage-rows
+          className="grid min-h-0 gap-2"
+          style={{ gridTemplateColumns: columns(layout.visible.length) }}
+        >
+          {layout.visible.map(tile)}
+        </div>
+      )}
     </div>
   );
 }

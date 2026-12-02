@@ -232,12 +232,20 @@ export function CockpitShell({
       />
 
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>
+        {/*
+          🔴 The focusable element is the scrolling element. `V` focuses this
+          section, and if the scroller were an inner div the arrow keys would do
+          nothing after pressing it — the only way down would be a wheel over the
+          stage. The stage is sized not to overflow (see `CockpitStage`), so this
+          scrollbar should never appear; it is here for the case where it does,
+          and it has to be on the element the shortcut lands on.
+        */}
         <section
           ref={stageRef}
           tabIndex={0}
           data-zone="stage"
           aria-label="Video"
-          className="min-w-0 overflow-hidden bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+          className="min-w-0 overflow-y-auto overflow-x-hidden bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           {stage}
         </section>

@@ -23,15 +23,31 @@ import { authFetch } from '@/lib/auth/client-session';
  *
  * It is a plain one-press control on every segment, the last included. A
  * confirmation on one segment out of seven teaches people to click through
- * confirmations. The label says finishing, not stopping.
+ * confirmations. For a debater the label says finishing, not stopping; for the
+ * moderator, who is ending somebody else's speech, it says what it does.
  */
 export interface CockpitControlsProps {
   debateId: string;
   segmentId: string | null;
   canEnd: boolean;
+  /**
+   * Whose voice the control speaks in. `canEndSegment` is true for the
+   * moderator on *any* active segment, so without this a moderator read
+   * "I'm finished" about somebody else's speech. The control stays — the
+   * aside is tabbed, so Run of show can be behind the Notes tab, and this bar
+   * is the moderator's always-visible End — only the wording changes.
+   */
+  viewerRole: 'affirmative' | 'negative' | 'moderator';
 }
 
-export function CockpitControls({ debateId, segmentId, canEnd }: CockpitControlsProps) {
+/** The same press, named for who is making it. */
+const END_LABEL: Record<CockpitControlsProps['viewerRole'], { idle: string; busy: string }> = {
+  affirmative: { idle: "I'm finished", busy: 'Finishing…' },
+  negative: { idle: "I'm finished", busy: 'Finishing…' },
+  moderator: { idle: 'End segment', busy: 'Ending…' },
+};
+
+export function CockpitControls({ debateId, segmentId, canEnd, viewerRole }: CockpitControlsProps) {
   // Same double-click guard as ModeratorPanel's segmentBusy: a ref set
   // synchronously closes the window a disabled attribute leaves open until
   // React re-renders.
@@ -72,7 +88,7 @@ export function CockpitControls({ debateId, segmentId, canEnd }: CockpitControls
           disabled={busy}
           aria-busy={busy}
           className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-white disabled:opacity-50">
-          {busy ? 'Finishing…' : "I'm finished"}
+          {busy ? END_LABEL[viewerRole].busy : END_LABEL[viewerRole].idle}
         </button>
       )}
       {error && (
