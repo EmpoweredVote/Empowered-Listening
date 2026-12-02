@@ -70,7 +70,7 @@ describe('performSegmentEnd', () => {
     answerQueries('completed');
 
     const result = await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(result).toBe(SEGMENT_ROW);
@@ -83,7 +83,7 @@ describe('performSegmentEnd', () => {
     answerQueries('live');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(teardownDebateMedia).not.toHaveBeenCalled();
@@ -97,7 +97,7 @@ describe('performSegmentEnd', () => {
     answerQueries('completed');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     const sql = query.mock.calls.map(c => String(c[0])).join('\n');
@@ -111,7 +111,7 @@ describe('performSegmentEnd', () => {
     answerQueries('live');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(setMicPermission).toHaveBeenCalledWith(ROOM, AFF, false);
@@ -124,7 +124,7 @@ describe('performSegmentEnd', () => {
     answerQueries('live');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'segment-end');
@@ -136,7 +136,7 @@ describe('performSegmentEnd', () => {
     answerQueries('completed');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(notifyDebateChanged.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -151,11 +151,11 @@ describe('performSegmentEnd', () => {
     answerQueries('completed');
 
     await performSegmentEnd({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
 
     expect(endSegment).toHaveBeenCalledWith({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
     expect(endSegment.mock.invocationCallOrder[0]).toBeLessThan(
       teardownDebateMedia.mock.invocationCallOrder[0],

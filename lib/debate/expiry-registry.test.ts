@@ -190,11 +190,13 @@ describe('when the timer fires', () => {
   }
 
   it('ends the segment as the debate moderator', async () => {
-    // end_segment checks that the caller is the moderator, so the server acts
-    // for them rather than bypassing the check.
+    // end_segment authorises its caller, so the server acts for the moderator
+    // rather than bypassing the check. #136 widened that gate to the segment's
+    // speaker; the expiry path still acts as the moderator, and the argument
+    // name follows the SQL's renamed `p_caller_user_id`.
     await armAndFire(fireRow());
     expect(performSegmentEnd).toHaveBeenCalledWith({
-      debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MODERATOR,
+      debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR,
     });
   });
 

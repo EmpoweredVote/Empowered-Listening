@@ -187,9 +187,12 @@ function scheduleExpiryRetry(debateId: string, segmentId: string): void {
 /**
  * End a segment on the server's own authority.
  *
- * `end_segment` checks that the caller is the debate's moderator, so the
- * moderator's own id is resolved and used — the server is acting for them, not
- * bypassing the check.
+ * `end_segment` authorises its caller, so the moderator's own id is resolved
+ * and passed — the server is acting for them, not bypassing the check. #136
+ * widened that gate to the segment's own speaker, but the moderator is still
+ * who the server acts as here: a clock that ran out is the moderator's call,
+ * not the speaker's, and the moderator is the one seat guaranteed to be able
+ * to end *any* segment, including one that prep has paused.
  */
 async function expireSegment(debateId: string, segmentId: string): Promise<void> {
   try {
@@ -226,7 +229,9 @@ async function expireSegment(debateId: string, segmentId: string): Promise<void>
       return;
     }
 
-    await performSegmentEnd({ debateId, segmentId, moderatorUserId });
+    // Named `callerUserId` since #136: the parameter is whoever is ending the
+    // segment, and here that is deliberately the moderator (see above).
+    await performSegmentEnd({ debateId, segmentId, callerUserId: moderatorUserId });
     retryAttempts.delete(segmentId);
     console.info('[expiry] ended segment %s of debate %s', segmentId, debateId);
   } catch (err) {

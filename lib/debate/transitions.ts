@@ -20,12 +20,19 @@ export async function startSegment(args: {
   return rows[0];
 }
 
+/**
+ * `callerUserId`, not `moderatorUserId`: since #136 the caller may be the
+ * speaker whose segment it is, and `listening.end_segment`'s third parameter
+ * was renamed `p_caller_user_id` to match (migration 20261202140746). The
+ * name follows the prep functions below, which took `callerUserId` already.
+ * `startSegment` and `repeatSegment` stay the moderator's alone.
+ */
 export async function endSegment(args: {
-  debateId: string; segmentId: string; moderatorUserId: string;
+  debateId: string; segmentId: string; callerUserId: string;
 }): Promise<SegmentRow> {
   const { rows } = await pool.query<SegmentRow>(
     `SELECT * FROM listening.end_segment($1, $2, $3)`,
-    [args.debateId, args.segmentId, args.moderatorUserId],
+    [args.debateId, args.segmentId, args.callerUserId],
   );
   if (rows.length === 0) throw new Error('end_segment returned no rows');
   return rows[0];
