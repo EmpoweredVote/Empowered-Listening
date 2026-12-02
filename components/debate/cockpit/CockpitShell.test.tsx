@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CockpitShell } from './CockpitShell';
@@ -44,9 +44,10 @@ function seedSegment(args: {
   endsInMs: number;
   status?: DebateSegmentRow['status'];
   speakerId?: string | null;
+  id?: string;
 }) {
   const segment: DebateSegmentRow = {
-    id: 'seg-1',
+    id: args.id ?? 'seg-1',
     debate_id: 'deb-1',
     segment_type: args.segmentType,
     speaker_id: args.speakerId === undefined ? AFFIRMATIVE.id : args.speakerId,
@@ -89,7 +90,13 @@ function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmat
         topic="Resolved: municipal broadband"
         stage={<div data-testid="stage">stage</div>}
         transcript={<div data-testid="transcript">transcript</div>}
-        aside={<div data-testid="aside">notes</div>}
+        aside={
+          // A focusable control, because the real aside is NotesPanel: a folded
+          // zone must not leave one of those in the tab order.
+          <div data-testid="aside">
+            <textarea data-testid="aside-field" defaultValue="half-typed" />
+          </div>
+        }
         asideLabel="Notes"
         controls={<button type="button">End segment</button>}
       />,
@@ -104,9 +111,26 @@ function zone(el: HTMLElement, name: 'transcript' | 'notes'): HTMLElement {
   return found;
 }
 
+function zoneContent(el: HTMLElement, name: 'transcript' | 'notes'): HTMLElement {
+  const found = el.querySelector<HTMLElement>(`[data-zone-content="${name}"]`);
+  if (!found) throw new Error(`no ${name} zone content`);
+  return found;
+}
+
 function timerState(el: HTMLElement): string | null {
   return el.querySelector('[data-timer-state]')?.getAttribute('data-timer-state') ?? null;
 }
+
+beforeEach(() => {
+  // Makes React complain about any update that escapes act(), which is what
+  // turns the fake interval below into a real guard rather than a hope.
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // Only the interval: the shell's own 200ms tick would otherwise fire a
+  // setState outside act() in any test whose render outlives it, which is a
+  // warning that appears on a slow CI runner and not on a fast laptop.
+  // Date and React's scheduler are left alone on purpose.
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+});
 
 afterEach(() => {
   if (root) act(() => root!.unmount());
@@ -114,6 +138,7 @@ afterEach(() => {
   root = null;
   container = null;
   useDebateStore.getState().reset();
+  vi.useRealTimers();
 });
 
 describe('CockpitShell', () => {
@@ -172,8 +197,99 @@ describe('CockpitShell', () => {
     const el = render('affirmative');
     const notes = zone(el, 'notes');
     expect(notes.getAttribute('data-collapsed')).toBe('true');
-    expect(notes.style.display).not.toBe('none');
-    expect(el.querySelector('[data-testid="aside"]')).not.toBeNull();
+    // Neither the zone nor its contents may be removed from the layout, which
+    // is how a half-typed note would be lost.
+    expect(notes.classList.contains('hidden')).toBe(false);
+    expect(zoneContent(el, 'notes').classList.contains('hidden')).toBe(false);
+    expect(el.querySelector<HTMLTextAreaElement>('[data-testid="aside-field"]')?.value).toBe(
+      'half-typed',
+    );
+  });
+
+  /**
+   * The fold clips rather than hides, so without `inert` every control inside a
+   * folded zone stays tabbable: a speaker tabbing out of the stage would land
+   * in a zero-size textarea and type into nothing. jsdom does not implement
+   * `inert`'s focus behaviour, so what is pinned here is that the attribute is
+   * on the folded wrapper and off the open one.
+   */
+  it('takes a folded zone out of the tab order without unmounting it', () => {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      endsInMs: 300_000,
+    });
+    const el = render('affirmative');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(zoneContent(el, 'notes').hasAttribute('inert')).toBe(true);
+    // Still mounted: `inert` is what buys both.
+    expect(el.querySelector('[data-testid="aside-field"]')).not.toBeNull();
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
+    expect(zoneContent(el, 'notes').hasAttribute('inert')).toBe(false);
+  });
+
+  /**
+   * An effect clearing the override when the segment changes would pass every
+   * other test here, because they all toggle and assert inside one phase. It
+   * would fail the second half of this one. Staleness is `resolveCockpitPanels`'
+   * job, by comparison; the shell stores the override and leaves it alone.
+   */
+  it('keeps a stored override through a phase it does not apply to', () => {
+    // The opponent speaks: both zones open by default.
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 420,
+      endsInMs: 300_000,
+      speakerId: NEGATIVE.id,
+    });
+    const el = render('affirmative');
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
+
+    // A different segment: cross-examination, whose default is transcript open
+    // and notes folded. The override belongs to the other phase and must be
+    // ignored — if it leaked, the transcript would still read collapsed.
+    act(() => {
+      seedSegment({
+        id: 'seg-cx',
+        segmentType: 'cross_examination_by_aff',
+        sequenceOrder: 4,
+        allocatedSeconds: 180,
+        endsInMs: 120_000,
+        speakerId: null,
+      });
+    });
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+
+    // Back to the phase the choice was made in: it is still honoured, which it
+    // would not be had anything cleared it on the way past.
+    act(() => {
+      seedSegment({
+        segmentType: 'negative_constructive',
+        sequenceOrder: 3,
+        allocatedSeconds: 420,
+        endsInMs: 240_000,
+        speakerId: NEGATIVE.id,
+      });
+    });
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
   });
 
   it('carries the segment timer state on the root', () => {

@@ -154,7 +154,18 @@ export function CockpitShell({
     return () => document.removeEventListener('keydown', handleKey);
   }, [panels.transcript, panels.notes, setZoneOpen]);
 
-  // --- the tick's single clock read ----------------------------------------
+  // --- what the tick recomputes --------------------------------------------
+  //
+  // `computeRemainingMs` reads `serverNow()` again inside the store, so these
+  // two are timestamps a fraction of a millisecond apart rather than literally
+  // one reading. At a 200ms tick that is invisible, and the countdown rule
+  // staying in one place is worth more than the symmetry — but it is two reads,
+  // not one. The thing that matters is that no *component* polls on its own
+  // schedule; `nowMs` feeds everything below.
+  //
+  // The `getState()` read bypasses the subscription on purpose: time is not a
+  // store change and nothing would publish it. The `segments` subscription
+  // above covers every change to the data, and this tick covers the clock.
   const nowMs = serverNow();
   const remainingMs = useDebateStore.getState().computeRemainingMs();
   const totalMs = (activeSegment?.allocated_seconds ?? 0) * 1000;
@@ -320,10 +331,23 @@ function CockpitZone({
         </button>
       </div>
 
-      {/* Clipped to nothing when folded, never removed: React keeps the subtree
-          mounted and the DOM keeps whatever was typed into it. */}
+      {/*
+        Clipped to nothing when folded, never removed: React keeps the subtree
+        mounted and the DOM keeps whatever was typed into it.
+
+        🔴 `inert`, not `aria-hidden`. Clipping to zero size is not hiding —
+        unlike `display: none` it leaves every descendant tabbable, so without
+        this a speaker tabbing out of the stage lands in a zero-size textarea
+        and types into nothing. That is the same trap the shortcuts avoid by
+        expanding before they focus, arriving through the Tab key instead.
+        `inert` takes the subtree out of both the tab order and the
+        accessibility tree while leaving it mounted, which is the combination
+        this zone needs; `aria-hidden` alone would have told a screen reader the
+        textarea does not exist while still letting its user focus it.
+      */}
       <div
-        aria-hidden={open ? undefined : 'true'}
+        data-zone-content={name}
+        inert={!open}
         className={open ? 'min-h-0 flex-1 overflow-hidden' : 'h-0 w-0 overflow-hidden opacity-0'}
       >
         {children}
