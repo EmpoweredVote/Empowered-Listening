@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { isDebateJoinable, isSeatOnDebate, DEBATE_JOINABLE_STATUSES } from './joinable';
+import {
+  isDebateJoinable,
+  isSeatOnDebate,
+  requireSeatRole,
+  DEBATE_JOINABLE_STATUSES,
+} from './joinable';
 
 describe('isDebateJoinable', () => {
   it('lets a speaker join before the debate starts', () => {
@@ -48,5 +53,33 @@ describe('isSeatOnDebate', () => {
 
   it('refuses a seat id on a debate with no seats', () => {
     expect(isSeatOnDebate('s-aff', [])).toBe(false);
+  });
+});
+
+describe('requireSeatRole', () => {
+  const SEATS = [
+    { id: 's-aff', role: 'affirmative' },
+    { id: 's-mod', role: 'moderator' },
+    { id: 's-neg', role: 'negative' },
+  ];
+
+  it("accepts the moderator's own seat on the moderator page", () => {
+    expect(requireSeatRole('s-mod', SEATS, 'moderator')).toBe(true);
+  });
+
+  /**
+   * The gap `isSeatOnDebate` cannot see: a speaker's seat *is* on this debate,
+   * so membership passes and the moderator page renders with no run of show —
+   * or claims that speaker's seat if nobody has taken it yet. The share screen
+   * hands out all three links side by side.
+   */
+  it("refuses a speaker's seat on the moderator page, which membership allows", () => {
+    expect(isSeatOnDebate('s-aff', SEATS)).toBe(true);
+    expect(requireSeatRole('s-aff', SEATS, 'moderator')).toBe(false);
+    expect(requireSeatRole('s-neg', SEATS, 'moderator')).toBe(false);
+  });
+
+  it('refuses a seat id that is on no debate at all', () => {
+    expect(requireSeatRole('s-nowhere', SEATS, 'moderator')).toBe(false);
   });
 });

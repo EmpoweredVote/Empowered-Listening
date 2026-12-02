@@ -43,8 +43,13 @@ export default async function SpeakerJoinPage(props: {
   if (rows.length !== 3) notFound();
   // 🔴 The seat is the only thing that says who the viewer is — see
   // `isSeatOnDebate`. A `?s=` naming no seat on this debate renders a room for
-  // a seat nobody holds, which costs a moderator their entire run of show in
-  // silence and lets anyone hide the tile carrying their own mic and camera.
+  // a seat nobody holds, which lets anyone hide the tile carrying their own
+  // mic and camera.
+  //
+  // Only membership, deliberately: there is no `requireSeatRole` here as there
+  // is on the moderator page. Affirmative and negative get the same surface
+  // and the room reads the role off the seat, so this page cannot tell a
+  // speaker who opened the other speaker's link from one who opened their own.
   if (!isSeatOnDebate(speakerId, rows)) notFound();
 
   const speakers = rows.map(r => ({

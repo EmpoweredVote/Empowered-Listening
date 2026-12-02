@@ -1,7 +1,7 @@
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { DesktopGate } from '@/components/desktop-gate/DesktopGate';
-import { isSeatOnDebate } from '@/lib/debate/joinable';
+import { isSeatOnDebate, requireSeatRole } from '@/lib/debate/joinable';
 import { getPool } from '@/lib/db/pool';
 import { ModeratorJoinClient } from './ModeratorJoinClient';
 
@@ -41,11 +41,17 @@ export default async function ModeratorJoinPage(props: {
     ]),
   ]);
   if (rows.length !== 3) notFound();
-  // 🔴 The seat is the only thing that says who the viewer is — see
-  // `isSeatOnDebate`. This is the page where getting it wrong costs most: a
-  // moderator whose `?s=` names any other seat loses Start, End, Repeat, Prep
-  // and End debate, with nothing on the page saying so.
+  // The seat is the only thing that says who the viewer is — see
+  // `isSeatOnDebate`. A seat id from somewhere else renders a room for a seat
+  // nobody holds.
   if (!isSeatOnDebate(speakerId, rows)) notFound();
+  // 🔴 And it has to be *the moderator's* seat, which the line above does not
+  // check: a speaker's seat is on this debate too. The share screen hands out
+  // all three links side by side, so opening this page with a speaker's `?s=`
+  // is the likeliest mix-up there is — and it costs the moderator every
+  // control they have, silently, or claims that speaker's seat out from under
+  // them if nobody has taken it yet.
+  if (!requireSeatRole(speakerId, rows, 'moderator')) notFound();
 
   const speakers = rows.map(r => ({
     id: r.id,
