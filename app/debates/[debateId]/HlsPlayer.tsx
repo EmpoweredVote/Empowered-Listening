@@ -3,14 +3,15 @@
 /**
  * HlsPlayer — client-only HLS video player with Safari native fallback.
  *
- * Parent contract: the parent MUST NOT render <HlsPlayer> until `src` is
- * available (a live stream or a completed debate's recording playback ID).
- * hls.js does not retry on 404; mounting against a missing stream URL will
- * result in an immediate NETWORK_ERROR rather than a graceful retry.
+ * The parent renders this as soon as a playback ID exists. That is normally
+ * BEFORE the stream is live -- egress needs a few seconds to reach Mux, which
+ * 404s until then -- so recovering from a manifest that is not there yet is
+ * this component's job, not the parent's. See lib/debate/hls-recovery.ts.
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
+import { hlsRecoveryAction, hlsRetryDelayMs } from '@/lib/debate/hls-recovery';
 
 interface HlsPlayerProps {
   /** Full m3u8 URL — the parent is responsible for building it. */
@@ -79,6 +80,7 @@ export default function HlsPlayer({
       let retries = 0;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let destroyed = false;
+      let manifestParsed = false;
 
       // attachMedia BEFORE loadSource — required order per hls.js docs
       hls.attachMedia(video);
@@ -86,6 +88,7 @@ export default function HlsPlayer({
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         retries = 0;
+        manifestParsed = true;
         setPlayerState('playing');
         startPlayback();
       });
@@ -97,14 +100,28 @@ export default function HlsPlayer({
           // Backed off and bounded. The previous version called startLoad()
           // immediately on every fatal network error, which against a stream
           // that is simply not live yet is an unbounded hot retry loop.
-          if (destroyed || retries >= MAX_RETRIES) {
+          //
+          // 🔴 And startLoad() is the wrong call before a manifest has ever
+          // parsed: there are no levels to resume, so it does nothing and
+          // emits no further error, which means no further retry is ever
+          // scheduled and the player sits on "Connecting to stream…" until
+          // the page is reloaded. See lib/debate/hls-recovery.ts.
+          const action = hlsRecoveryAction({ manifestParsed, retries, maxRetries: MAX_RETRIES });
+          if (destroyed || action === 'give-up') {
             setPlayerState('error');
             return;
           }
-          const delay = Math.min(RETRY_BASE_MS * 2 ** retries, RETRY_MAX_MS);
+          const delay = hlsRetryDelayMs(retries, RETRY_BASE_MS, RETRY_MAX_MS);
           retries++;
           retryTimer = setTimeout(() => {
-            if (!destroyed) hls.startLoad();
+            if (destroyed) return;
+            if (action === 'reload-source') {
+              // Asking for the manifest again is the only thing that recovers
+              // a stream that was not live yet when we first asked.
+              hls.loadSource(src);
+            } else {
+              hls.startLoad();
+            }
           }, delay);
           return;
         }
@@ -124,16 +141,47 @@ export default function HlsPlayer({
         hls.destroy();
       };
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      // Safari — native HLS support via the <video> element
-      video.src = src;
+      // Safari — native HLS support via the <video> element.
+      //
+      // 🔴 This path had no retry at all: one 404 from a stream that was not
+      // live yet and the viewer got "Stream unavailable" until they reloaded.
+      // Same bug as the hls.js path, with no recovery instead of the wrong one.
+      let retries = 0;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let destroyed = false;
+
+      const load = () => {
+        video.src = src;
+        video.load();
+      };
+
       const onLoaded = () => {
+        retries = 0;
         setPlayerState('playing');
         startPlayback();
       };
-      const onError = () => setPlayerState('error');
-      video.addEventListener('loadedmetadata', onLoaded, { once: true });
+      const onError = () => {
+        if (destroyed) return;
+        // Native HLS gives us no manifest signal, so treat a failure before
+        // first playback as "the stream is not up yet" and ask again.
+        if (hlsRecoveryAction({ manifestParsed: false, retries, maxRetries: MAX_RETRIES }) === 'give-up') {
+          setPlayerState('error');
+          return;
+        }
+        const delay = hlsRetryDelayMs(retries, RETRY_BASE_MS, RETRY_MAX_MS);
+        retries++;
+        retryTimer = setTimeout(() => {
+          if (!destroyed) load();
+        }, delay);
+      };
+
+      video.addEventListener('loadedmetadata', onLoaded);
       video.addEventListener('error', onError);
+      load();
+
       return () => {
+        destroyed = true;
+        if (retryTimer) clearTimeout(retryTimer);
         video.removeEventListener('loadedmetadata', onLoaded);
         video.removeEventListener('error', onError);
       };
