@@ -27,8 +27,9 @@ interface ModeratorPanelProps {
  * on a light page until the cockpit landed; a white card dropped into
  * `slate-900` is the one thing on the page that does not belong to it.
  *
- * No clocks: the cockpit header carries the segment clock, prep and both bonus
- * pools, for every seat.
+ * No clocks: the cockpit header carries the segment clock, the prep clock and
+ * both bonus pools, for every seat. `SegmentTimer`, `PrepTimeDisplay` and
+ * `BonusTimeDisplay` were deleted when it did.
  */
 
 export function ModeratorPanel({ debateId }: ModeratorPanelProps) {

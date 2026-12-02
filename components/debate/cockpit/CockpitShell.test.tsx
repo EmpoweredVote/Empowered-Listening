@@ -45,6 +45,10 @@ function seedSegment(args: {
   status?: DebateSegmentRow['status'];
   speakerId?: string | null;
   id?: string;
+  /** Prep's deadline, relative to now. Only meaningful with status 'paused'. */
+  prepEndsInMs?: number;
+  /** What the segment clock was frozen at when prep began. */
+  pausedRemainingSeconds?: number | null;
 }) {
   const segment: DebateSegmentRow = {
     id: args.id ?? 'seg-1',
@@ -58,8 +62,9 @@ function seedSegment(args: {
     actual_end: null,
     status: args.status ?? 'active',
     end_time: new Date(Date.now() + args.endsInMs).toISOString(),
-    prep_time_end_time: null,
-    paused_remaining_seconds: null,
+    prep_time_end_time:
+      args.prepEndsInMs === undefined ? null : new Date(Date.now() + args.prepEndsInMs).toISOString(),
+    paused_remaining_seconds: args.pausedRemainingSeconds ?? null,
   };
   useDebateStore.setState({
     debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1' },
@@ -319,6 +324,51 @@ describe('CockpitShell', () => {
     const pulse = el.querySelector('[data-expired-pulse]');
     expect(pulse).not.toBeNull();
     expect(pulse!.className).toContain('motion-safe:');
+  });
+
+  /**
+   * Prep has no server-side expiry — the moderator ends it — so the header is
+   * the only place on any surface that says how much of it is left. Before
+   * this the speaker saw the segment name above a stopped segment clock in
+   * the plain tone, which reads as a clock that has broken.
+   */
+  it('counts prep down in the header, with the segment clock frozen beside it', () => {
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 600,
+      endsInMs: -1_000,
+      status: 'paused',
+      speakerId: NEGATIVE.id,
+      // Half a second of headroom, as above.
+      prepEndsInMs: 125_500,
+      pausedRemainingSeconds: 312,
+    });
+    const el = render('affirmative');
+
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('2:05');
+    // The frozen segment clock stays on screen, muted, showing what it was
+    // stopped at — not the deadline that has since gone past.
+    const frozen = el.querySelector('[data-segment-clock]')!;
+    expect(frozen.textContent).toContain('5:12');
+    expect(frozen.className).not.toContain('text-3xl');
+    // Prep is not an overrun: the frame must not go red while the clock is
+    // deliberately stopped.
+    expect(timerState(el)).toBe('normal');
+  });
+
+  it('shows no prep clock while a segment is running', () => {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      // Half a second of headroom: the clock floors, and the gap between
+      // seeding and rendering is real time.
+      endsInMs: 300_500,
+    });
+    const el = render('affirmative');
+    expect(el.querySelector('[data-prep-clock]')).toBeNull();
+    expect(el.querySelector('[data-segment-clock]')?.textContent).toContain('5:00');
   });
 
   /** Review Focus 3: before the first segment starts there is nothing to fold. */

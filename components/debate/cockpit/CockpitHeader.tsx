@@ -6,7 +6,7 @@ import type { SegmentTimerState } from '@/lib/debate/timer-state';
 
 /**
  * The top of the speaker cockpit: the topic, the rail of seven segments, the
- * segment clock, and both bonus pools.
+ * segment clock, the prep clock, and both bonus pools.
  *
  * Presentational only. It reads no store, calls no clock and runs no interval —
  * `CockpitShell` owns the single 200ms tick and hands down values already
@@ -42,6 +42,18 @@ export interface CockpitHeaderProps {
    * charge to the speaker's bonus pool. Null when no segment is running.
    */
   clockMs: number | null;
+  /**
+   * Milliseconds left of the four minutes of prep, or null when prep is not
+   * running.
+   *
+   * 🔴 While prep runs this is the clock that is moving, so it takes the big
+   * readout and the segment clock drops to a muted line beside it. Nothing
+   * ends prep on the server — the moderator does — so this is the only thing
+   * on any surface telling them how much of it is left. Without it the frozen
+   * segment clock was the whole story, and a stopped clock in the plain tone
+   * reads as a broken one.
+   */
+  prepMs: number | null;
   timerState: SegmentTimerState;
 }
 
@@ -52,28 +64,52 @@ export function CockpitHeader({
   mySpeakerId,
   segmentLabel,
   clockMs,
+  prepMs,
   timerState,
 }: CockpitHeaderProps) {
   const overrun = clockMs !== null && clockMs < 0;
   const clock = clockMs === null ? '—' : overrun ? `+${formatMMSS(-clockMs)}` : formatMMSS(clockMs);
+  const inPrep = prepMs !== null;
 
   return (
     <header className="shrink-0 border-b border-slate-800 bg-slate-950 px-4 py-2">
       <div className="flex items-baseline justify-between gap-4">
         <h1 className="truncate text-sm font-semibold text-slate-200">{topic ?? 'Debate'}</h1>
         <div className="flex shrink-0 items-baseline gap-3">
-          <span className="text-xs uppercase tracking-wide text-slate-400">
-            {segmentLabel ?? 'Not started'}
-          </span>
-          {/* Deliberately not `aria-live`: this reading changes five times a
-              second, and a polite region announcing it would talk over
-              everything else a screen reader has to say. */}
-          <span
-            data-segment-clock
-            className={`font-mono text-3xl tabular-nums ${CLOCK_TONE[timerState]}`}
-          >
-            {clock}
-          </span>
+          {/* Deliberately not `aria-live`, here or below: these readings change
+              five times a second, and a polite region announcing them would
+              talk over everything else a screen reader has to say. */}
+          {inPrep ? (
+            <>
+              {/* The segment clock, frozen where the buzzer stopped it. Small
+                  and muted, so a stopped clock does not read as the page's
+                  headline — but still on screen, because it is what the
+                  speaker comes back to. */}
+              <span
+                data-segment-clock
+                className="font-mono text-xs tabular-nums text-slate-500"
+                title={`${segmentLabel ?? 'The segment'} is paused with ${clock} left`}
+              >
+                {segmentLabel ?? 'Segment'} {clock}
+              </span>
+              <span className="text-xs uppercase tracking-wide text-sky-300">Prep</span>
+              <span data-prep-clock className="font-mono text-3xl tabular-nums text-sky-300">
+                {formatMMSS(prepMs)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-xs uppercase tracking-wide text-slate-400">
+                {segmentLabel ?? 'Not started'}
+              </span>
+              <span
+                data-segment-clock
+                className={`font-mono text-3xl tabular-nums ${CLOCK_TONE[timerState]}`}
+              >
+                {clock}
+              </span>
+            </>
+          )}
         </div>
       </div>
 

@@ -168,6 +168,14 @@ export function CockpitShell({
   // above covers every change to the data, and this tick covers the clock.
   const nowMs = serverNow();
   const remainingMs = useDebateStore.getState().computeRemainingMs();
+  // 🔴 The other clock the server runs. Nothing ends prep server-side — the
+  // moderator presses "End prep" — so without this readout the moderator is
+  // judging four minutes by feel, and the speaker taking prep is looking at a
+  // *segment* clock that has stopped, with nothing on the page saying prep is
+  // what stopped it. `computePrepRemainingMs` returns 0 unless the segment is
+  // `paused`, so the status test is what makes "no prep running" distinct from
+  // "prep has run out".
+  const prepMs = segmentStatus === 'paused' ? useDebateStore.getState().computePrepRemainingMs() : null;
   const totalMs = (activeSegment?.allocated_seconds ?? 0) * 1000;
   const timerState = segmentTimerState({ remainingMs, totalMs, segmentStatus });
 
@@ -228,6 +236,7 @@ export function CockpitShell({
         mySpeakerId={mySpeakerId}
         segmentLabel={segmentLabel}
         clockMs={clockMs}
+        prepMs={prepMs}
         timerState={timerState}
       />
 
