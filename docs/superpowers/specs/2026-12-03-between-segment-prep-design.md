@@ -329,11 +329,24 @@ project:
 
 ```
 negative's view
-[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Take prep  4:00      I'm ready
+[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Take prep  5:00      I'm ready
 
 moderator's view
 [AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Neg prepping  2:40   Start CX
 ```
+
+🔴 **The number on the button is the whole budget the press can spend — prep
+pool *plus* bonus — not the prep pool alone.** Amended 2026-12-03, during
+implementation; the sketch above read `4:00` and the build was right to read
+`5:00`. Three things forced it. A label showing the pool alone reads `0:00` for
+a debater whose pool is spent but whose bonus remains, on a button whose press
+legitimately succeeds — one number, wrong in both directions. The clock that
+starts when the button is pressed counts *pool + bonus* down as one continuous
+number (§4), so a button reading `4:00` would hand over to a clock starting at
+`5:00`. And the cost of crossing into bonus is already carried by the red
+treatment, which is a better signal than a smaller number. Offer the control
+only when that budget is above zero, which is what `listening.start_prep`
+itself enforces.
 
 - **Take prep** — offered to the owner of the coming window when the debate is
   between segments and `between_segments = 'prep'`. Shows their remaining pool.
