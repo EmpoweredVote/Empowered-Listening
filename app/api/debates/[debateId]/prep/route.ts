@@ -70,8 +70,15 @@ export async function POST(
       const segment = await startPrep({
         debateId, segmentId: window.segmentId, speakerId: window.ownerSpeakerId, callerUserId,
       });
-      // Armed only after the RPC has written prep_time_end_time.
-      await schedulePrepForceEnd(debateId, window.segmentId);
+      // Armed only after the RPC has written prep_time_end_time. A failure here
+      // must not fail a request whose prep is already running: the timer only
+      // makes the stop timely, the charge is the SQL's, and a 500 here would
+      // leave a clock draining behind a UI that was never told.
+      try {
+        await schedulePrepForceEnd(debateId, window.segmentId);
+      } catch (err) {
+        console.error('[prep] could not arm the force-end for segment %s:', window.segmentId, err);
+      }
       await notifyDebateChanged(debateId, 'prep-start');
       return NextResponse.json({ segment });
     }

@@ -84,6 +84,15 @@ describe('POST /api/debates/[debateId]/prep', () => {
     expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'prep-start');
   });
 
+  it('start: still succeeds and notifies when arming the force-end throws', async () => {
+    schedulePrepForceEnd.mockRejectedValue(new Error('db read failed'));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await call('start');
+    expect(res.status).toBe(200);
+    expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'prep-start');
+    err.mockRestore();
+  });
+
   it('start: the moderator may grant it, and the seat named is still the owner', async () => {
     verifyToken.mockResolvedValue({ userId: U_MOD });
     const res = await call('start');

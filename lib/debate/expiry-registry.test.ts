@@ -470,10 +470,34 @@ describe('prep force-end', () => {
     cancelSegmentExpiry(SEGMENT);
   });
 
-  it('two concurrent arms leave exactly one timer', async () => {
-    query.mockResolvedValue(prepRow());
-    await Promise.all([schedulePrepForceEnd(DEBATE, SEGMENT), schedulePrepForceEnd(DEBATE, SEGMENT)]);
+  it('leaves no orphaned timer when two prep schedules overlap', async () => {
+    // The first call reads a 300s floor and arms it; the second reads 900s and
+    // arms that, after the first has already armed. Without the cancel
+    // immediately before arming, the second set overwrites the map entry and
+    // the first timer is live but unreachable: it fires at 300s on a floor
+    // that no longer applies.
+    let release: (v: unknown) => void = () => {};
+    const gate = new Promise(r => { release = r; });
+
+    query.mockResolvedValueOnce(prepRow());
+    const first = schedulePrepForceEnd(DEBATE, SEGMENT);
+
+    query.mockImplementationOnce(async () => {
+      await gate;
+      return prepRow({ prep_time_end_time: new Date(NOW + 900_000).toISOString() });
+    });
+    const second = schedulePrepForceEnd(DEBATE, SEGMENT);
+
+    await first;
+    release(undefined);
+    await second;
+
     expect(pendingPrepCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    query.mockResolvedValue(prepFireRow());
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(endPrep).not.toHaveBeenCalled();
   });
 
   it('retries a failed force-end, then gives up after the same four attempts as expiry', async () => {

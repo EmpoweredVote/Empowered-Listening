@@ -100,53 +100,7 @@ export async function endPrep(args: {
   return rows[0];
 }
 
-/**
- * @deprecated Mid-speech prep is gone, and so is `listening.start_prep_time` —
- * the migration beside this change drops it. Use {@link startPrep}. This
- * wrapper survives only because `app/api/debates/[debateId]/prep/route.ts`
- * still imports it, and deleting it here would red the whole type-check for
- * one task; Task 4 deletes both with its rewrite of that route.
- */
-export async function startPrepTime(args: {
-  debateId: string; segmentId: string; speakerId: string; callerUserId: string; prepSeconds: number;
-}): Promise<{ segment: SegmentRow; prep_remaining: number }> {
-  // RETURNS TABLE(segment listening.debate_segments, prep_remaining integer)
-  // Expand the nested composite via (r.segment).* so pg returns flat columns.
-  const { rows } = await pool.query<SegmentRow & { prep_remaining: number }>(
-    `SELECT (r.segment).*, r.prep_remaining
-     FROM listening.start_prep_time($1, $2, $3, $4, $5) r`,
-    [args.debateId, args.segmentId, args.speakerId, args.callerUserId, args.prepSeconds],
-  );
-  if (rows.length === 0) throw new Error('start_prep_time returned no rows');
-  const { prep_remaining, ...segment } = rows[0];
-  return { segment: segment as SegmentRow, prep_remaining };
-}
-
-/**
- * @deprecated Dropped alongside `start_prep_time`; use {@link endPrep}. Kept
- * for exactly one task, for the reason above. `lib/debate/prep-owner.test.ts`
- * pins this wrapper and the SQL it calls, and goes with it.
- */
-export async function endPrepTime(args: {
-  debateId: string; segmentId: string; speakerId: string; callerUserId: string;
-}): Promise<SegmentRow> {
-  const { rows } = await pool.query<SegmentRow>(
-    `SELECT * FROM listening.end_prep_time($1, $2, $3, $4)`,
-    [args.debateId, args.segmentId, args.speakerId, args.callerUserId],
-  );
-  if (rows.length === 0) throw new Error('end_prep_time returned no rows');
-  return rows[0];
-}
-
 // `consumeBonusTime` used to live here, wrapping listening.consume_bonus_time.
-// It was never called by anything, which is exactly why the bonus pool never
-// depleted. Spending the pool is now part of listening.end_segment (migration
-// 20261122003246), where it is atomic with the status transition and charged
-// only once however many callers race to end the segment.
-//
-// The wrapper is gone rather than left in place because calling it alongside
-// end_segment would charge the pool twice. The RPC itself is left defined and
-// revoked; dropping it is a separate change.// `consumeBonusTime` used to live here, wrapping listening.consume_bonus_time.
 // It was never called by anything, which is exactly why the bonus pool never
 // depleted. Spending the pool is now part of listening.end_segment (migration
 // 20261122003246), where it is atomic with the status transition and charged
