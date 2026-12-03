@@ -5,6 +5,9 @@ const endSegment = vi.fn();
 const teardownDebateMedia = vi.fn();
 const notifyDebateChanged = vi.fn();
 const setMicPermission = vi.fn();
+const startSegment = vi.fn();
+const applySegmentMicPermissions = vi.fn();
+const scheduleSegmentExpiry = vi.fn();
 
 // Wrapped in arrows, not passed by reference: a vi.mock factory is hoisted
 // above these declarations, so anything it evaluates eagerly reads an
@@ -15,6 +18,13 @@ vi.mock('@/lib/db/pool', () => ({
 }));
 vi.mock('@/lib/debate/transitions', () => ({
   endSegment: (args: unknown) => endSegment(args),
+  startSegment: (args: unknown) => startSegment(args),
+}));
+vi.mock('@/lib/debate/mic-control', () => ({
+  applySegmentMicPermissions: (d: string, s: string) => applySegmentMicPermissions(d, s),
+}));
+vi.mock('@/lib/debate/expiry-registry', () => ({
+  scheduleSegmentExpiry: (d: string, s: string) => scheduleSegmentExpiry(d, s),
 }));
 vi.mock('@/lib/debate/teardown', () => ({
   teardownDebateMedia: (id: string) => teardownDebateMedia(id),
@@ -35,7 +45,8 @@ const MODERATOR = '33333333-3333-4333-8333-333333333333';
 const ROOM = `ld-${DEBATE}`;
 const AFF = `${DEBATE}:aff:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
 const NEG = `${DEBATE}:neg:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
-const SEGMENT_ROW = { id: SEGMENT, status: 'completed' };
+const NEXT = '22222222-2222-4222-8222-222222222222';
+const SEGMENT_ROW = { id: SEGMENT, status: 'completed', sequence_order: 2 };
 
 /**
  * The three queries performSegmentEnd issues, in order: the debate's status,
@@ -60,6 +71,9 @@ beforeEach(() => {
   teardownDebateMedia.mockReset().mockResolvedValue({});
   notifyDebateChanged.mockReset().mockResolvedValue(undefined);
   setMicPermission.mockReset().mockResolvedValue(undefined);
+  startSegment.mockReset().mockResolvedValue({ id: NEXT });
+  applySegmentMicPermissions.mockReset().mockResolvedValue(undefined);
+  scheduleSegmentExpiry.mockReset().mockResolvedValue(undefined);
 });
 
 describe('performSegmentEnd', () => {
@@ -160,6 +174,141 @@ describe('performSegmentEnd', () => {
     expect(endSegment.mock.invocationCallOrder[0]).toBeLessThan(
       teardownDebateMedia.mock.invocationCallOrder[0],
     );
+  });
+});
+
+/**
+ * Answers by SQL text rather than by order, because the advance adds a query
+ * whose position relative to the others is not what these tests are about.
+ */
+function answerAdvance(opts: {
+  debateStatus?: string;
+  betweenSegments: string | null;
+  next?: Record<string, unknown> | null;
+}) {
+  const next = opts.next === undefined
+    ? { id: NEXT, allocated_seconds: 240, prep_started_at: null, moderator_user_id: MODERATOR }
+    : opts.next;
+  query.mockImplementation(async (sql: string) => {
+    if (/between_segments/.test(sql)) {
+      return { rows: [{ status: opts.debateStatus ?? 'live', between_segments: opts.betweenSegments }] };
+    }
+    // Before the speakers check: the advance query reads the moderator from
+    // debate_speakers in a subselect.
+    if (/FROM listening\.debate_segments/.test(sql)) return { rows: next ? [next] : [] };
+    if (/FROM listening\.debate_speakers/.test(sql)) return { rows: [] };
+    if (/livekit_room_name/.test(sql)) return { rows: [{ livekit_room_name: ROOM }] };
+    throw new Error(`unexpected query: ${sql}`);
+  });
+}
+
+const run = () => performSegmentEnd({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
+
+describe('performSegmentEnd under No downtime', () => {
+  it('a debate set to none starts the next segment when one ends', async () => {
+    answerAdvance({ betweenSegments: 'none' });
+
+    await run();
+
+    expect(startSegment).toHaveBeenCalledWith({
+      debateId: DEBATE, segmentId: NEXT, moderatorUserId: MODERATOR, durationSeconds: 240,
+    });
+    expect(applySegmentMicPermissions).toHaveBeenCalledWith(DEBATE, NEXT);
+    expect(scheduleSegmentExpiry).toHaveBeenCalledWith(DEBATE, NEXT);
+    expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'segment-start');
+  });
+
+  it.each(['moderator', 'prep', null])('a debate set to %s does not', async setting => {
+    answerAdvance({ betweenSegments: setting });
+
+    await run();
+
+    expect(startSegment).not.toHaveBeenCalled();
+    expect(scheduleSegmentExpiry).not.toHaveBeenCalled();
+  });
+
+  it('the last segment ends the debate rather than advancing', async () => {
+    answerAdvance({ debateStatus: 'completed', betweenSegments: 'none' });
+
+    await run();
+
+    expect(teardownDebateMedia).toHaveBeenCalledWith(DEBATE);
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('does nothing when no segment is waiting to start', async () => {
+    answerAdvance({ betweenSegments: 'none', next: null });
+
+    await run();
+
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('leaves a segment whose prep is running to the people in it', async () => {
+    answerAdvance({
+      betweenSegments: 'none',
+      next: { id: NEXT, allocated_seconds: 240, prep_started_at: '2026-12-03T10:00:00Z', moderator_user_id: MODERATOR },
+    });
+
+    await run();
+
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('stops when there is no moderator to act as', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({
+      betweenSegments: 'none',
+      next: { id: NEXT, allocated_seconds: 240, prep_started_at: null, moderator_user_id: null },
+    });
+
+    await run();
+
+    expect(startSegment).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('only looks at segments of this debate, and never while another is running', async () => {
+    // Guards the double end: a client End and the expiry timer can both reach
+    // here, and the second must not start segment N+2 over a running N+1.
+    answerAdvance({ betweenSegments: 'none' });
+
+    await run();
+
+    const sql = query.mock.calls
+      .map(c => String(c[0]))
+      .find(q => /FROM listening\.debate_segments/.test(q) && /prep_started_at/.test(q));
+    expect(sql).toMatch(/debate_id = \$1/);
+    expect(sql).toMatch(/NOT EXISTS/);
+    expect(sql).toMatch(/'active'/);
+    expect(sql).toMatch(/LIMIT 1/);
+  });
+
+  it('a failed auto-advance leaves the end intact, reports it, and does not retry', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({ betweenSegments: 'none' });
+    startSegment.mockRejectedValue(new Error('start_segment blew up'));
+
+    await expect(run()).resolves.toBe(SEGMENT_ROW);
+
+    expect(startSegment).toHaveBeenCalledTimes(1);
+    expect(scheduleSegmentExpiry).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('a failed notify after a successful start is not retried as a failed start', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({ betweenSegments: 'none' });
+    notifyDebateChanged.mockImplementation(async (_d: string, reason: string) => {
+      if (reason === 'segment-start') throw new Error('realtime down');
+    });
+
+    await expect(run()).resolves.toBe(SEGMENT_ROW);
+
+    expect(startSegment).toHaveBeenCalledTimes(1);
+    err.mockRestore();
   });
 });
 

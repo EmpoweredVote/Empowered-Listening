@@ -1,6 +1,8 @@
 import 'server-only';
 import { getPool } from '@/lib/db/pool';
-import { endSegment } from '@/lib/debate/transitions';
+import { endSegment, startSegment } from '@/lib/debate/transitions';
+import { applySegmentMicPermissions } from '@/lib/debate/mic-control';
+import { scheduleSegmentExpiry } from '@/lib/debate/expiry-registry';
 import { teardownDebateMedia } from '@/lib/debate/teardown';
 import { notifyDebateChanged } from '@/lib/debate/notify';
 import type { SegmentRow } from '@/lib/debate/transitions';
@@ -39,8 +41,8 @@ export async function performSegmentEnd(args: {
   // end_segment flips the debate to 'completed' when this was the last
   // segment. That is the only case where the debate's media should be
   // released — a debate between segments is still running.
-  const { rows: statusRows } = await pool.query<{ status: string }>(
-    `SELECT status FROM listening.debates WHERE id = $1`,
+  const { rows: statusRows } = await pool.query<{ status: string; between_segments?: string | null }>(
+    `SELECT status, between_segments FROM listening.debates WHERE id = $1`,
     [debateId],
   );
 
@@ -59,7 +61,80 @@ export async function performSegmentEnd(args: {
   // arrived first they would re-read a state that is still changing.
   await notifyDebateChanged(debateId, 'segment-end');
 
+  // The last segment completed the debate: there is nothing to advance to.
+  if (statusRows[0]?.status !== 'completed' && statusRows[0]?.between_segments === 'none') {
+    await advanceToNextSegment(debateId, segment.sequence_order);
+  }
+
   return segment;
+}
+
+/**
+ * Start the next segment on the server, for a debate set to *No downtime*.
+ *
+ * 🔴 A convenience, never the only way forward. The moderator's Start button
+ * is available under every setting, so a miss here costs a press, not a
+ * debate — which is why this never throws, never retries and has no boot
+ * recovery. Timers live in one process's memory, `shouldRunSegmentExpiry`
+ * keeps them off in dev, and `expireSegment` gives up after four attempts;
+ * a debate left between segments after a deploy simply waits for the gavel.
+ *
+ * Acts as the moderator for the reason `expireSegment` does: the SQL
+ * authorises its caller and the server has no user of its own. Segment 1 is
+ * never reached from here — there is no segment to end before it.
+ *
+ * Two guards make a repeat harmless. A client End and the expiry timer can
+ * both arrive at `performSegmentEnd`; the second must not start N+2 over a
+ * running N+1, so nothing starts while another segment is active or paused.
+ * And a segment with a prep running belongs to the person prepping.
+ */
+async function advanceToNextSegment(debateId: string, endedOrder: number): Promise<void> {
+  try {
+    const pool = getPool();
+    const { rows } = await pool.query<{
+      id: string;
+      allocated_seconds: number;
+      prep_started_at: string | null;
+      moderator_user_id: string | null;
+    }>(
+      `SELECT s.id, s.allocated_seconds, s.prep_started_at,
+              (SELECT ds.user_id FROM listening.debate_speakers ds
+                WHERE ds.debate_id = s.debate_id AND ds.role = 'moderator'
+                LIMIT 1) AS moderator_user_id
+         FROM listening.debate_segments s
+        WHERE s.debate_id = $1
+          AND s.status = 'upcoming'
+          AND s.sequence_order > $2
+          AND NOT EXISTS (
+            SELECT 1 FROM listening.debate_segments o
+             WHERE o.debate_id = s.debate_id AND o.status IN ('active', 'paused')
+          )
+        ORDER BY s.sequence_order
+        LIMIT 1`,
+      [debateId, endedOrder],
+    );
+    const next = rows[0];
+    if (!next || next.prep_started_at) return;
+
+    if (!next.moderator_user_id) {
+      console.error('[advance] no moderator on debate %s — the moderator must start the next segment', debateId);
+      return;
+    }
+
+    await startSegment({
+      debateId,
+      segmentId: next.id,
+      moderatorUserId: next.moderator_user_id,
+      durationSeconds: next.allocated_seconds,
+    });
+    await applySegmentMicPermissions(debateId, next.id);
+    // start_segment writes a new end_time: the deadline has to be re-armed.
+    await scheduleSegmentExpiry(debateId, next.id);
+    await notifyDebateChanged(debateId, 'segment-start');
+    console.info('[advance] started segment %s of debate %s', next.id, debateId);
+  } catch (err) {
+    console.error('[advance] could not start the next segment of debate %s — the moderator can start it:', debateId, err);
+  }
 }
 
 /**
