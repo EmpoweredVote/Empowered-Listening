@@ -9,8 +9,8 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 const POOLS: BonusPool[] = [
-  { speakerId: 'a', role: 'affirmative', displayName: 'Chris', poolSeconds: 38, remainingSeconds: 28, draining: true },
-  { speakerId: 'n', role: 'negative', displayName: 'Andrews', poolSeconds: 22, remainingSeconds: 22, draining: false },
+  { speakerId: 'a', role: 'affirmative', displayName: 'Chris', poolSeconds: 38, remainingSeconds: 28, draining: true, prepSeconds: 185 },
+  { speakerId: 'n', role: 'negative', displayName: 'Andrews', poolSeconds: 22, remainingSeconds: 22, draining: false, prepSeconds: 240 },
 ];
 
 function render(pools: BonusPool[], mySpeakerId: string | null) {
@@ -89,5 +89,61 @@ describe('BonusPools', () => {
     const el = render(POOLS, null);
     expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).toContain('using bonus time');
     expect(el.querySelector('[data-pool-role="negative"]')?.textContent).not.toContain('using bonus time');
+  });
+});
+
+/**
+ * The prep pools, which the deleted `PrepControls` used to carry.
+ *
+ * It rendered `prep_time_seconds` for both debaters under their bonus pools,
+ * through every segment, and nothing replaced it. After that, the only
+ * readings of the number left anywhere were the owner's own *Take prep*
+ * button — between segments, and only theirs — and the countdown while a prep
+ * actually runs. So a moderator could not see how much prep either debater had
+ * left, a debater could never see their opponent's, and nobody could see their
+ * own during a segment. In Lincoln-Douglas, knowing what the other side has
+ * left is part of deciding how to spend your own.
+ */
+describe('BonusPools — prep remaining', () => {
+  it('shows both debaters their prep pools, not just the viewer their own', () => {
+    const el = render(POOLS, 'n');
+    expect(el.querySelector('[data-pool-role="affirmative"] [data-prep-remaining]')?.textContent)
+      .toContain('3:05');
+    expect(el.querySelector('[data-pool-role="negative"] [data-prep-remaining]')?.textContent)
+      .toContain('4:00');
+  });
+
+  /** Spent is information too — the same bargain the bonus pool makes. */
+  it('still shows a prep pool that is gone, as 0:00', () => {
+    const el = render([{ ...POOLS[0], prepSeconds: 0 }, POOLS[1]], null);
+    expect(el.querySelector('[data-pool-role="affirmative"] [data-prep-remaining]')?.textContent)
+      .toContain('0:00');
+  });
+
+  /** A negative pool is not a thing the server writes, but a clamp is cheap. */
+  it('never shows a negative prep pool', () => {
+    const el = render([{ ...POOLS[0], prepSeconds: -5 }, POOLS[1]], null);
+    expect(el.querySelector('[data-pool-role="affirmative"] [data-prep-remaining]')?.textContent)
+      .toContain('0:00');
+  });
+
+  /**
+   * 🔴 One more number on a dense row, not a new line on it. The pools row is
+   * fixed chrome above the stage: a line that appears only sometimes moves the
+   * rail and the clock mid-segment, and jsdom cannot see that. The prep
+   * reading sits on the same baseline as the bonus reading, which is also why
+   * it is always rendered rather than conditionally.
+   */
+  it('puts the prep reading on the row the bonus reading is on', () => {
+    const el = render(POOLS, null);
+    const prep = el.querySelector('[data-pool-role="affirmative"] [data-prep-remaining]')!;
+    const bonus = el.querySelector('[data-pool-role="affirmative"] [data-bonus-remaining]')!;
+    expect(prep.parentElement).toBe(bonus.parentElement);
+  });
+
+  it('labels the prep reading so the two numbers cannot be confused', () => {
+    const el = render(POOLS, null);
+    const prep = el.querySelector('[data-pool-role="negative"] [data-prep-remaining]')!;
+    expect(prep.textContent).toMatch(/prep/i);
   });
 });

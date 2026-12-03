@@ -7,6 +7,10 @@ export interface SegmentRow {
   status: 'upcoming' | 'active' | 'completed' | 'paused';
   actual_start: string | null; actual_end: string | null;
   end_time: string | null; prep_time_end_time: string | null;
+  /** Non-null exactly while a prep is running for this segment. See `startPrep`. */
+  prep_started_at: string | null;
+  prep_pool_seconds_used: number;
+  prep_bonus_seconds_used: number;
 }
 
 export async function startSegment(args: {
@@ -49,29 +53,88 @@ export async function repeatSegment(args: {
   return rows[0];
 }
 
-export async function startPrepTime(args: {
-  debateId: string; segmentId: string; speakerId: string; callerUserId: string; prepSeconds: number;
-}): Promise<{ segment: SegmentRow; prep_remaining: number }> {
-  // RETURNS TABLE(segment listening.debate_segments, prep_remaining integer)
-  // Expand the nested composite via (r.segment).* so pg returns flat columns.
-  const { rows } = await pool.query<SegmentRow & { prep_remaining: number }>(
-    `SELECT (r.segment).*, r.prep_remaining
-     FROM listening.start_prep_time($1, $2, $3, $4, $5) r`,
-    [args.debateId, args.segmentId, args.speakerId, args.callerUserId, args.prepSeconds],
-  );
-  if (rows.length === 0) throw new Error('start_prep_time returned no rows');
-  const { prep_remaining, ...segment } = rows[0];
-  return { segment: segment as SegmentRow, prep_remaining };
-}
-
-export async function endPrepTime(args: {
+/**
+ * Claim the prep before a segment that has not started.
+ *
+ * Prep hangs on the segment it is prep *for*: `listening.start_prep` writes
+ * `prep_started_at` on an `upcoming` row and leaves it upcoming, so **prep is
+ * running when `status === 'upcoming' && prep_started_at !== null`**. It no
+ * longer pauses anything, and `paused` no longer means prep.
+ *
+ * Every rule — the debate's `between_segments` setting, the segment being the
+ * next one, the named seat owning that window, and the caller being the
+ * moderator or that seat — is enforced in the RPC, because `getPool()`
+ * connects as `postgres` and bypasses RLS. This wrapper adds no gate of its
+ * own and is not the place to add one.
+ */
+export async function startPrep(args: {
   debateId: string; segmentId: string; speakerId: string; callerUserId: string;
 }): Promise<SegmentRow> {
   const { rows } = await pool.query<SegmentRow>(
-    `SELECT * FROM listening.end_prep_time($1, $2, $3, $4)`,
+    `SELECT * FROM listening.start_prep($1, $2, $3, $4)`,
     [args.debateId, args.segmentId, args.speakerId, args.callerUserId],
   );
-  if (rows.length === 0) throw new Error('end_prep_time returned no rows');
+  if (rows.length === 0) throw new Error('start_prep returned no rows');
+  return rows[0];
+}
+
+/**
+ * Stop a running prep and charge what it cost.
+ *
+ * No `speakerId`: whose prep this is was decided at prep start and written on
+ * the segment, so there is nothing for a caller to name and nothing for a
+ * caller to steer. That is the lesson of migration 20261203000622 — the old
+ * pair took a caller-supplied speaker id and debited it, so a moderator who
+ * reloaded mid-prep debited the wrong pool.
+ *
+ * The segment stays `upcoming`. Starting it is a separate call.
+ */
+export async function endPrep(args: {
+  debateId: string; segmentId: string; callerUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.end_prep($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.callerUserId],
+  );
+  if (rows.length === 0) throw new Error('end_prep returned no rows');
+  return rows[0];
+}
+
+/**
+ * Stop a running segment's clock because something outside the debate broke
+ * it — a barking dog, a dead microphone. **Pause costs nobody anything**: it
+ * charges no pool, no bonus and no counter, which is the whole reason it is a
+ * separate act from prep (prep is thinking time and is charged to the seat
+ * that takes it).
+ *
+ * `paused` means exactly this and nothing else. The RPC snapshots the time left
+ * into `paused_remaining_seconds` and clears `end_time`; it is moderator-only,
+ * enforced in the SQL because `getPool()` bypasses RLS. There is no cap and no
+ * auto-resume: a dead microphone takes as long as it takes.
+ */
+export async function pauseSegment(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.pause_segment($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('pause_segment returned no rows');
+  return rows[0];
+}
+
+/**
+ * Restart a paused segment's clock from where it stopped. The RPC writes a new
+ * `end_time`, so the caller must re-arm the segment's expiry timer.
+ */
+export async function resumeSegment(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.resume_segment($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('resume_segment returned no rows');
   return rows[0];
 }
 

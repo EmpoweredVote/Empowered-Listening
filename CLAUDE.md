@@ -94,6 +94,13 @@ name the host anywhere else.
 (32 min), plus `LD_PREP_TIME_SECONDS` of 4 minutes. Do not re-derive the schedule anywhere else;
 display names are looked up from `LD_SEGMENTS`, not stored per row.
 
+**The gap between segments is a per-debate setting**, `listening.debates.between_segments`,
+typed as `BetweenSegments` in the same module. `none` — the server starts the next segment the
+moment one ends (`advanceToNextSegment`, `lib/debate/end-segment-flow.ts`). `moderator` — the gap
+lasts as long as the moderator takes. `prep` — the speaker whose turn is next may first claim
+prep from their own pool. The moderator's Start is available under all three, so the advance
+under `none` is a convenience and never the only way forward.
+
 **Timers are server-authoritative.** Clients render, they never enforce. The target is under
 200ms variance across connected clients, and the 4-state visual (normal / warning / red_mode /
 expired) must look identical on every surface.
@@ -170,13 +177,25 @@ fails at verify time, not at boot.
   🔴 **Anything that stops a segment's clock must charge through
   `listening.charge_segment_overrun`.** Three things do: `end_segment`,
   `start_segment` (which completes any still-active segment inline), and
-  `start_prep_time` (prep taken after the buzzer froze the clock and handed the
-  pool back unspent, giving a second full bonus window). `repeat_segment` is the
-  inverse and refunds. The charge is on the transition out of `active` and
-  `bonus_seconds_used` accumulates rather than being assigned, so one take can be
-  charged twice and a repeat still refunds the whole of what it cost. The
-  invariant is `bonus_time_seconds + SUM(bonus_seconds_used) = 60`; a fourth path
-  that stops a clock without charging breaks it silently.
+  `pause_segment`. That third slot used to name `start_prep_time`, which no
+  longer exists; `pause_segment` took it because a reviewer caught it stopping
+  a clock for free — the "fourth path" this note warns about, found in the wild.
+  `repeat_segment` is the inverse and refunds, and `resume_segment` charges
+  nothing because the pause already settled the overrun. The charge is on the
+  transition out of `active` and `bonus_seconds_used` accumulates rather than
+  being assigned, so one take can be charged twice and a repeat still refunds
+  the whole of what it cost. A fifth path that stops a clock without charging
+  breaks the invariant silently — and there are now two of them, because prep
+  spends the bonus pool once its own pool is gone:
+
+      bonus_time_seconds + SUM(bonus_seconds_used) + SUM(prep_bonus_seconds_used) = 60
+      prep_time_seconds  + SUM(prep_pool_seconds_used)                            = 240
+
+  `listening.charge_prep` is to prep what `charge_segment_overrun` is to a
+  segment: the one place either pool is debited. Prep is taken *between*
+  segments and never mid-speech, so it stops no running clock; what ends it is
+  `end_prep`, `start_segment` (`I'm ready`) and `repeat_segment`, and all three
+  charge through it.
 - ✅ **`/moderator/*` is gated in the layout — not in middleware, and it cannot be.** This app
   holds its JWT in page memory and sends it as a bearer header, and the sign-in cookie belongs
   to the accounts API's domain, so `middleware.ts`, which sees only this app's cookies and

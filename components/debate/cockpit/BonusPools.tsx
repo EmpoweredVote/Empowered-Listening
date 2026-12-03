@@ -5,6 +5,12 @@ const ROLE_LABEL: Record<BonusPool['role'], string> = {
   negative: 'Negative',
 };
 
+/** `m:ss`, floored and clamped — the format the deleted prep controls used. */
+function formatPool(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
+}
+
 /**
  * Both bonus pools, for everyone. Presentational only: it takes `pools` and
  * renders them. It reads no store and runs no interval — the cockpit shell owns
@@ -15,6 +21,19 @@ const ROLE_LABEL: Record<BonusPool['role'], string> = {
  * to know the pool is gone, not that the readout is. Muted wins over draining —
  * between the pool reaching zero and the server ending the segment the clock is
  * still "on" that pool, and that moment must not read as the loudest state.
+ *
+ * 🔴 **Each box carries two numbers: the bonus pool and the prep pool.** The
+ * prep reading is the one the deleted `PrepControls` used to hold, and nothing
+ * replaced it — so for a while a moderator could not see how much prep either
+ * debater had left, a debater could never see their opponent's, and nobody
+ * could see their own during a segment. In Lincoln-Douglas, what the other
+ * side has left to think with is part of deciding how to spend your own.
+ *
+ * It sits on the bonus reading's own baseline rather than on a line of its
+ * own. This row is fixed chrome above the stage; a line that comes and goes
+ * moves the rail and the clock mid-segment, and no test in this repo can see
+ * that (see `scripts/measure-cockpit/`). For the same reason it is always
+ * rendered, never conditional on there being prep left.
  */
 export function BonusPools({
   pools,
@@ -54,8 +73,19 @@ export function BonusPools({
                 {label}
                 {mine && <span className="ml-1 font-semibold">(You)</span>}
               </span>
-              <span className="font-mono tabular-nums">
-                {mm}:{ss}
+              {/* `shrink-0`, so the name truncates before either number does.
+                  Prep first, bonus last: the bonus reading is the one that
+                  moves, and it keeps the right-hand edge it has always had. */}
+              <span className="flex shrink-0 items-baseline gap-2">
+                <span
+                  data-prep-remaining
+                  className="font-mono text-[10px] uppercase tracking-wide tabular-nums opacity-70"
+                >
+                  Prep {formatPool(pool.prepSeconds)}
+                </span>
+                <span data-bonus-remaining className="font-mono tabular-nums">
+                  {mm}:{ss}
+                </span>
               </span>
             </div>
             {pool.draining && !spent && (

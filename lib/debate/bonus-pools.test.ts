@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { bonusPools } from './bonus-pools';
 
 const SPEAKERS = [
-  { id: 'a', role: 'affirmative', display_name: 'Chris', bonus_time_seconds: 38 },
-  { id: 'n', role: 'negative', display_name: 'Andrews', bonus_time_seconds: 22 },
-  { id: 'm', role: 'moderator', display_name: 'Krishna', bonus_time_seconds: 0 },
+  { id: 'a', role: 'affirmative', display_name: 'Chris', bonus_time_seconds: 38, prep_time_seconds: 185 },
+  { id: 'n', role: 'negative', display_name: 'Andrews', bonus_time_seconds: 22, prep_time_seconds: 240 },
+  { id: 'm', role: 'moderator', display_name: 'Krishna', bonus_time_seconds: 0, prep_time_seconds: 0 },
 ];
 const END = '2026-12-02T12:00:00.000Z';
 const endMs = Date.parse(END);
@@ -64,5 +64,21 @@ describe('bonusPools', () => {
   it('includes a seat nobody has claimed', () => {
     const unclaimed = [SPEAKERS[0], { ...SPEAKERS[1], display_name: '' }];
     expect(bonusPools({ speakers: unclaimed, activeSegment: null, nowMs: endMs })).toHaveLength(2);
+  });
+
+  /**
+   * The prep pool rides along so the row can show both numbers from one prop.
+   * It is carried, never derived: the server debits it when the prep ends, so
+   * what is stored is what is left — and nothing here drains it, including
+   * while the bonus pool next to it is draining.
+   */
+  it('carries each debater\'s prep pool through untouched', () => {
+    const pools = bonusPools({
+      speakers: SPEAKERS,
+      activeSegment: { speaker_id: 'a', status: 'active', end_time: END },
+      nowMs: endMs + 10_000,
+    });
+    expect(pools[0]).toMatchObject({ draining: true, prepSeconds: 185 });
+    expect(pools[1]).toMatchObject({ draining: false, prepSeconds: 240 });
   });
 });

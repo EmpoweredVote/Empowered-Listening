@@ -173,18 +173,15 @@ const SOURCE_INVARIANTS = [
   },
   {
     file: 'components/debate/cockpit/BonusPools.tsx',
-    tokens: [{ re: /\bflex-1\b/g, count: 1, is: 'the two pools sharing the row evenly' }],
+    tokens: [
+      { re: /\bflex-1\b/g, count: 1, is: 'the two pools sharing the row evenly' },
+      { re: /\bshrink-0\b/g, count: 1, is: 'the prep + bonus numbers keeping their width, so the name truncates first' },
+    ],
     why:
       'The pools row is two equal columns under the rail. Its height is what the `errors` state measures ' +
-      "the draining line against, and the stage absorbs whatever this row's height is.",
-  },
-  {
-    file: 'components/debate/cockpit/PrepControls.tsx',
-    tokens: [{ re: /\bh-7\b/g, count: 1, is: "the prep row's fixed height" }],
-    why:
-      'The prep row is a fixed height, so its buttons, its owner label and its failure line all sit in space ' +
-      'that was already reserved and cost the header nothing. The measured 15px the `errors` state adds is ' +
-      'the slot\'s failure line alone, on this assumption.',
+      "the draining line against, and the stage absorbs whatever this row's height is. Each box carries two " +
+      'readings — the prep pool and the bonus pool — on one baseline; lose the `shrink-0` on that pair and a ' +
+      'long name pushes a number onto a second line, growing the row and moving everything under it.',
   },
   {
     file: 'components/debate/cockpit/EndDebateControl.tsx',
@@ -340,7 +337,11 @@ function compiledStylesheets() {
   }
   const text = readFileSync(manifest, 'utf8');
   const ordered = [];
-  for (const m of text.matchAll(/static\/chunks\/[a-z0-9]+\.css/g)) {
+  // `[\w-]`, not `[a-z0-9]`: the chunk name is a content hash and can carry
+  // `_` and `-`. It did on 2026-12-03 (`1v_deyru7m_-l.css`), and the narrower
+  // class silently matched one sheet of two — which reads here as "a third
+  // sheet is served", the one message that cannot be true.
+  for (const m of text.matchAll(/static\/chunks\/[\w-]+\.css/g)) {
     if (!ordered.includes(m[0])) ordered.push(m[0]);
   }
   if (ordered.length !== 2) {

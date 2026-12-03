@@ -42,6 +42,7 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
     ),
   );
   const speakers = useDebateStore(s => s.speakers);
+  const debateStatus = useDebateStore(s => s.debate?.status ?? null);
 
   // 1-Hz tick drives progress fill on the active segment.  "now" lives in state
   // so render stays pure (no clock read in render).  serverNow() so the fill
@@ -64,6 +65,23 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
   } else if (activeSegment && activeSegment.status === 'paused') {
     // Paused — show elapsed up to paused point (no animation)
     progressPct = 50; // static midpoint indicator; actual remaining is in paused_remaining_seconds
+  }
+
+  // Prep is running when a segment is still `upcoming` and has a start stamp.
+  // `prep_speaker_id` only says whose seat it is. A `paused` segment is never
+  // prep: that is the moderator's Pause, which costs nobody anything.
+  const prepSegment = segments.find(s => s.status === 'upcoming' && s.prep_started_at !== null) ?? null;
+  let prepNote: string | null = null;
+  if (prepSegment) {
+    const owner = prepSegment.prep_speaker_id ? speakers[prepSegment.prep_speaker_id] : undefined;
+    // The charge is only booked when prep ends, so the budget on the speaker
+    // row is still whole: pool first, then bonus, less what has run so far.
+    const elapsedS = Math.max(0, (now - new Date(prepSegment.prep_started_at as string).getTime()) / 1000);
+    const budgetS = owner ? owner.prep_time_seconds + owner.bonus_time_seconds : 0;
+    const leftS = Math.max(0, Math.ceil(budgetS - elapsedS));
+    const side = owner ? owner.role.charAt(0).toUpperCase() + owner.role.slice(1) : '';
+    const who = owner ? `${owner.display_name} (${side})` : 'A debater';
+    prepNote = `${who} is using prep time · ${Math.floor(leftS / 60)}:${String(leftS % 60).padStart(2, '0')} left`;
   }
 
   // Determine active speaker display name
@@ -181,13 +199,19 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
               </>
             )}
             {activeSegment.status === 'paused' && (
-              <span className="ml-1 text-amber-400">(Prep Time)</span>
+              <span className="ml-1 text-amber-400" data-paused-status>(Paused)</span>
             )}
           </span>
+        ) : prepNote ? (
+          <span className="text-amber-400" data-prep-status>{prepNote}</span>
         ) : segments.length === 0 ? (
           <span>Waiting for debate to begin...</span>
-        ) : (
+        ) : debateStatus === 'completed' || segments.every(s => s.status === 'completed') ? (
           <span>Debate complete</span>
+        ) : (
+          // Nothing active and no prep claimed, but the debate is not over: the
+          // gap between segments, or a live debate before its first one.
+          <span data-between-status>Waiting for the next segment to begin...</span>
         )}
       </div>
     </div>

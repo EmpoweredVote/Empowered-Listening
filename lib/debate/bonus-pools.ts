@@ -34,6 +34,17 @@ export interface BonusPool {
   remainingSeconds: number;
   /** This pool is the one the clock is eating. */
   draining: boolean;
+  /**
+   * `debate_speakers.prep_time_seconds` — what is left of this debater's prep
+   * budget, straight off the row.
+   *
+   * Not derived and never drained here: the server debits the pool when the
+   * prep ends (`listening.charge_prep`), not while it runs, so the stored
+   * number *is* what is left until then. The countdown during a running prep
+   * is `CockpitShell`'s, and it counts the pool and the bonus together as one
+   * budget, which is a different question from how much pool remains.
+   */
+  prepSeconds: number;
 }
 
 interface SpeakerInput {
@@ -41,6 +52,7 @@ interface SpeakerInput {
   role: string;
   display_name: string;
   bonus_time_seconds: number;
+  prep_time_seconds: number;
 }
 
 interface ActiveSegmentInput {
@@ -85,6 +97,7 @@ export function bonusPools(input: {
       poolSeconds,
       remainingSeconds,
       draining,
+      prepSeconds: speaker.prep_time_seconds,
     });
   }
   return pools;

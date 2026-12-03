@@ -9,7 +9,7 @@ import { startSegment, repeatSegment } from '@/lib/debate/transitions';
 import { applySegmentMicPermissions } from '@/lib/debate/mic-control';
 import { performSegmentEnd } from '@/lib/debate/end-segment-flow';
 import { canEndSegment } from '@/lib/debate/end-segment-authz';
-import { scheduleSegmentExpiry, cancelSegmentExpiry } from '@/lib/debate/expiry-registry';
+import { scheduleSegmentExpiry, cancelSegmentExpiry, cancelPrepForceEnd } from '@/lib/debate/expiry-registry';
 import { getPool } from '@/lib/db/pool';
 import { activeWorkers } from '@/lib/transcription/registry';
 import { TranscriptionWorker } from '@/lib/transcription/worker';
@@ -77,6 +77,55 @@ async function mayEndSegment(
   return hasModeratorRole(callerUserId);
 }
 
+/**
+ * May this caller start this segment? The route's half of `I'm ready`.
+ *
+ * Two ways in, and either is enough:
+ *
+ *  - they hold the `listening_moderator` role, which is the clause this route
+ *    has always had and is tried first, so widening cannot narrow it;
+ *  - or a prep is running for *this* segment and they hold the seat it
+ *    belongs to.
+ *
+ * 🔴 **This mirrors a widening that already happened in SQL.**
+ * `listening.start_segment` authorises `ds.role = 'moderator' OR ds.id =
+ * (SELECT prep_speaker_id … WHERE prep_started_at IS NOT NULL)`, and it
+ * charges the prep itself — which is why `I'm ready` is one call rather than
+ * an `end_prep` followed by a start: ending the prep first clears
+ * `prep_speaker_id`, and the start that followed would refuse the very person
+ * who pressed the button. Left unwidened here, the early refusal answered 403
+ * before the RPC was ever reached, and the SQL's widening was unreachable.
+ *
+ * As with `mayEndSegment`, this is an early refusal and not the gate: the pool
+ * connects as `postgres` and bypasses RLS, so the `RAISE EXCEPTION` in the
+ * function is what binds. If the two ever disagree, the SQL wins.
+ *
+ * The seat is matched through `prep_speaker_id` rather than by looking for any
+ * seat this account holds: one account can hold two seats, and only the one
+ * the prep belongs to may end it by starting the turn.
+ */
+async function mayStartSegment(
+  debateId: string,
+  segmentId: string,
+  callerUserId: string,
+): Promise<boolean> {
+  if (await hasModeratorRole(callerUserId)) return true;
+
+  const { rows } = await getPool().query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+         FROM listening.debate_segments seg
+         JOIN listening.debate_speakers ds ON ds.id = seg.prep_speaker_id
+        WHERE seg.id = $1
+          AND seg.debate_id = $2
+          AND seg.prep_started_at IS NOT NULL
+          AND ds.user_id = $3
+     ) AS ok`,
+    [segmentId, debateId, callerUserId],
+  );
+  return rows[0]?.ok === true;
+}
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ debateId: string; segmentId: string }> },
@@ -108,10 +157,11 @@ export async function POST(
 
   // Authorisation.
   //
-  // `start` and `repeat` are unchanged — the moderator's alone, decided by the
-  // same `hasModeratorRole` read against the same verified id, answering the
-  // same 403, that `requireModeratorFromRequest` performed here before. Only
-  // `end` is widened (#136), and only to the seat whose segment it is.
+  // `repeat` is unchanged — the moderator's alone, decided by the same
+  // `hasModeratorRole` read against the same verified id, answering the same
+  // 403, that `requireModeratorFromRequest` performed here before. `end` is
+  // widened to the seat whose segment it is (#136), and `start` to the owner
+  // of a prep running for that segment, which is what `I'm ready` presses.
   //
   // The 403 below must not be confused with the 401 above: a bad token is not
   // an unauthorised one, and the two are answered on separate paths.
@@ -119,18 +169,40 @@ export async function POST(
     if (!(await mayEndSegment(debateId, segmentId, callerUserId))) {
       return NextResponse.json({ error: 'Not authorized to end this segment' }, { status: 403 });
     }
+  } else if (action === 'start') {
+    if (!(await mayStartSegment(debateId, segmentId, callerUserId))) {
+      // 🔴 Not "Missing listening_moderator role". Since `I'm ready` this
+      // refusal reaches debaters as often as strangers — the prep ended a beat
+      // before the press landed — and it renders in a red alert on their rail.
+      // Telling a debater they are missing a moderator role is false about
+      // their own account; the `end` branch above already says the true thing.
+      return NextResponse.json({ error: 'Not authorized to start this segment' }, { status: 403 });
+    }
   } else if (!(await hasModeratorRole(callerUserId))) {
     return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });
   }
 
-  // Resolve allocated_seconds for the segment — needed for start / repeat
+  // Resolve allocated_seconds for the segment — needed for start / repeat —
+  // and, in the same round trip, every segment of this debate carrying a
+  // running prep.
+  //
+  // 🔴 The prep list has to be read *before* the RPC, because the RPC is what
+  // clears `prep_started_at`: afterwards there is nothing left to find and the
+  // force-end timer for a prep that is over stays armed. `start_segment`
+  // charges the prep on the segment it starts; `repeat_segment` charges every
+  // prep in the debate, which is why this is a list rather than one id.
   const pool = getPool();
-  const { rows } = await pool.query<{ allocated_seconds: number }>(
-    `SELECT allocated_seconds FROM listening.debate_segments WHERE id = $1 AND debate_id = $2`,
+  const { rows } = await pool.query<{ allocated_seconds: number; prepping: string[] | null }>(
+    `SELECT s.allocated_seconds,
+            (SELECT array_agg(p.id) FROM listening.debate_segments p
+              WHERE p.debate_id = $2 AND p.prep_started_at IS NOT NULL) AS prepping
+       FROM listening.debate_segments s
+      WHERE s.id = $1 AND s.debate_id = $2`,
     [segmentId, debateId],
   );
   if (rows.length === 0) return NextResponse.json({ error: 'Segment not found' }, { status: 404 });
   const durationSeconds = rows[0].allocated_seconds;
+  const preppingSegmentIds = rows[0].prepping ?? [];
 
   try {
     if (action === 'start') {
@@ -146,6 +218,11 @@ export async function POST(
         [debateId],
       );
       const segment = await startSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
+      // `start_segment` charged and cleared this segment's prep, so whatever
+      // was watching it has nothing left to watch. Cancelled after the RPC,
+      // never before: a start that failed leaves the prep running, and the
+      // force-end is the only thing that will ever stop it.
+      cancelPrepForceEnd(segmentId);
       await applySegmentMicPermissions(debateId, segmentId);
 
       // Server-authoritative expiry. The moderator's tab no longer drives this.
@@ -288,6 +365,10 @@ export async function POST(
 
     // 'repeat' — full reset of the segment timer + clear bonus used; re-apply mic permissions
     const segment = await repeatSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
+    // A retake stops every prep in the debate and charges each — ordinarily a
+    // prep on the segment *after* the one being repeated, which is why this
+    // releases the list read above rather than this segment's own timer.
+    for (const prepSegmentId of preppingSegmentIds) cancelPrepForceEnd(prepSegmentId);
     await applySegmentMicPermissions(debateId, segmentId);
     // repeat resets end_time, so the old deadline is wrong — re-arm from the
     // new one before telling anyone the clock is running again.

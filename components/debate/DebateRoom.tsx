@@ -91,6 +91,11 @@ function InnerRoom({
   const { userId, userRole, token } = useUserRole();
 
   const debateStatus = useDebateStore(s => s.debate?.status ?? 'scheduled');
+  // Before the snapshot lands there is no debate row, and the safe reading is
+  // the one that offers nothing: a prep control rendered on a debate that
+  // turns out not to run prep would be refused by `listening.start_prep`
+  // anyway, and offering it is worse than waiting a beat for the truth.
+  const betweenSegments = useDebateStore(s => s.debate?.between_segments ?? 'moderator');
   const storeSpeakers = useDebateStore(s => s.speakers);
   const storeSegments = useDebateStore(s => s.segments);
   const activeSegment = useDebateStore(s => s.getActiveSegment());
@@ -125,8 +130,8 @@ function InnerRoom({
     displayName: s.displayName,
   }));
 
-  // What the header's advance control offers — Start, End or nothing, plus
-  // Repeat for the moderator.
+  // What the rail's advance control offers — Start, End, Take prep, I'm ready
+  // or nothing, plus Repeat, Give prep and Pause for the moderator.
   //
   // 🔴 Decided here rather than in the shell because it needs `userId`, and
   // this is the component that has one. The shell reads the store but holds no
@@ -141,6 +146,7 @@ function InnerRoom({
   // only decides whether to render the control.
   const slot = advanceSlot({
     debateStatus,
+    betweenSegments,
     segments: Object.values(storeSegments),
     speakers: Object.values(storeSpeakers),
     userId,
@@ -192,7 +198,6 @@ function InnerRoom({
     <CockpitShell
       debateId={debateId}
       viewerRole={viewerRole}
-      isModerator={isModerator}
       mySpeakerId={mySeat?.id ?? null}
       topic={topic}
       slot={slot}

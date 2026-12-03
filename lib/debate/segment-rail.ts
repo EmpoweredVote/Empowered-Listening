@@ -46,13 +46,17 @@ interface RailSegmentRow {
  *
  * 🔴 **`overran` is `bonus_seconds_used > 0`, not `elapsed > allocated`.** The
  * rail's stated meaning for the red figure is "the difference came out of
- * someone's bonus pool", and those two tests disagree whenever a segment is
- * paused: `start_prep_time` pauses an already-active segment, so up to four
- * minutes of prep sit *inside* `actual_end − actual_start` while the clock is
- * stopped and the pool is untouched. A segment with 90 seconds of prep in it
+ * someone's bonus pool", and those two tests disagree whenever a segment's
+ * clock is stopped: a moderator's Pause sits *inside*
+ * `actual_end − actual_start` while the clock is stopped and no pool is
+ * touched, and a pause is unbounded. A segment with 90 seconds of pause in it
  * read as 90 seconds over, in bold red, beside a pool readout correctly showing
  * nothing spent. The elapsed figure stays wall-clock — that is what it says it
  * is — and only the emphasis moves to the thing it claims to mean.
+ *
+ * (It was mid-speech prep that first made the two disagree, through
+ * `start_prep_time`. That is gone; Pause inherited both the job and this
+ * hazard, which is why the rule rather than the comment is what mattered.)
  *
  * `bonus_seconds_used` accumulates rather than being assigned, and
  * `repeat_segment` hands the whole charge back when a take is discarded, so a

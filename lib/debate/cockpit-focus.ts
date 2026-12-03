@@ -11,8 +11,10 @@
  * sides answer during CX, so the speaker is answering, not writing: the
  * transcript stays open and the notes collapse, whichever side the viewer is on.
  *
- * Prep (`segmentStatus === 'paused'`) opens both panels whatever the segment
- * type, because the speaker is now building their case, not delivering it.
+ * A stopped clock (`segmentStatus === 'paused'` — the moderator pressed Pause)
+ * opens both panels whatever the segment type, because nobody is delivering a
+ * speech while it is stopped. Prep needs no rule of its own: it runs between
+ * segments, with no segment active at all, which is already both-open.
  *
  * ## Overrides and staleness
  *
@@ -21,10 +23,10 @@
  * active segment id and its status together. The override applies only while
  * that key still matches the current phase.
  *
- * 🔴 Prep counts as a change of phase even though the segment id does not move.
- * Someone who collapsed their notes to concentrate should get them back when
- * prep begins, so an override made while speaking must not survive into prep.
- * The same holds when prep ends and the segment goes active again.
+ * 🔴 A pause counts as a change of phase even though the segment id does not
+ * move. Someone who collapsed their notes to concentrate should get them back
+ * when the room stops, so an override made while speaking must not survive
+ * into the pause — nor the pause's back into the speech when it resumes.
  *
  * Staleness is decided here, by comparison, rather than by clearing state in
  * the shell. That keeps this function pure, and it means a reload with no
@@ -69,7 +71,7 @@ const TRANSCRIPT_ONLY: PanelState = { transcript: true, notes: false };
  * The panels the viewer should see before any manual choice is applied.
  *
  * Only an `active` segment is a speaking phase. Anything else (no segment,
- * prep, or a segment that is upcoming or completed) leaves the panels open.
+ * a pause, or a segment that is upcoming or completed) leaves the panels open.
  */
 function defaultPanels(input: CockpitFocusInput): PanelState {
   // A moderator never holds the floor, so nothing should ever recede.

@@ -22,7 +22,7 @@ export async function GET(
   const pool = getPool();
 
   const debate = await pool.query(
-    `SELECT id, status, livekit_room_name
+    `SELECT id, status, livekit_room_name, between_segments
      FROM listening.debates
      WHERE id = $1 AND status IN ('live', 'completed')`,
     [debateId],
@@ -34,10 +34,14 @@ export async function GET(
 
   const [segments, speakers] = await Promise.all([
     pool.query(
+      // Observers see prep. A broadcast that goes silent for ninety seconds
+      // with no explanation is worse than one that says whose prep is running,
+      // and this route is the only thing an observer reads.
       `SELECT id, debate_id, segment_type, speaker_id, sequence_order, allocated_seconds,
               bonus_seconds_used, actual_start, actual_end, status,
               end_time, prep_time_end_time, paused_remaining_seconds,
-              prep_speaker_id
+              prep_speaker_id, prep_started_at,
+              prep_pool_seconds_used, prep_bonus_seconds_used
        FROM listening.debate_segments
        WHERE debate_id = $1
        ORDER BY sequence_order`,

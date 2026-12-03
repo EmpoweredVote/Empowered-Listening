@@ -128,6 +128,9 @@ function completedSegment(): DebateSegmentRow {
     prep_time_end_time: null,
     paused_remaining_seconds: null,
     prep_speaker_id: null,
+    prep_started_at: null,
+    prep_pool_seconds_used: 0,
+    prep_bonus_seconds_used: 0,
   };
 }
 
@@ -161,7 +164,7 @@ function seed(args: {
   segments?: DebateSegmentRow[];
 }) {
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1' },
+    debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1', between_segments: 'prep' },
     segments: Object.fromEntries((args.segments ?? []).map(s => [s.id, s])),
     speakers: Object.fromEntries(STORE_SPEAKERS.map(s => [s.id, s])),
     snapshotError: null,

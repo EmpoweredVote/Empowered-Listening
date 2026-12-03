@@ -25,7 +25,7 @@ describe('resolveCockpitPanels', () => {
       .toEqual({ transcript: true, notes: false });
   });
 
-  it('opens both during prep', () => {
+  it('opens both while the moderator has the clock paused', () => {
     expect(resolveCockpitPanels({ ...base, segmentType: 'affirmative_rebuttal_1', segmentStatus: 'paused' }))
       .toEqual({ transcript: true, notes: true });
   });
@@ -60,10 +60,10 @@ describe('resolveCockpitPanels', () => {
   });
 
   /**
-   * Prep is a phase change even though the segment id has not moved. Someone
-   * who collapsed their notes to concentrate gets them back to write with.
+   * A pause is a phase change even though the segment id has not moved.
+   * Someone who collapsed their notes to concentrate gets them back.
    */
-  it('drops an override from the speaking phase when prep begins', () => {
+  it('drops an override from the speaking phase when the clock stops', () => {
     expect(resolveCockpitPanels({
       ...base,
       segmentType: 'affirmative_constructive',

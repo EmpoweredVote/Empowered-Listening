@@ -14,6 +14,7 @@ const bodySchema = z.object({
   moderatorDisplayName: z.string().trim().min(1).max(80),
   affirmativeName: z.string().trim().min(1).max(80),
   negativeName: z.string().trim().min(1).max(80),
+  betweenSegments: z.enum(['none', 'moderator', 'prep']).optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest) {
       moderatorDisplayName: parsed.data.moderatorDisplayName,
       affirmativeName: parsed.data.affirmativeName,
       negativeName: parsed.data.negativeName,
+      betweenSegments: parsed.data.betweenSegments,
     });
     return NextResponse.json(result, { status: 201 });
   } catch (err) {

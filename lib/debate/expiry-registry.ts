@@ -2,6 +2,8 @@ import 'server-only';
 import { getPool } from '@/lib/db/pool';
 import { performSegmentEnd } from '@/lib/debate/end-segment-flow';
 import { expiryTimestamp } from '@/lib/debate/expiry-time';
+import { endPrep } from '@/lib/debate/transitions';
+import { notifyDebateChanged } from '@/lib/debate/notify';
 
 /**
  * Server-side segment expiry.
@@ -277,6 +279,193 @@ export async function rescheduleActiveSegments(): Promise<number> {
     return rows.length;
   } catch (err) {
     console.error('[expiry] boot re-arm failed:', err);
+    return 0;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Prep force-end
+// ---------------------------------------------------------------------------
+//
+// Prep has no natural end: it stops when the debater says so, or when both
+// their pools are empty. `listening.start_prep` writes the moment both are
+// empty to `prep_time_end_time`, and this arms a timer for it.
+//
+// 🔴 Correctness does not depend on this firing. It is gated by
+// `shouldRunSegmentExpiry`, lives in one process's memory and gives up after
+// `EXPIRY_MAX_ATTEMPTS`. The charge is computed and clamped by
+// `listening.charge_prep` whenever prep ends, by whichever path ends it, so a
+// prep that outlives a deploy is still charged at most what the pools hold.
+// The timer only makes the stop timely. There is deliberately no charging in
+// TypeScript here.
+//
+// A separate Map from `timers`, so one segment can never have one kind of
+// timer cancelled by the other. Retries reuse the expiry constants.
+
+const prepTimers = new Map<string, NodeJS.Timeout>();
+const prepRetryAttempts = new Map<string, number>();
+
+/** Cancel any pending prep force-end for a segment. Safe to call when none exists. */
+export function cancelPrepForceEnd(segmentId: string): void {
+  const existing = prepTimers.get(segmentId);
+  if (existing) {
+    clearTimeout(existing);
+    prepTimers.delete(segmentId);
+  }
+  prepRetryAttempts.delete(segmentId);
+}
+
+/** How many prep timers are pending — for tests. */
+export function pendingPrepCount(): number {
+  return prepTimers.size;
+}
+
+/**
+ * Schedule (or re-schedule) the force-end of the prep running before a segment.
+ *
+ * Reads the reader rule: a prep is running when the segment is `upcoming` and
+ * `prep_started_at` is set. Anything else arms nothing.
+ */
+export async function schedulePrepForceEnd(debateId: string, segmentId: string): Promise<void> {
+  cancelPrepForceEnd(segmentId);
+
+  const pool = getPool();
+  const { rows } = await pool.query<{
+    status: string;
+    prep_started_at: string | null;
+    prep_time_end_time: string | null;
+  }>(
+    `SELECT status, prep_started_at, prep_time_end_time
+       FROM listening.debate_segments
+      WHERE id = $1 AND debate_id = $2`,
+    [segmentId, debateId],
+  );
+  if (rows.length === 0) return;
+
+  const row = rows[0];
+  if (row.status !== 'upcoming' || !row.prep_started_at) return;
+  if (!row.prep_time_end_time) return;
+
+  const floorMs = new Date(row.prep_time_end_time).getTime();
+  if (Number.isNaN(floorMs)) return;
+
+  // A process that was down past the floor fires immediately rather than
+  // scheduling into the past.
+  const delayMs = Math.max(0, floorMs - Date.now());
+
+  // Cancel immediately before arming, in one synchronous block with the arm —
+  // see scheduleSegmentExpiry: the read above is an await, so two concurrent
+  // calls can both pass the first cancel and the second `set` orphans the first.
+  cancelPrepForceEnd(segmentId);
+  armPrepTimer(debateId, segmentId, delayMs);
+}
+
+function armPrepTimer(debateId: string, segmentId: string, delayMs: number): void {
+  const timer = setTimeout(() => {
+    prepTimers.delete(segmentId);
+    void forceEndPrep(debateId, segmentId);
+  }, delayMs);
+
+  // Do not hold the event loop open on this timer alone.
+  timer.unref?.();
+  prepTimers.set(segmentId, timer);
+}
+
+function schedulePrepRetry(debateId: string, segmentId: string): void {
+  const attempts = (prepRetryAttempts.get(segmentId) ?? 0) + 1;
+
+  if (attempts >= EXPIRY_MAX_ATTEMPTS) {
+    prepRetryAttempts.delete(segmentId);
+    console.error(
+      `[expiry] giving up on prep for segment ${segmentId} of debate ${debateId} after ` +
+      `${EXPIRY_MAX_ATTEMPTS} attempts — only the debater, the moderator or starting the ` +
+      `segment will stop it, and the charge is still clamped to the pools when that happens`,
+    );
+    return;
+  }
+
+  cancelPrepForceEnd(segmentId);
+  prepRetryAttempts.set(segmentId, attempts);
+  armPrepTimer(debateId, segmentId, EXPIRY_RETRY_MS);
+}
+
+/**
+ * End a prep on the server's own authority, acting as the moderator the way
+ * `expireSegment` does. `end_prep` reads whose prep it is from the segment, so
+ * nothing is named here beyond the caller.
+ */
+async function forceEndPrep(debateId: string, segmentId: string): Promise<void> {
+  try {
+    const pool = getPool();
+
+    // Re-read: the debater may have ended it, or the segment started, since.
+    const { rows } = await pool.query<{
+      status: string;
+      prep_started_at: string | null;
+      moderator_user_id: string | null;
+    }>(
+      `SELECT s.status, s.prep_started_at,
+              (SELECT ds.user_id FROM listening.debate_speakers ds
+                WHERE ds.debate_id = s.debate_id AND ds.role = 'moderator'
+                LIMIT 1) AS moderator_user_id
+         FROM listening.debate_segments s
+        WHERE s.id = $1 AND s.debate_id = $2`,
+      [segmentId, debateId],
+    );
+    // Outcomes, not failures: nothing to end, or nobody to end it as.
+    if (rows.length === 0 || rows[0].status !== 'upcoming' || !rows[0].prep_started_at) {
+      prepRetryAttempts.delete(segmentId);
+      return;
+    }
+    const moderatorUserId = rows[0].moderator_user_id;
+    if (!moderatorUserId) {
+      prepRetryAttempts.delete(segmentId);
+      console.error('[expiry] no moderator on debate %s — cannot end prep', debateId);
+      return;
+    }
+
+    await endPrep({ debateId, segmentId, callerUserId: moderatorUserId });
+    prepRetryAttempts.delete(segmentId);
+    console.info('[expiry] force-ended prep before segment %s of debate %s', segmentId, debateId);
+
+    // Tell clients the clock is over. A failed broadcast must not retry the
+    // end that already succeeded.
+    await notifyDebateChanged(debateId, 'prep-end').catch(() => {});
+  } catch (err) {
+    console.error('[expiry] failed to end prep for segment %s:', segmentId, err);
+    schedulePrepRetry(debateId, segmentId);
+  }
+}
+
+/**
+ * Re-arm a force-end for every prep still running. Called at boot beside
+ * `rescheduleActiveSegments`, for the same reason: a restart drops the timers.
+ *
+ * Filtered on `d.status = 'live'` like its sibling, so it stays at most one
+ * row per live debate and never a scan of segments (ev-cto decision 0038).
+ */
+export async function reschedulePendingPreps(): Promise<number> {
+  try {
+    const pool = getPool();
+    const { rows } = await pool.query<{ id: string; debate_id: string }>(
+      `SELECT s.id, s.debate_id
+         FROM listening.debate_segments s
+         JOIN listening.debates d ON d.id = s.debate_id
+        WHERE s.status = 'upcoming'
+          AND d.status = 'live'
+          AND s.prep_started_at IS NOT NULL`,
+    );
+
+    for (const row of rows) {
+      await schedulePrepForceEnd(row.debate_id, row.id);
+    }
+
+    if (rows.length > 0) {
+      console.info('[expiry] re-armed %d prep timer(s) after boot', rows.length);
+    }
+    return rows.length;
+  } catch (err) {
+    console.error('[expiry] boot re-arm of prep failed:', err);
     return 0;
   }
 }

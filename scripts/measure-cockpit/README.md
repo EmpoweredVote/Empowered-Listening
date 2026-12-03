@@ -50,6 +50,11 @@ A run without a build fails with a message saying so. The runner also refuses to
 if the second sheet does not define `.lk-room-container`, because then the ordering it is
 supposed to be testing has changed.
 
+🔴 **A chunk name is a content hash and can contain `_` and `-`.** The pattern that reads them
+out of the manifest was `[a-z0-9]+`, which on 2026-12-03 matched one sheet of two and refused
+the run with *"found 1"* — a message that reads as "a third sheet is served", the one thing it
+cannot mean. Widened to `[\w-]+`. A rig that refuses to run is a rig nobody runs.
+
 `--keep` leaves the staged directory in place and prints its path, so you can open
 `fixture.html` from there in a real browser and poke at it. Opening the copy in this repo
 directly gets you an unstyled page, on purpose.
@@ -93,8 +98,7 @@ page grew a piece of fixed chrome, which is exactly what the fixture has to foll
 | `CockpitHeader.tsx` | `shrink-0` ×2, `min-w-0` ×1 | the header taking its own height from the stage; the rail narrowing before the slot does |
 | `SegmentRail.tsx` | `h-4` ×1 | the reserved elapsed line under every box |
 | `AdvanceSlot.tsx` | `min-w-[9rem]` ×1, `shrink-0` ×1 | the slot's reserved width, which every rail-box number assumes |
-| `BonusPools.tsx` | `flex-1` ×1 | the two pools sharing the row evenly |
-| `PrepControls.tsx` | `h-7` ×1 | the reserved prep row — why its failure line costs the header nothing |
+| `BonusPools.tsx` | `flex-1` ×1, `shrink-0` ×1 | the two pools sharing the row evenly; the prep + bonus numbers keeping their width, so a long name truncates rather than pushing a number onto a second line |
 | `EndDebateControl.tsx` | `truncate` ×1 | the status line clipping rather than adding a line to the footer |
 | `CockpitStage.tsx` | `minmax(0,` ×5, `aspect-video` ×1, `max-h-full` ×1 | rows as fractions of the zone, tiles capped against their cells |
 
@@ -117,14 +121,14 @@ by hand.
 after the last build has no rule for it in the sheet, so the fixture renders that one thing
 unstyled and the measurement is silently wrong.
 
-`run.mjs` compares the compiled Tailwind chunk's mtime against the newest mtime among **all nine
+`run.mjs` compares the compiled Tailwind chunk's mtime against the newest mtime among **all eight
 files in the table above**, and refuses to run when the build is older — naming each stale file
 and both timestamps. **To clear it: `npm run build`.** Note that `git checkout` of one of those
 files is enough to trip it, which is correct: the sheet really was compiled from something else.
 
 **Known limit:** mtime can pass when it should not — a `cp -p` restore keeps the old timestamp,
 and an edit made while the build is running lands before the sheet is written. A content hash of
-the nine sources, recorded at build time and compared here, would be the fully correct check.
+the eight sources, recorded at build time and compared here, would be the fully correct check.
 Graded minor, and left for whoever needs it.
 
 ## What the fixture is
@@ -141,11 +145,10 @@ them across:**
 |---|---|
 | `components/debate/DebateRoom.tsx` | the `LiveKitRoom` element and its inline `height: 100dvh` |
 | `components/debate/cockpit/CockpitShell.tsx` | the frame, the three-column grid, the footer |
-| `components/debate/cockpit/CockpitHeader.tsx` | topic + clock, the rail row, the pools row |
+| `components/debate/cockpit/CockpitHeader.tsx` | topic + clock (the prep clock while prep runs), the rail row, the pools row |
 | `components/debate/cockpit/SegmentRail.tsx` | the seven boxes |
 | `components/debate/cockpit/AdvanceSlot.tsx` | the slot, Repeat, the failure line under them |
-| `components/debate/cockpit/BonusPools.tsx` | both pools, and the draining treatment |
-| `components/debate/cockpit/PrepControls.tsx` | the prep buttons and their failure line |
+| `components/debate/cockpit/BonusPools.tsx` | both pools, each with its prep reading beside its bonus reading, and the draining treatment |
 | `components/debate/cockpit/CockpitStage.tsx` | a featured tile over a row of two |
 | `components/debate/cockpit/EndDebateControl.tsx` | the footer controls and the status line |
 
@@ -157,91 +160,65 @@ its container truncate or wrap the way the real one does.
 States (`--state`), all with 200 transcript lines and a mid-debate rail (three done, NC
 running, three upcoming):
 
-- `moderator` — the baseline: End segment + Repeat NC in the slot, both prep buttons, idle
-  End debate.
-- `prep` — prep running for the negative: the big clock is the prep clock, **End prep** in the
-  pools row and **End segment** still in the rail slot.
+- `moderator` — the baseline: End segment + Repeat NC in the slot, and an idle End debate.
+  There is no prep *row*: `PrepControls` is gone, the moderator's prep controls live in the
+  rail slot, and each debater's remaining prep is the second number inside their pool box.
+- `prep` — prep running for the affirmative: the big readout is the prep clock (one
+  countdown of pool + bonus) with whose prep it is beside it, and the rail slot carries the
+  moderator's controls.
 - `errors` — the tallest the header gets: `AdvanceSlot`'s failure under the rail row,
-  `PrepControls`' failure in the pools row, and one pool draining ("using bonus time").
+  and one pool draining ("using bonus time").
 - `ended` — `EndDebateControl` in its terminal success state, with the status line.
-- `debater` — not the moderator: no Repeat, no prep buttons, no End debate.
+- `debater` — not the moderator: no Repeat, no Give prep, no End debate.
 
 ## The numbers
 
-Measured 2026-12-02 on `feat/cockpit-controls` at `904c02e`, Edge 158.0.4370.45 headless, 200 transcript
-lines. Viewports are the real `innerWidth × innerHeight` — `--window-size` is the *window*, and
-headless Edge still subtracts 24×92 of chrome, so `run.mjs` calibrates once and corrects.
+Re-measured 2026-12-03 on `feat/between-segment-prep`, after each debater's remaining prep was
+put back on the pools row. **Every figure below is unchanged from the previous run** — the prep
+reading sits on the bonus reading's baseline inside a group that already reserved the box's
+right-hand edge, so the row gained no height and the slot did not resize. Edge
+158.0.4370.45 headless, 200 transcript lines, after `npm run build`. Viewports are the real
+`innerWidth × innerHeight` — `--window-size` is the *window*, and headless Edge still subtracts
+24×92 of chrome, so `run.mjs` calibrates once and corrects.
 
 ### 1512 × 900
 
 | state | doc height | page scrolls | footer bottom | stage overflows | header | footer | rail box | slot |
 |---|---|---|---|---|---|---|---|---|
-| moderator | 900 | **no** | 896 | **no** (644/644) | 205 | 43 | 174.5 | 190.4 |
-| prep | 900 | **no** | 896 | **no** (644/644) | 205 | 43 | 174.5 | 190.4 |
-| errors | 900 | **no** | 896 | **no** (629/629) | 220 | 43 | 173.9 | 194.5 |
-| ended | 900 | **no** | 896 | **no** (644/644) | 205 | 43 | 174.5 | 190.4 |
-| debater | 900 | **no** | 896 | **no** (654/654) | 205 | 33 | 181.1 | 144 |
+| moderator | 900 | **no** | 896 | **no** (676/676) | 173 | 43 | 166.3 | 247.9 |
+| prep | 900 | **no** | 896 | **no** (676/676) | 173 | 43 | 147.3 | 380.9 |
+| errors | 900 | **no** | 896 | **no** (661/661) | 188 | 43 | 166.3 | 247.9 |
+| ended | 900 | **no** | 896 | **no** (676/676) | 173 | 43 | 166.3 | 247.9 |
+| debater | 900 | **no** | 896 | **no** (686/686) | 173 | 33 | 181.1 | 144 |
 
 ### 1024 × 768
 
 | state | doc height | page scrolls | footer bottom | stage overflows | header | footer | rail box | slot |
 |---|---|---|---|---|---|---|---|---|
-| moderator | 768 | **no** | 764 | **no** (512/512) | 205 | 43 | 104.8 | 190.4 |
-| prep | 768 | **no** | 764 | **no** (512/512) | 205 | 43 | 104.8 | 190.4 |
-| errors | 768 | **no** | 764 | **no** (497/497) | 220 | 43 | 104.2 | 194.5 |
-| ended | 768 | **no** | 764 | **no** (512/512) | 205 | 43 | 104.8 | 190.4 |
-| debater | 768 | **no** | 764 | **no** (522/522) | 205 | 33 | 111.4 | 144 |
+| moderator | 768 | **no** | 764 | **no** (544/544) | 173 | 43 | 96.6 | 247.9 |
+| prep | 768 | **no** | 764 | **no** (544/544) | 173 | 43 | 77.6 | 380.9 |
+| errors | 768 | **no** | 764 | **no** (529/529) | 188 | 43 | 96.6 | 247.9 |
+| ended | 768 | **no** | 764 | **no** (544/544) | 173 | 43 | 96.6 | 247.9 |
+| debater | 768 | **no** | 764 | **no** (554/554) | 173 | 33 | 111.4 | 144 |
 
 Document height equals the viewport in every state at both sizes; the footer's bottom edge is
 4px above it, which is the shell's `border-4`. **The page does not scroll and the stage does
-not overflow anywhere measured.** The design's fourth anti-goal holds.
+not overflow anywhere measured.**
 
 The self-test, for contrast: with `h-screen` instead of the inline height the same fixture
-measures **18676px** against a 900px viewport, with the footer 18672px down.
+measures an 18420px stage against a 900px viewport.
 
 ### What the header costs
 
-The header is 205px in every state but `errors`, which is 220px — `AdvanceSlot`'s failure line
+The header is 173px in every state but `errors`, which is 188px — `AdvanceSlot`'s failure line
 sits in a `flex-col` under the slot and is the only thing in the header that is *not* in
-reserved height, so it adds 15px. `PrepControls`' failure and the draining pool's "using bonus
-time" line both land inside height that was already reserved and cost nothing. The stage
-absorbs the 15px (644 → 629 at 1512, 512 → 497 at 1024).
+reserved height, so it adds 15px. The stage absorbs it (676 → 661 at 1512, 544 → 529 at 1024).
+The prep clock and the *Paused* badge sit in the existing clock row and cost no height.
 
-### The five questions task 7 was asked
-
-1. **Rail boxes at 1024.** 104.8px each (104.2 with the wider error-state slot; 111.4 for a
-   debater, whose slot has no Repeat). The abbreviation is not clipped at any size — `px-3`
-   leaves ~80px for a string whose longest member, `1AR`, needs ~33px at `text-sm` with
-   `tracking-wide`. Checked further down as well: at 872px, the width below which `CockpitShell`
-   says a horizontal scrollbar appears, boxes are 82.5px and still not clipping. Readability is
-   not the constraint here; the elapsed-time line beneath (`6:14`) is the widest thing in the
-   box and also fits.
-2. **`EndDebateControl`'s status line.** "Debate ended. Video stream, recording and
-   transcription released." renders at its full 351px, `clientWidth` = `scrollWidth`, **not
-   truncated at either size.** The footer has 710px of slack at 1512 and 222px at 1024 (content
-   width minus the End controls, the gap, and the 215px shortcut hint). The earlier report of
-   truncation does not reproduce in the success state; what *will* truncate is the `failed`
-   state, whose message is a server-supplied reason of unbounded length — and that is the
-   deliberate `truncate`, so the footer cannot grow.
-3. **Both error states at once.** Measured as the `errors` state above, with a draining pool
-   on top. Header 220px, 15px over baseline, absorbed by the stage. No scroll at either size.
-4. **A debater's footer.** 33px — `py-2` (16) + `border-t` (1) + a 16px line of shortcut hint —
-   against 43px for the moderator's. So the strip costs 33px and saves 10px over a footer that
-   has something in it. Note the matching cost at the other end: `PrepControls` reserves `h-7`
-   (28px) that is entirely empty for a debater, who gets no prep buttons. ~61px of a debater's
-   screen is chrome holding one line of grey hint text.
-5. **Prep: End prep and End segment together.** Both render, neither is clipped. They *do*
-   read as distinct, and not because of the wording: **End segment** is a filled emerald
-   button 32px tall in the rail row (top 70, right edge 920.3 at 1024); **End prep** is a small
-   outlined button 22px tall in the pools row (top 175, right edge 1004). 105px apart
-   vertically, 84px offset horizontally, and different weight.
-
-   The weaker distinction is the one nobody asked about: **End prep sits directly beneath
-   `Repeat NC`**, sharing a right edge to the pixel (1004 at 1024, 1492 at 1512), in the same
-   small outlined treatment, 105px apart. During prep the moderator's two outlined buttons are
-   the retake and the thing that gives the speaker their clock back, in one column. See
-   `prep-1024x768.png` from `--screenshot`. A design question, not a layout defect — reported,
-   not fixed.
+**The tightest the rail gets is the `prep` state at 1024: boxes of 77.6px**, because the
+moderator's slot carries End segment, Repeat and Give prep at once (380.9px). That is below the
+82.5px an earlier measurement found at the narrowest supported width, and the abbreviation is
+still not clipped.
 
 ## Scope
 
