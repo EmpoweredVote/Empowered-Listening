@@ -1,0 +1,122 @@
+'use client';
+
+import { useState } from 'react';
+import { authFetch } from '@/lib/auth/client-session';
+import { useDebateStore } from '@/store/debateStore';
+import {
+  END_DEBATE_IDLE,
+  endDebateView,
+  endFailed,
+  endSucceeded,
+  pressEnd,
+  type EndDebateState,
+  type EndOutcome,
+} from '@/lib/debate/end-debate-state';
+
+/**
+ * Finish and Cancel, in the cockpit footer.
+ *
+ * Ending a debate is what releases the LiveKit egress, the Mux stream and the
+ * transcription worker. Closing the tab does not — one egress ran 6h18m
+ * against an empty room — and the abandon watcher only catches a room that has
+ * emptied, so Cancel is the moderator's only way to stop a debate on purpose.
+ * Both buttons live here for that reason.
+ *
+ * The footer is `shrink-0` chrome, so there is no standing explanatory
+ * paragraph: every pixel it gained would come out of the video. The
+ * `window.confirm` names what is released before anything happens, which is
+ * where that sentence is actually read.
+ *
+ * Timers are server-authoritative and this starts none; it renders and posts.
+ * The state machine is `lib/debate/end-debate-state.ts`, shared with the panel
+ * this replaces: a successful end is terminal, so the control never goes back
+ * to looking untouched (#95).
+ */
+export interface EndDebateControlProps {
+  debateId: string;
+  /** The strict seat match — never `viewerRole`, which falls back to moderator. */
+  isModerator: boolean;
+}
+
+export function EndDebateControl({ debateId, isModerator }: EndDebateControlProps) {
+  const [endState, setEndState] = useState<EndDebateState>(END_DEBATE_IDLE);
+  const debateStatus = useDebateStore(s => s.debate?.status);
+
+  if (!isModerator) return null;
+
+  async function endDebate(outcome: EndOutcome) {
+    // Refused here rather than relying on `disabled`, so a press that lands
+    // before React has re-rendered still cannot reach the route.
+    const next = pressEnd(endState, debateStatus, outcome);
+    if (next === endState) return;
+
+    const verb = outcome === 'completed' ? 'finish' : 'cancel';
+    if (!window.confirm(
+      `This will ${verb} the debate and release the LiveKit egress, the Mux stream and the transcription worker. Continue?`,
+    )) return;
+
+    setEndState(next);
+    try {
+      const res = await authFetch(`/api/debates/${debateId}/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ outcome }),
+      });
+      if (res.ok) {
+        setEndState(s => endSucceeded(s));
+      } else {
+        const reason = await res.text().catch(() => res.statusText);
+        setEndState(s => endFailed(s, reason));
+      }
+    } catch (err) {
+      // A network failure means the teardown may not have run at all, so it
+      // has to read as unfinished rather than as silence.
+      setEndState(s => endFailed(s, err instanceof Error ? err.message : String(err)));
+    }
+  }
+
+  const view = endDebateView(endState, debateStatus);
+
+  return (
+    <div data-end-debate className="flex items-center gap-2">
+      <button
+        type="button"
+        data-end="completed"
+        onClick={() => void endDebate('completed')}
+        disabled={view.disabled}
+        aria-busy={endState.phase === 'ending'}
+        className="shrink-0 rounded bg-slate-700 px-3 py-1 text-xs text-white hover:bg-slate-600 disabled:opacity-50"
+      >
+        {view.finishLabel}
+      </button>
+      <button
+        type="button"
+        data-end="cancelled"
+        onClick={() => void endDebate('cancelled')}
+        disabled={view.disabled}
+        aria-busy={endState.phase === 'ending'}
+        className="shrink-0 rounded border border-red-500 px-3 py-1 text-xs text-red-400 hover:bg-red-950 disabled:opacity-50"
+      >
+        {view.cancelLabel}
+      </button>
+      {/* The acknowledgement the press used to lack. `role="status"` so a
+          screen reader hears it without focus moving. Truncated, not wrapped,
+          so it cannot grow the footer. */}
+      {view.status && (
+        <p
+          role="status"
+          aria-live="polite"
+          className={`min-w-0 truncate text-xs ${
+            view.status.tone === 'error'
+              ? 'font-medium text-red-400'
+              : view.status.tone === 'done'
+                ? 'text-emerald-400'
+                : 'text-slate-400'
+          }`}
+        >
+          {view.status.message}
+        </p>
+      )}
+    </div>
+  );
+}
