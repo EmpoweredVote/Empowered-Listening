@@ -36,9 +36,14 @@ import { startPrep, endPrep } from './transitions';
 // ---------------------------------------------------------------------------
 
 const REPO = path.resolve(__dirname, '../..');
+
+// 🔴 Staging is searched FIRST, because it holds the migration that has not
+// been applied yet and is therefore the newest word on any function it
+// redefines. Searching the applied tree first would read the *previous*
+// `repeat_segment` and score this task's amendment as absent.
 const SOURCES = [
-  path.join(REPO, 'supabase/migrations'),
   path.join(REPO, '.superpowers/sdd/2026-12-03-between-segment-prep'),
+  path.join(REPO, 'supabase/migrations'),
 ];
 
 /** A CREATE (OR REPLACE) of `fn` — a GRANT, REVOKE or DROP naming it is not a definition. */
@@ -62,6 +67,20 @@ function sourceDefining(fn: string): { file: string; sql: string } {
   throw new Error(
     `No SQL source defines listening.${fn}. Looked in:\n  ${SOURCES.join('\n  ')}`,
   );
+}
+
+/**
+ * Whether a function already exists in the applied tree — i.e. whether a
+ * definition of it in the new migration is a replacement or a creation. Only a
+ * creation gets Postgres's default `EXECUTE` grant to PUBLIC, and only a
+ * creation therefore needs a revoke.
+ */
+function alreadyApplied(fn: string): boolean {
+  const dir = path.join(REPO, 'supabase/migrations');
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .some((f) => definitionOf(fn).test(readFileSync(path.join(dir, f), 'utf8')));
 }
 
 /** The migration this task produces, found by the function only it creates. */
@@ -184,10 +203,25 @@ describe('the prep migration', () => {
       expect(body.slice(guard!.index, guard!.index + 300)).toMatch(/RAISE\s+EXCEPTION/i);
     });
 
-    /** Prep is for the gap between segments. A live segment means the gap is not open. */
+    /**
+     * Prep is for the gap between segments; a live segment means the gap is not
+     * open, and without this the owner of the *next* segment's window could
+     * take prep while the current speaker is still talking — mid-speech prep
+     * through the back door.
+     *
+     * Locate the guard, then assert what it does: that it fires on EXISTS and
+     * not on NOT EXISTS, and that firing raises. Merely finding the status list
+     * somewhere in the body would pass on a guard inverted to permit exactly
+     * the case it is written to refuse.
+     */
     it('refuses while a segment is running', () => {
       const body = bodyOf(prepMigration(), 'start_prep');
-      expect(body).toMatch(/status\s+IN\s*\(\s*'active'\s*,\s*'paused'\s*\)/i);
+      const guard = /IF\s+(NOT\s+)?EXISTS\s*\(\s*SELECT[\s\S]{0,300}?status\s+IN\s*\(\s*'active'\s*,\s*'paused'\s*\)[\s\S]{0,100}?\)\s*THEN/i
+        .exec(body);
+      expect(guard, 'start_prep has no guard on a running segment').not.toBeNull();
+      expect(guard![1], 'the guard is inverted: it refuses only when NO segment is running')
+        .toBeUndefined();
+      expect(body.slice(guard!.index, guard!.index + 400)).toMatch(/RAISE\s+EXCEPTION/i);
     });
 
     /** Only the next segment's prep window is open, never a later one's. */
@@ -290,22 +324,62 @@ describe('the prep migration', () => {
     });
   });
 
-  describe('what the migration leaves alone', () => {
+  describe('repeat_segment', () => {
     /**
-     * Review Focus 4. `repeat_segment` refunds `bonus_seconds_used` so a
-     * discarded take costs nothing. It must not refund prep: the thinking
-     * happened and the debater had the benefit of it.
+     * A prep running on segment N is not stopped by a retake of N-1. Without
+     * this the clock runs through the whole re-do and the debater pays for
+     * every second of somebody else's second take — up to their entire pool
+     * and 60 seconds of bonus, with no path by which they get it back.
+     *
+     * The charge comes before the refund, which also keeps every charge's
+     * locks in segment-then-speaker order.
      */
-    it('does not touch repeat_segment', () => {
-      expect(prepMigration()).not.toMatch(/FUNCTION\s+listening\.repeat_segment/i);
+    it('charges a live prep before it refunds anything', () => {
+      const body = bodyOf(prepMigration(), 'repeat_segment');
+
+      const charged = body.search(/listening\.charge_prep\(/i);
+      expect(charged, 'repeat_segment never charges a running prep').toBeGreaterThan(-1);
+
+      // It must find the prep wherever in the debate it is running, not only
+      // on the segment being repeated: the usual case is a retake of N-1 while
+      // the prep for N is live.
+      const scan = body.slice(0, charged);
+      expect(scan).toMatch(/debate_id\s*=\s*p_debate_id[\s\S]*?prep_started_at\s+IS\s+NOT\s+NULL/i);
+
+      const refunded = body.search(/bonus_time_seconds\s*=\s*bonus_time_seconds\s*\+\s*v_refund/i);
+      expect(refunded, 'repeat_segment no longer refunds the overrun').toBeGreaterThan(-1);
+      expect(charged, 'the prep charge must run before the refund').toBeLessThan(refunded);
     });
 
-    /** And the deployed repeat_segment knows nothing of the prep counters. */
-    it('leaves repeat_segment with no knowledge of the prep counters', () => {
-      const body = bodyOf(sourceDefining('repeat_segment').sql, 'repeat_segment');
-      expect(body).not.toMatch(/prep_pool_seconds_used|prep_bonus_seconds_used|prep_started_at/i);
+    /**
+     * Review Focus 4, unchanged by the above. `repeat_segment` refunds
+     * `bonus_seconds_used` so a discarded take costs nothing; it must never
+     * refund prep, because the thinking happened and the debater had the
+     * benefit of it. Charging an elapsed prep on a *different* segment gives
+     * nothing back, so stopping the clock and refunding it are not the same
+     * act — and the counters stay untouched here either way.
+     */
+    it('never touches the prep counters itself', () => {
+      const body = bodyOf(prepMigration(), 'repeat_segment');
+      expect(body).not.toMatch(/prep_pool_seconds_used|prep_bonus_seconds_used/i);
     });
 
+    /** 🔴 Replaced in place: a drop would take the revokes of 20260617000000 with it. */
+    it('is replaced in place, so its revokes survive', () => {
+      const sql = prepMigration();
+      expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+listening\.repeat_segment\s*\(/i);
+      expect(sql).not.toMatch(/DROP\s+FUNCTION[^;]*listening\.repeat_segment/i);
+    });
+
+    /** The moderator's alone, as it has always been. Widening it is nobody's job here. */
+    it('is still the moderator\'s alone', () => {
+      const body = bodyOf(prepMigration(), 'repeat_segment');
+      expect(body).toMatch(/role\s*=\s*'moderator'/i);
+      expect(body).not.toMatch(/prep_speaker_id/i);
+    });
+  });
+
+  describe('what the migration leaves alone', () => {
     /**
      * 🔴 `charge_segment_overrun` stays byte-identical. The invariant
      * `bonus_time_seconds + SUM(bonus_seconds_used) = 60` depends on its three
@@ -337,9 +411,24 @@ describe('the prep migration', () => {
      */
     it('revokes every function it newly creates from PUBLIC, anon and authenticated', () => {
       const sql = prepMigration();
-      const created = [...sql.matchAll(/CREATE\s+FUNCTION\s+listening\.([a-z_]+)\s*\(/gi)]
-        .map((m) => m[1]);
+
+      // 🔴 Not "every CREATE FUNCTION". `CREATE OR REPLACE` on a function that
+      // does not already exist creates it, default PUBLIC grant and all, and a
+      // test that only looked for the bare `CREATE FUNCTION` spelling would
+      // wave exactly that through — the one thing it exists to catch. So: take
+      // every definition, and subtract the ones that are genuinely
+      // replacements, which is a fact about the applied tree, not about how
+      // the statement is spelled.
+      const defined = [...sql.matchAll(
+        /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+listening\.([a-z_]+)\s*\(/gi,
+      )].map((m) => m[1]);
+      const replacing = defined.filter(alreadyApplied);
+      const created = defined.filter((fn) => !alreadyApplied(fn));
+
       expect(created.length, 'the migration creates no new function').toBeGreaterThan(0);
+      // Stated outright so that the partition failing silently is itself a
+      // failure: these two are amended in place and keep the ACLs they have.
+      expect(replacing.sort()).toEqual(['repeat_segment', 'start_segment']);
 
       for (const fn of created) {
         const revokes = [...sql.matchAll(

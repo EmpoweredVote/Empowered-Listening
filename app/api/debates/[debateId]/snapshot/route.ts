@@ -14,11 +14,16 @@ export async function GET(
 
   const pool = getPool();
   const [debate, segments, speakers] = await Promise.all([
-    pool.query(`SELECT id, status, livekit_room_name FROM listening.debates WHERE id = $1`, [debateId]),
+    pool.query(`SELECT id, status, livekit_room_name, between_segments FROM listening.debates WHERE id = $1`, [debateId]),
+    // prep_started_at and the two counters are not optional extras: the store
+    // types them required, and a column that is never selected arrives as
+    // `undefined` rather than null — so `prep_started_at !== null`, the rule
+    // for "prep is running", would be true on every upcoming segment.
     pool.query(`SELECT id, debate_id, segment_type, speaker_id, sequence_order, allocated_seconds,
                        bonus_seconds_used, actual_start, actual_end, status,
                        end_time, prep_time_end_time, paused_remaining_seconds,
-                       prep_speaker_id
+                       prep_speaker_id, prep_started_at,
+                       prep_pool_seconds_used, prep_bonus_seconds_used
                 FROM listening.debate_segments WHERE debate_id = $1 ORDER BY sequence_order`, [debateId]),
     // Ordered so the payload does not hand clients Postgres heap order; see
     // the observer-snapshot route and lib/debate/user-role.ts.
