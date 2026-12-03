@@ -145,7 +145,7 @@ them across:**
 |---|---|
 | `components/debate/DebateRoom.tsx` | the `LiveKitRoom` element and its inline `height: 100dvh` |
 | `components/debate/cockpit/CockpitShell.tsx` | the frame, the three-column grid, the footer |
-| `components/debate/cockpit/CockpitHeader.tsx` | topic + clock (the prep clock while prep runs), the rail row, the pools row |
+| `components/debate/cockpit/CockpitHeader.tsx` | topic + clock (while prep runs, the prep clock and the `Prep ·`/`Bonus ·` label naming the pool it is spending), the rail row, the pools row |
 | `components/debate/cockpit/SegmentRail.tsx` | the seven boxes |
 | `components/debate/cockpit/AdvanceSlot.tsx` | the slot, Repeat, the failure line under them |
 | `components/debate/cockpit/BonusPools.tsx` | both pools, each with its prep reading beside its bonus reading, and the draining treatment |
@@ -163,9 +163,13 @@ running, three upcoming):
 - `moderator` — the baseline: End segment + Repeat NC in the slot, and an idle End debate.
   There is no prep *row*: `PrepControls` is gone, the moderator's prep controls live in the
   rail slot, and each debater's remaining prep is the second number inside their pool box.
-- `prep` — prep running for the affirmative: the big readout is the prep clock (one
-  countdown of pool + bonus) with whose prep it is beside it, and the rail slot carries the
-  moderator's controls.
+- `prep` — prep running for the affirmative: the big readout is the prep clock — the prep
+  pool counting down, which pivots to the bonus pool in red rather than the two being summed
+  — with `Prep · <name>` beside it, and the rail slot carries the moderator's controls.
+  🔴 **Known: this state stages an older slot**, the primary reading `End segment` rather
+  than the `Start <segment>` a moderator actually sees between segments. Left alone
+  deliberately: it is the *wider* of the two, and the point of this state is that
+  `Give prep to <name>` — the longest label the rail can carry — still fits.
 - `errors` — the tallest the header gets: `AdvanceSlot`'s failure under the rail row,
   and one pool draining ("using bonus time").
 - `ended` — `EndDebateControl` in its terminal success state, with the status line.
@@ -173,10 +177,11 @@ running, three upcoming):
 
 ## The numbers
 
-Re-measured 2026-12-03 on `feat/between-segment-prep`, after each debater's remaining prep was
-put back on the pools row. **Every figure below is unchanged from the previous run** — the prep
-reading sits on the bonus reading's baseline inside a group that already reserved the box's
-right-hand edge, so the row gained no height and the slot did not resize. Edge
+Re-measured 2026-12-03 on `fix/prep-and-bonus-are-two-pools`, after the prep clock was split
+into two pools that pivot rather than one summed countdown. **Every figure below is unchanged
+from the previous run** — the pivot changes what the clock and the label *say* and what colour
+they say it in, not how much room either takes: both sit in the clock row the header already
+reserves, and the toned `Take prep` is the same filled button in a different fill. Edge
 158.0.4370.45 headless, 200 transcript lines, after `npm run build`. Viewports are the real
 `innerWidth × innerHeight` — `--window-size` is the *window*, and headless Edge still subtracts
 24×92 of chrome, so `run.mjs` calibrates once and corrects.

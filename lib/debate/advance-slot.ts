@@ -25,6 +25,7 @@
  */
 import type { DebateSegmentRow, DebateSpeakerRow } from '@/store/debateStore';
 import { canEndSegment } from '@/lib/debate/end-segment-authz';
+import { prepStanding, type PrepPool } from '@/lib/debate/prep-charge';
 import { prepWindow } from '@/lib/debate/prep-window';
 import { LD_SEGMENTS, type BetweenSegments } from '@/lib/debate/segments';
 
@@ -46,6 +47,16 @@ export interface SlotAction {
   takeKey: string;
   label: string;
   busyLabel: string;
+  /**
+   * `take_prep` only. Which of the owner's two pools the press would start
+   * spending, so the control can be toned for the cost **before** it is paid
+   * rather than leaving the clock to break the news afterwards.
+   *
+   * 🔴 It comes from `prepStanding`, the one copy of the pivot rule, and so
+   * does the number in `label` — the button and the clock it hands over to
+   * cannot disagree because neither derives the rule for itself.
+   */
+  spending?: PrepPool;
 }
 
 export interface AdvanceSlotInput {
@@ -156,7 +167,7 @@ function pauseKeyFor(segment: DebateSegmentRow): string {
   return `${segment.id}#${segment.status}#${segment.end_time}`;
 }
 
-/** A budget as a debater reads it: `5:00`. Floored at zero. */
+/** A pool as a debater reads it: `4:00`. Floored at zero. */
 function formatBudget(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
@@ -166,15 +177,22 @@ function formatBudget(seconds: number): string {
  * What a prep press can actually spend: the 4-minute prep pool first, then the
  * 60-second bonus pool once that empties.
  *
- * 🔴 **Pool alone is the wrong test in both directions**, and this is the one
- * `listening.start_prep` makes. It refuses only when *both* are empty — "That
- * speaker has no prep time and no bonus time left", a message matching none of
- * the prep route's 409 patterns, so the press comes back 500 and the raw
- * server text lands in the red line under the rail, in a live debate. And a
- * debater whose pool is spent but whose bonus is not may legitimately take
- * prep: the clock rolls straight through into bonus with the red treatment, so
- * the cost is loud rather than silent. Offering `Take prep 0:00` to the second
- * and a working button to neither is the wrong answer twice.
+ * 🔴 **This is the *gate*, and it is the one `listening.start_prep` makes.**
+ * Pool alone is the wrong test in both directions. The RPC refuses only when
+ * *both* are empty — "That speaker has no prep time and no bonus time left", a
+ * message matching none of the prep route's 409 patterns, so the press comes
+ * back 500 and the raw server text lands in the red line under the rail, in a
+ * live debate. And a debater whose pool is spent but whose bonus is not may
+ * legitimately take prep: the clock pivots into bonus with the red treatment,
+ * so the cost is loud rather than silent. A guard stricter or looser than the
+ * server's own refusal reintroduces a bug we already fixed.
+ *
+ * 🔴 **The sum is a gate and never a label.** What the button *says* comes
+ * from `prepStanding`, which reports one pool at a time; the one thing this
+ * total must not do is appear on a surface. The old failure the gate still
+ * prevents is a button reading `Take prep 0:00` on a press that would have
+ * worked, and the pivot prevents it too — an empty pool is already showing
+ * bonus.
  *
  * Each pool is floored on its own, never summed first: a negative pool is an
  * empty pool, never credit against the other. That is `prepCharge`'s rule, and
@@ -307,16 +325,25 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           busyLabel: 'Starting…',
         };
       } else if (prepBudget > 0) {
-        // 🔴 One number, and it is the true one: what the press can spend,
-        // which is also what the prep clock counts down. A debater with 18
-        // bonus seconds and no pool is offered `Take prep 0:18`, not a button
-        // reading `0:00` whose press would have worked.
+        // 🔴 **One pool, not the two added together.** `prepStanding` with no
+        // elapsed time answers the button's question — what a press would
+        // start spending — and the cockpit's prep clock asks the same
+        // function with the elapsed time, so the label is literally the
+        // clock's first reading. A debater with 18 bonus seconds and no pool
+        // is offered `Take prep 0:18` in the bonus tone, not `0:00` and not
+        // `Take prep 1:18`.
+        const standing = prepStanding(
+          0,
+          prepSeat?.prep_time_seconds ?? 0,
+          prepSeat?.bonus_time_seconds ?? 0,
+        );
         action = {
           kind: 'take_prep',
           segmentId: prepSegment.id,
           takeKey: prepKeyFor(prepSegment),
-          label: `Take prep ${formatBudget(prepBudget)}`,
+          label: `Take prep ${formatBudget(standing.remaining)}`,
           busyLabel: 'Starting prep…',
+          spending: standing.spending,
         };
       }
       // Nothing left in either pool: the debate goes back to waiting for the

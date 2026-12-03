@@ -396,22 +396,24 @@ describe('advanceSlot prep', () => {
       kind: 'take_prep',
       segmentId: 'seg-2',
       takeKey: IDLE_KEY,
-      // 🔴 Pool *plus* bonus: 240 + 60. The prep clock counts the two down as
-      // one continuous number, and the press can spend both, so the button
-      // has to say what it can actually spend.
-      label: 'Take prep 5:00',
+      // 🔴 The prep pool alone: 240, not 240 + 60. The two pools are never
+      // summed for display — the clock counts the pool down to zero, pivots,
+      // and counts the bonus down in red — so the button names what the press
+      // will start spending and how much of *that* pool is left.
+      label: 'Take prep 4:00',
       busyLabel: 'Starting prep…',
+      spending: 'pool',
     });
   });
 
-  /** Both pools, as one number, so a debater can see what they are spending. */
-  it('shows the owner the whole budget a press can spend', () => {
+  /** What is left of the pool being spent, never the two added together. */
+  it('shows the owner what is left of the pool the press will spend', () => {
     const spent = speakers.map(s =>
       s.id === NEG.id ? { ...s, prep_time_seconds: 95, bonus_time_seconds: 60 } : s,
     );
-    expect(advanceSlot(input({ ...asNeg, segments: between, speakers: spent })).action?.label).toBe(
-      'Take prep 2:35',
-    );
+    const r = advanceSlot(input({ ...asNeg, segments: between, speakers: spent }));
+    expect(r.action?.label).toBe('Take prep 1:35');
+    expect(r.action?.spending).toBe('pool');
   });
 
   /**
@@ -448,7 +450,14 @@ describe('advanceSlot prep', () => {
       s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 18 } : s,
     );
     const r = advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus }));
-    expect(r.action).toMatchObject({ kind: 'take_prep', label: 'Take prep 0:18' });
+    expect(r.action).toMatchObject({
+      kind: 'take_prep',
+      label: 'Take prep 0:18',
+      // 🔴 The pivot, before the press rather than after it: an empty pool
+      // means the very first second is bonus, so the button carries the cost
+      // instead of the clock breaking the news once it is too late.
+      spending: 'bonus',
+    });
     expect(advanceSlot(input({ segments: between, speakers: onBonus })).grantPrep?.label).toBe(
       'Give prep to Nina',
     );
@@ -478,9 +487,9 @@ describe('advanceSlot prep', () => {
     const onBonus = speakers.map(s =>
       s.id === NEG.id ? { ...s, prep_time_seconds: -30, bonus_time_seconds: 20 } : s,
     );
-    expect(
-      advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus })).action?.label,
-    ).toBe('Take prep 0:20');
+    const skewedOnBonus = advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus }));
+    expect(skewedOnBonus.action?.label).toBe('Take prep 0:20');
+    expect(skewedOnBonus.action?.spending).toBe('bonus');
   });
 
   /**

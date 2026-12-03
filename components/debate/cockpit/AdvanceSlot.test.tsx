@@ -117,6 +117,14 @@ const takePrep = (takeKey = IDLE): SlotAction => ({
   takeKey,
   label: 'Take prep 4:00',
   busyLabel: 'Starting prep…',
+  spending: 'pool',
+});
+
+/** The same control for a debater whose pool is gone: the press costs bonus. */
+const takePrepOnBonus = (takeKey = IDLE): SlotAction => ({
+  ...takePrep(takeKey),
+  label: 'Take prep 0:18',
+  spending: 'bonus',
 });
 
 const ready = (takeKey = RUNNING): SlotAction => ({
@@ -687,6 +695,40 @@ describe('AdvanceSlot prep', () => {
     expect(path).toBe('/api/debates/d1/prep');
     expect(JSON.parse(init.body)).toEqual({ action: 'start' });
     expect(advanceButton(el)!.textContent).toContain('Starting prep…');
+  });
+
+  /**
+   * 🔴 **The cost is visible before the press, not only after it.** A prep
+   * taken on bonus time spends the cushion that lets a speaker run long
+   * later, and the clock announces that in red the moment it starts. Waiting
+   * for the clock to say so puts the news after the decision.
+   *
+   * The tone is the cockpit's existing one for bonus being spent, not a new
+   * one: `BonusPools` fills a draining pool `bg-red-800 text-white`, and
+   * `CockpitHeader`'s `PREP_TONE` takes the same red for the clock.
+   */
+  it('tones Take prep for the pool it would spend', () => {
+    const pool = render({ action: takePrep() });
+    expect(advanceButton(pool)!.getAttribute('data-spending')).toBe('pool');
+    expect(advanceButton(pool)!.className).toContain('bg-emerald-600');
+    expect(advanceButton(pool)!.className).not.toContain('bg-red');
+    act(() => root!.unmount());
+    container!.remove();
+    root = null;
+    container = null;
+
+    const bonus = render({ action: takePrepOnBonus() });
+    expect(advanceButton(bonus)!.textContent).toContain('Take prep 0:18');
+    expect(advanceButton(bonus)!.getAttribute('data-spending')).toBe('bonus');
+    expect(advanceButton(bonus)!.className).toContain('bg-red-800');
+    expect(advanceButton(bonus)!.className).not.toContain('bg-emerald');
+  });
+
+  /** Every other action keeps the one filled green: only prep has two pools. */
+  it('leaves the other actions in the single way-forward tone', () => {
+    const el = render({ action: ready() });
+    expect(advanceButton(el)!.getAttribute('data-spending')).toBeNull();
+    expect(advanceButton(el)!.className).toContain('bg-emerald-600');
   });
 
   /**

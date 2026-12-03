@@ -48,3 +48,68 @@ export function prepCharge(
   const fromBonus = Math.min(elapsed - fromPool, Math.max(0, bonusSeconds));
   return { fromPool, fromBonus };
 }
+
+/** Which pool the next second of a prep comes out of. */
+export type PrepPool = 'pool' | 'bonus';
+
+export interface PrepStanding {
+  /** The pool being spent right now. */
+  spending: PrepPool;
+  /** What is left of **that pool**, never a sum of the two. */
+  remaining: number;
+}
+
+/**
+ * Where a prep stands: which pool it is spending, and how much of that pool
+ * is left.
+ *
+ * 🔴 **The two pools are never added together for display.** They are
+ * different currencies with different consequences — the prep pool is this
+ * debate's thinking time, the bonus pool is the cushion that lets you run
+ * long later — and a single `5:00` hides the moment one becomes the other.
+ * The clock counts the prep pool down to zero, *pivots*, and counts the bonus
+ * pool down in red. Chris's call, 2026-12-03, overriding an earlier decision
+ * of mine to merge them.
+ *
+ * 🔴 **This is the only copy of that rule**, and it has to be, because three
+ * surfaces show it and they must agree: the rail's `Take prep` label, the
+ * cockpit's prep clock, and the observer timeline. Called with `elapsed = 0`
+ * it answers the button's question — what the press will start spending —
+ * which is how the button and the clock it hands over to cannot disagree.
+ *
+ * Unit-agnostic: pass all three in the same unit (seconds on the rail,
+ * milliseconds in the cockpit) and read `remaining` back in it.
+ *
+ * Every input is floored at zero, exactly as `prepCharge` floors them, so the
+ * two agree about what "empty" means. A debater with an empty pool and bonus
+ * left is `{ spending: 'bonus' }` from the very first second — including
+ * before the press, which is what stops the button reading `0:00` on a press
+ * that would have worked.
+ */
+export function prepStanding(elapsed: number, pool: number, bonus: number): PrepStanding {
+  const spent = Math.max(0, elapsed);
+  const havePool = Math.max(0, pool);
+  const haveBonus = Math.max(0, bonus);
+  if (spent < havePool) return { spending: 'pool', remaining: havePool - spent };
+  return { spending: 'bonus', remaining: Math.max(0, haveBonus - (spent - havePool)) };
+}
+
+/**
+ * Which pool a surface should *name*, given where the prep stands and the
+ * bonus pool it would pivot into.
+ *
+ * 🔴 **The guard is on the word, never on `prepStanding`.** That function is
+ * right to answer `bonus` the instant the prep pool is spent — that *is*
+ * where the next second comes from, and the rail, the cockpit clock and the
+ * observer timeline all depend on that answer. But a debater who has no bonus
+ * left would then be told `Bonus · Ada 0:00`: a pool announced at the moment
+ * it does not exist, on a surface that used to read `Prep`. The server's
+ * expiry ends such a prep on the same tick, so it is a flash rather than a
+ * state anyone sits in — and still worth not saying.
+ *
+ * One copy, for the same reason `prepStanding` is one copy: more than one
+ * surface says this word out loud, and they have to say the same one.
+ */
+export function prepPoolNamed(standing: PrepStanding, bonus: number): PrepPool {
+  return standing.spending === 'bonus' && Math.max(0, bonus) > 0 ? 'bonus' : 'pool';
+}

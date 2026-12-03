@@ -30,12 +30,19 @@ function segment(over: Partial<DebateSegmentRow>): DebateSegmentRow {
 let container: HTMLDivElement;
 let root: Root;
 
-function load(segments: DebateSegmentRow[], debateStatus: 'live' | 'completed' = 'live') {
+function load(
+  segments: DebateSegmentRow[],
+  debateStatus: 'live' | 'completed' = 'live',
+  // 🔴 Ada's pools are the cockpit fixture's, 240/60, on purpose: it is what
+  // lets a test here assert the same string `CockpitShell.test.tsx` asserts
+  // for the same elapsed time.
+  speakers: DebateSpeakerRow[] = [speaker('aff', 'affirmative', 'Ada', 240, 60), speaker('neg', 'negative', 'Ben', 100, 30)],
+) {
   useDebateStore.getState().reset();
   useDebateStore.getState().setInitialSnapshot({
     debate: { id: 'd', status: debateStatus, livekit_room_name: null, between_segments: 'prep' } as never,
     segments,
-    speakers: [speaker('aff', 'affirmative', 'Ada', 240, 60), speaker('neg', 'negative', 'Ben', 100, 30)],
+    speakers,
   });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -56,15 +63,22 @@ afterEach(() => {
 });
 
 describe('SegmentTimeline prep announcement', () => {
-  it('names whose prep is running and how much is left', () => {
-    // 20s elapsed of a 100s pool + 30s bonus = 110s left.
+  /**
+   * 🔴 An observer reads what the debater reads: the prep pool alone, not the
+   * prep pool plus the bonus pool. 20s elapsed of Ben's 100s pool leaves 1:20
+   * — the 30s bonus is a second pool and is not in this number. Chris's call,
+   * 2026-12-03.
+   */
+  it('names whose prep is running and how much of that pool is left', () => {
     const el = load([
       segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW - 20_000).toISOString() }),
     ]);
     const note = el.querySelector('[data-prep-status]');
     expect(note?.textContent).toContain('Ben');
     expect(note?.textContent).toContain('Negative');
-    expect(note?.textContent).toContain('1:50');
+    expect(note?.textContent).toContain('prep time');
+    expect(note?.textContent).toContain('1:20');
+    expect(note?.textContent).not.toContain('1:50');
     expect(el.textContent).not.toContain('Debate complete');
   });
 
@@ -73,7 +87,58 @@ describe('SegmentTimeline prep announcement', () => {
       segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW).toISOString() }),
     ]);
     act(() => { vi.advanceTimersByTime(10_000); });
-    expect(el.querySelector('[data-prep-status]')?.textContent).toContain('2:00');
+    expect(el.querySelector('[data-prep-status]')?.textContent).toContain('1:30');
+  });
+
+  /**
+   * 🔴 The pivot, as the observer sees it: once the pool is gone the note
+   * says *bonus* time and counts the bonus pool, which is the same event the
+   * debater's clock turns red for. 110s in is 10s into Ben's 30s bonus.
+   */
+  it('says bonus time, and counts the bonus pool, once the prep pool is gone', () => {
+    const el = load([
+      segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW - 110_000).toISOString() }),
+    ]);
+    const note = el.querySelector('[data-prep-status]');
+    expect(note?.textContent).toContain('is using bonus time');
+    expect(note?.textContent).toContain('0:20');
+  });
+
+  /**
+   * 🔴 **The observer and the cockpit round the same way.** This note used
+   * to `Math.ceil` where the cockpit's clock and the rail's button floor, so
+   * half a second into the bonus pool the cockpit read `0:59` and this read
+   * `1:00` — the one reading a viewer is never supposed to see. Ada's pools
+   * here are the cockpit fixture's (240/60) and the elapsed time is the one
+   * `CockpitShell.test.tsx` uses for `restarts on the bonus pool, in red, on
+   * the very next second`, which asserts this same `0:59`.
+   */
+  it('floors, so it reads the figure the cockpit is reading', () => {
+    const el = load([
+      segment({ prep_speaker_id: 'aff', prep_started_at: new Date(NOW - 240_500).toISOString() }),
+    ]);
+    const note = el.querySelector('[data-prep-status]');
+    expect(note?.textContent).toContain('Ada');
+    expect(note?.textContent).toContain('is using bonus time');
+    expect(note?.textContent).toContain('0:59');
+    expect(note?.textContent).not.toContain('1:00');
+  });
+
+  /**
+   * 🔴 The label guard, not the rule. `prepStanding` still answers `bonus` —
+   * that is where the next second would come from — but there is no bonus
+   * pool to pivot into, so the note must not announce one.
+   */
+  it('keeps saying prep time when there is no bonus pool to pivot into', () => {
+    const el = load(
+      [segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW - 150_000).toISOString() })],
+      'live',
+      [speaker('aff', 'affirmative', 'Ada', 240, 60), speaker('neg', 'negative', 'Ben', 100, 0)],
+    );
+    const note = el.querySelector('[data-prep-status]');
+    expect(note?.textContent).toContain('is using prep time');
+    expect(note?.textContent).not.toContain('bonus');
+    expect(note?.textContent).toContain('0:00');
   });
 
   it('never shows less than zero', () => {

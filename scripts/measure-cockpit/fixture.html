@@ -115,12 +115,16 @@ function railHtml() {
 
 /* --- the clock --------------------------------------------------------- */
 /* Prep runs between segments, on an upcoming row, so there is no segment
-   clock to show: the prep clock is the big readout, one countdown of pool +
-   bonus, with whose prep it is beside it. Neutral label, as everywhere here. */
+   clock to show: the prep clock is the big readout, with the pool it is
+   spending beside it. 🔴 The two pools are never summed — it counts the prep
+   pool down, pivots, and counts the bonus pool down in red, so the label
+   reads `Prep · <name>` or `Bonus · <name>` and takes the clock's tone with
+   it. Staged mid-pool, which is the taller of the two only in that the label
+   is longer. Neutral label, as everywhere here. */
 function clockHtml() {
   if (inPrep) {
     return `
-      <span class="text-xs uppercase tracking-wide text-sky-300">Prep · Affirmative speaker</span>
+      <span data-prep-label class="text-xs uppercase tracking-wide text-sky-300">Prep · Affirmative speaker</span>
       <span data-prep-clock class="font-mono text-4xl tabular-nums text-sky-300">4:12</span>`;
   }
   return `

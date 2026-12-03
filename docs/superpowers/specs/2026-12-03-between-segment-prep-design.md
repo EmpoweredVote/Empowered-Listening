@@ -329,27 +329,44 @@ project:
 
 ```
 negative's view
-[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Take prep  5:00      I'm ready
+[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Take prep  4:00      I'm ready
 
 moderator's view
 [AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Neg prepping  2:40   Start CX
 ```
 
-🔴 **The number on the button is the whole budget the press can spend — prep
-pool *plus* bonus — not the prep pool alone.** Amended 2026-12-03, during
-implementation; the sketch above read `4:00` and the build was right to read
-`5:00`. Three things forced it. A label showing the pool alone reads `0:00` for
-a debater whose pool is spent but whose bonus remains, on a button whose press
-legitimately succeeds — one number, wrong in both directions. The clock that
-starts when the button is pressed counts *pool + bonus* down as one continuous
-number (§4), so a button reading `4:00` would hand over to a clock starting at
-`5:00`. And the cost of crossing into bonus is already carried by the red
-treatment, which is a better signal than a smaller number. Offer the control
-only when that budget is above zero, which is what `listening.start_prep`
-itself enforces.
+🔴 **The prep pool and the bonus pool are two distinct pools, and no surface
+ever shows them as one number.** *Chris's call, 2026-12-03*, overriding an
+earlier amendment of mine that had merged them into a single `5:00`. "If you
+go through your prep pool, it pivots to your bonus pool, but they shouldn't be
+combined visually." The clock counts the prep pool down to zero, **pivots**,
+and counts the bonus pool down in red: `4:00 → 0:00`, then `1:00 → 0:00`. A
+single `5:00` hides the moment one pool becomes the other — which is precisely
+what the red treatment exists to announce — and the two are not the same
+currency: the prep pool is this debate's thinking time, the bonus pool is the
+cushion that lets you run long later.
+
+The one argument from that amendment which survives: **the label must never
+read `0:00` on a button whose press would work.** The pivot handles it. A
+debater whose pool is spent but whose bonus remains is already *on* the bonus
+pool before the press, so the button reads `Take prep 0:18` in the bonus tone,
+not `0:00`. The button therefore shows what a press would start spending, and
+the clock it hands over to opens on that same number — one rule,
+`prepStanding` in `lib/debate/prep-charge.ts`, called by the rail, the cockpit
+clock and the observer timeline, because three surfaces showing it is three
+chances to disagree.
+
+The *gate* is unchanged and is still the sum: offer the control only when
+`prep_time_seconds + bonus_time_seconds > 0`, which is exactly what
+`listening.start_prep` refuses on. A guard stricter or looser than the server's
+own refusal reintroduces a bug already fixed — its message matches none of the
+prep route's 409 patterns, so the press comes back 500 and the raw server text
+lands in the red line under the rail, in a live debate.
 
 - **Take prep** — offered to the owner of the coming window when the debate is
-  between segments and `between_segments = 'prep'`. Shows their remaining pool.
+  between segments and `between_segments = 'prep'`. Shows what is left of the
+  pool the press would spend, and is toned red when that pool is the bonus
+  one, so the cost is visible *before* the press rather than only after it.
 - **I'm ready** — ends prep **and starts the segment.** One press, not two. This
   mirrors *I'm finished*, which ends a speaker's own turn: *I'm finished* ends
   your turn, *I'm ready* begins it. Unused prep stays in the pool.

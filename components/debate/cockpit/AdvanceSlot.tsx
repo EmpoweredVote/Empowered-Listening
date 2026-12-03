@@ -98,6 +98,28 @@ const REPEATING = 'Repeating…';
 const GRANTING = 'Granting…';
 
 /**
+ * The one filled button on the rail: whatever moves the debate on.
+ *
+ * 🔴 **Its fill says which pool a prep would spend.** `advanceSlot` decides
+ * that — `SlotAction.spending`, from `prepStanding`, the only copy of the
+ * pivot rule — and this maps it to the tone the cockpit already uses for
+ * bonus time being spent: `BonusPools` fills a draining pool `bg-red-800
+ * text-white`, and `CockpitHeader`'s `PREP_TONE` takes the same red for the
+ * prep clock the moment it pivots. So a `Take prep 0:18` that will cost
+ * bonus is red *before* the press, and the clock it hands over to is red from
+ * its first reading: one event, announced once, not news broken after the
+ * decision was made.
+ *
+ * Every other action, and a prep still inside its pool, keeps the green:
+ * there is one way forward and it should look like one thing.
+ */
+const PRIMARY = 'rounded px-3 py-1.5 text-sm font-semibold text-white disabled:opacity-50';
+const PRIMARY_TONE: Record<'pool' | 'bonus', string> = {
+  pool: 'bg-emerald-600 hover:bg-emerald-500',
+  bonus: 'bg-red-800 hover:bg-red-700',
+};
+
+/**
  * The quiet secondary stack. Repeat, Give prep and Pause share it because
  * none of them is the way forward: they are a retake, a repair and a stop.
  * One filled button on the rail, and it is whatever moves the debate on.
@@ -320,7 +342,8 @@ export function AdvanceSlot({ debateId, action, repeat, grantPrep, pause }: Adva
             }
             disabled={actionDisabled}
             aria-busy={actionBusy}
-            className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+            data-spending={action.spending}
+            className={`${PRIMARY} ${PRIMARY_TONE[action.spending ?? 'pool']}`}
           >
             {actionBusy ? action.busyLabel : action.label}
           </button>

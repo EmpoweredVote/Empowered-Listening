@@ -429,7 +429,7 @@ describe('CockpitShell', () => {
   /**
    * Prep runs on an `upcoming` row with `prep_started_at` set, and its
    * owner's pool and bonus stay whole until it ends. The header counts the
-   * two down as one number.
+   * pool down, pivots, and counts the bonus down — two numbers, never summed.
    */
   function seedPrep(args: { startedAgoMs: number; prepPool?: number; bonus?: number }) {
     seedSegment({
@@ -454,25 +454,78 @@ describe('CockpitShell', () => {
     });
   }
 
-  it('counts prep down as one number, pool and bonus together', () => {
-    // 240 + 60 = 300s, 60s gone, and a half second of headroom for the floor.
+  it('counts the prep pool down, and does not add the bonus to it', () => {
+    // 240s pool, 60s gone, and a half second of headroom for the floor. The
+    // 60s bonus is a second pool and is nowhere in this reading: 3:00, not
+    // 4:00. Chris's call, 2026-12-03.
     seedPrep({ startedAgoMs: 59_500 });
     const el = render('negative');
-    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('4:00');
-    expect(el.textContent).toContain('Ada');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('3:00');
+    expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Prep · Ada');
     // Inside the pool, nothing is costing anyone: no red.
     expect(timerState(el)).toBe('normal');
     expect(el.querySelector('[data-expired-pulse]')).toBeNull();
     expect(el.querySelector('[data-prep-clock]')!.className).not.toContain('text-red');
   });
 
+  /**
+   * 🔴 **The pivot and the red land on the same second.** `prepStanding`
+   * hands over to the bonus pool at `elapsed >= pool` and `prepTimerState`
+   * goes red at `elapsed > pool`; the clock renders every 200ms and both
+   * readings here are a half second past the boundary, so the label, the
+   * number and the colour all change together. The single frame between them
+   * is the one at which `prepCharge` has charged nothing to bonus yet.
+   */
+  it('reads 0:00 on the prep pool for its last second, still in sky', () => {
+    seedPrep({ startedAgoMs: 239_500 });
+    const el = render('negative');
+    expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Prep · Ada');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:00');
+    expect(timerState(el)).toBe('normal');
+    expect(el.querySelector('[data-prep-clock]')!.className).not.toContain('text-red');
+  });
+
+  /**
+   * Half a second past the pool. The clock has restarted on the 60-second
+   * bonus pool rather than carrying on through zero — `0:59`, not the `4:00`
+   * a `5:00` total would have been showing here — and the red arrives with
+   * it. `1:00` exists only at the exact instant of the pivot, because every
+   * clock on this page floors.
+   */
+  it('restarts on the bonus pool, in red, on the very next second', () => {
+    seedPrep({ startedAgoMs: 240_500 });
+    const el = render('negative');
+    expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Bonus · Ada');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:59');
+    expect(timerState(el)).toBe('expired');
+    expect(el.querySelector('[data-prep-clock]')!.className).toContain('text-red-400');
+    expect(el.querySelector('[data-prep-label]')!.className).toContain('text-red-400');
+  });
+
+  /**
+   * 🔴 The label guard, not the rule. `prepStanding` answers `bonus` the
+   * instant the prep pool is spent, whatever the balance, and it is right to
+   * — that is where the next second would come from, and three surfaces
+   * depend on the answer. But announcing `Bonus · Ada 0:00` names a pool at
+   * the moment it does not exist, on a readout that used to say `Prep`. The
+   * red stays: the prep has outrun its pool, which is a real thing to say.
+   */
+  it('does not announce a bonus pool that is not there', () => {
+    seedPrep({ startedAgoMs: 250_000, bonus: 0 });
+    const el = render('negative');
+    expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Prep · Ada');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:00');
+    expect(timerState(el)).toBe('expired');
+  });
+
   it('turns the whole page red, for everyone, once prep reaches the bonus', () => {
-    // 250s in: ten seconds into the bonus. The clock keeps counting down from
-    // the same total, 50s left, and does not restart.
+    // 250s in: ten seconds into the 60s bonus pool, so 50s of *that* pool is
+    // left. The clock restarted at the pivot and is counting the second pool.
     seedPrep({ startedAgoMs: 249_500 });
     for (const role of ['affirmative', 'negative', 'moderator'] as const) {
       const el = render(role);
       expect(timerState(el)).toBe('expired');
+      expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Bonus · Ada');
       expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:50');
       expect(el.querySelector('[data-prep-clock]')!.className).toContain('text-red-400');
       const pulse = el.querySelector('[data-expired-pulse]');

@@ -9,6 +9,7 @@ import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
+import { prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
 import { useDebateStore } from '@/store/debateStore';
 
 /**
@@ -243,7 +244,18 @@ export function CockpitShell({
           bonusMs: Math.max(0, prepSeat.bonus_time_seconds) * 1000,
         }
       : null;
-  const prepMs = prepInput ? Math.max(0, prepInput.poolMs + prepInput.bonusMs - prepInput.elapsedMs) : null;
+  // 🔴 **Two pools, never their sum.** `prepStanding` is the only copy of the
+  // pivot rule, and the rail's *Take prep* label calls it too — with
+  // `elapsed = 0`, which is this clock's first reading — so the button and the
+  // clock it hands over to cannot disagree. The clock counts the prep pool
+  // down to zero, pivots, and counts the bonus pool down in red: `4:00 →
+  // 0:00`, then `1:00 → 0:00`. One `5:00` would hide the moment one pool
+  // becomes the other, which is the moment the red exists to announce.
+  // Chris's call, 2026-12-03.
+  const standing = prepInput
+    ? prepStanding(prepInput.elapsedMs, prepInput.poolMs, prepInput.bonusMs)
+    : null;
+  const prepMs = standing ? standing.remaining : null;
 
   // The one rule for how urgent the page is. Red from a prep that has begun
   // spending bonus comes in here, as its own reason — not by widening what a
@@ -319,6 +331,14 @@ export function CockpitShell({
         segmentLabel={segmentLabel}
         clockMs={clockMs}
         prepMs={prepMs}
+        // 🔴 The word, not the standing. `prepStanding` is right to say
+        // `bonus` the instant the pool is spent — that is where the next
+        // second comes from — but a debater with no bonus left must not be
+        // told `Bonus · <name> 0:00`, a pool named at the moment it does not
+        // exist. `prepPoolNamed` guards the label and leaves the rule alone;
+        // the observer timeline uses the same guard. The red is untouched:
+        // the prep has outrun its pool, which is a real thing to say.
+        prepSpending={standing && prepInput ? prepPoolNamed(standing, prepInput.bonusMs) : null}
         prepOwner={prepSeat?.display_name ?? null}
         paused={segmentStatus === 'paused'}
         timerState={timerState}
