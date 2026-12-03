@@ -257,7 +257,9 @@ export function CockpitShell({
   const clockMs: number | null = !activeSegment
     ? null
     : activeSegment.status === 'paused'
-      ? // The clock is frozen during prep; show what it was frozen at.
+      ? // `paused` means a moderator pressed Pause, and nothing else: prep is
+        // taken between segments now and stops no running clock. The clock is
+        // frozen, so show what it was frozen at.
         (activeSegment.paused_remaining_seconds ?? 0) * 1000
       : Number.isFinite(endMs)
         ? endMs - nowMs

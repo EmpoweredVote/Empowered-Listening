@@ -89,7 +89,6 @@ interface DebateStoreState {
   getActiveSegment(): DebateSegmentRow | null;
   getSegmentBySequenceOrder(n: number): DebateSegmentRow | null;
   computeRemainingMs(): number;          // main segment timer remaining; 0 when none active or paused
-  computePrepRemainingMs(): number;      // prep timer remaining; 0 when not in prep mode
 
   // Realtime sync actions
   setInitialSnapshot(args: { debate: DebateRow; segments: DebateSegmentRow[]; speakers: DebateSpeakerRow[] }): void;
@@ -121,11 +120,6 @@ export const useDebateStore = create<DebateStoreState>((set, get) => ({
     // moment — and this value also drives auto-expire, so it decides when a
     // speaker is cut off, not just what they are shown.
     return Math.max(0, new Date(active.end_time).getTime() - serverNow());
-  },
-  computePrepRemainingMs() {
-    const active = get().getActiveSegment();
-    if (!active || !active.prep_time_end_time || active.status !== 'paused') return 0;
-    return Math.max(0, new Date(active.prep_time_end_time).getTime() - serverNow());
   },
 
   setInitialSnapshot({ debate, segments, speakers }) {

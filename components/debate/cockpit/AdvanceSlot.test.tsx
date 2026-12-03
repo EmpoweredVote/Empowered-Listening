@@ -624,6 +624,48 @@ describe('AdvanceSlot', () => {
     await act(async () => settleEnd({ ok: true }));
     await flush();
   });
+
+  /**
+   * 🔴 **One claim per segment, not one claim in total.**
+   *
+   * Between segments three controls aim at two rows: `Start CX` and
+   * `Give prep` at the segment that is next, `Repeat NC` at the one that just
+   * ended. A lock holding a single claim is overwritten by the press against
+   * the *other* segment, and the third press then finds a claim that no longer
+   * names the row it is about to touch — so two RPCs go out against it. The
+   * SQL survives that; what the moderator sees is a red alert on the rail
+   * during a live debate.
+   *
+   * All three clicks are in one `act()` for the reason the test above is:
+   * `disabled` is derived from state and cannot refuse anything before React
+   * re-renders, so what refuses the third press is the claim or nothing.
+   */
+  it('refuses a third press on a segment a press is already in flight on', async () => {
+    let settleStart!: (v: unknown) => void;
+    let settleRepeat!: (v: unknown) => void;
+    authFetch
+      .mockReturnValueOnce(new Promise(r => (settleStart = r)))
+      .mockReturnValueOnce(new Promise(r => (settleRepeat = r)))
+      .mockResolvedValue({ ok: true });
+
+    const el = render({ action: startS2(), repeat: repeatS1(), grantPrep: grantPrep() });
+
+    await act(async () => {
+      advanceButton(el)!.click(); // s2
+      repeatButton(el)!.click(); // s1 — a different row, and legitimate
+      grantButton(el)!.click(); // s2 again, while the Start is still in flight
+    });
+    await flush();
+
+    await act(async () => {
+      settleStart({ ok: true });
+      settleRepeat({ ok: true });
+    });
+    await flush();
+
+    const paths = authFetch.mock.calls.map(c => c[0]);
+    expect(paths).toEqual(['/api/debates/d1/segments/s2', '/api/debates/d1/segments/s1']);
+  });
 });
 
 /**

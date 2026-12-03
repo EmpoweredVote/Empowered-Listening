@@ -137,24 +137,40 @@ type Presser = 'primary' | 'retake' | 'grant' | 'pause';
  * unavailable.
  */
 function useSegmentLock() {
-  const ref = useRef<{ owner: Presser; segmentId: string } | null>(null);
-  const [held, setHeld] = useState<{ owner: Presser; segmentId: string } | null>(null);
+  // 🔴 **A claim per segment, not one claim in total.** A single slot was
+  // overwritten by a claim against a *different* segment, and a third press
+  // then found a claim that no longer named the row it was about to touch —
+  // so two RPCs went out against it. Reachable between segments, where three
+  // controls aim at two rows: Start and Give prep at the segment that is next,
+  // Repeat at the one that just ended.
+  //
+  // A map rather than a flat refusal, because those two rows are genuinely
+  // independent: refusing every claim while one is outstanding would also kill
+  // the Repeat that belongs beside a Start, which is a thing moderators do.
+  //
+  // The map in the ref is what guards; the one in state exists only so the
+  // other control can *look* unavailable, and `blocks` reads that copy.
+  const ref = useRef(new Map<string, Presser>());
+  const [held, setHeld] = useState<ReadonlyMap<string, Presser>>(() => new Map());
 
   return {
     /** False when a call is already in flight against this segment. */
     claim(owner: Presser, segmentId: string): boolean {
-      if (ref.current?.segmentId === segmentId) return false;
-      ref.current = { owner, segmentId };
-      setHeld({ owner, segmentId });
+      if (ref.current.has(segmentId)) return false;
+      ref.current.set(segmentId, owner);
+      setHeld(new Map(ref.current));
       return true;
     },
     release(owner: Presser, segmentId: string) {
-      if (ref.current?.owner === owner && ref.current.segmentId === segmentId) ref.current = null;
-      setHeld(prev => (prev?.owner === owner && prev.segmentId === segmentId ? null : prev));
+      if (ref.current.get(segmentId) !== owner) return;
+      ref.current.delete(segmentId);
+      setHeld(new Map(ref.current));
     },
     /** Held by the *other* control, against this same segment. */
     blocks(owner: Presser, segmentId: string | null): boolean {
-      return held !== null && segmentId !== null && held.segmentId === segmentId && held.owner !== owner;
+      if (segmentId === null) return false;
+      const by = held.get(segmentId);
+      return by !== undefined && by !== owner;
     },
   };
 }
