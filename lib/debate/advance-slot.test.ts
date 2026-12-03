@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { advanceSlot, type AdvanceSlotInput } from './advance-slot';
 import type { DebateSegmentRow } from '@/store/debateStore';
-import { LD_SEGMENTS } from './segments';
+import { LD_SEGMENTS, type LDSpeakerRole } from './segments';
 
 const MOD = { id: 'seat-mod', user_id: 'u-mod', role: 'moderator' };
 const AFF = { id: 'seat-aff', user_id: 'u-aff', role: 'affirmative' };
@@ -15,12 +15,27 @@ const speakers = [MOD, AFF, NEG];
  */
 const startedAt = (seq: number) => `2026-12-02T10:0${seq}:00Z`;
 
+/**
+ * Who holds the floor, straight off the canon. `both` is cross-examination,
+ * which `listening` stores as `speaker_id IS NULL` — the same column
+ * `charge_segment_overrun` reads to decide a CX drains nobody's pool.
+ */
+const SEAT_OF: Record<LDSpeakerRole, string | null> = {
+  affirmative: AFF.id,
+  negative: NEG.id,
+  both: null,
+};
+
 function segs(statuses: Partial<Record<number, DebateSegmentRow['status']>> = {}): DebateSegmentRow[] {
   return LD_SEGMENTS.map((def, i) => ({
     id: `seg-${i + 1}`,
     debate_id: 'd',
     segment_type: def.segmentType,
-    speaker_id: def.segmentType.startsWith('cross') ? null : i % 2 === 0 ? AFF.id : NEG.id,
+    // 🔴 Seats come from `LD_SEGMENTS`, never from the index. Assigning by
+    // `i % 2` handed `negative_constructive` to the affirmative seat — a
+    // schedule that does not exist — and a fixture that disagrees with the
+    // canon cannot pin anything about who holds the floor.
+    speaker_id: SEAT_OF[def.activeSpeakerRole],
     sequence_order: i + 1,
     allocated_seconds: 60,
     bonus_seconds_used: 0,
@@ -68,6 +83,13 @@ describe('advanceSlot', () => {
     expect(advanceSlot(input({ userId: null, viewerRole: 'moderator', isModerator: false })).action).toBeNull();
     expect(advanceSlot(input({ userId: null, viewerRole: 'moderator', isModerator: false })).repeat).toBeNull();
   });
+  /**
+   * Both seats, each on the segment the schedule gives them. The negative
+   * half could not be written while `segs()` put `negative_constructive` on
+   * the affirmative seat, so the negative's floor-holding was only ever
+   * pinned on the cross-examination — a segment with no `speaker_id` at all,
+   * where the rule being exercised is a different one.
+   */
   it('offers the floor-holder their end', () => {
     const r = advanceSlot(input({ ...asAff, segments: segs({ 1: 'active' }) }));
     expect(r.action).toEqual({
@@ -77,6 +99,17 @@ describe('advanceSlot', () => {
       label: "I'm finished",
       busyLabel: 'Finishing…',
     });
+
+    const nc = segs({ 1: 'completed', 2: 'completed', 3: 'active' });
+    expect(advanceSlot(input({ ...asNeg, segments: nc })).action).toEqual({
+      kind: 'end',
+      segmentId: 'seg-3',
+      takeKey: `seg-3#${startedAt(3)}`,
+      label: "I'm finished",
+      busyLabel: 'Finishing…',
+    });
+    // And the affirmative, who does not hold the floor on it, is offered nothing.
+    expect(advanceSlot(input({ ...asAff, segments: nc })).action).toBeNull();
   });
   it('offers the moderator an end while a segment runs', () => {
     const r = advanceSlot(input({ segments: segs({ 1: 'active' }) }));
@@ -98,10 +131,14 @@ describe('advanceSlot', () => {
     const segments = segs({ 1: 'active' });
     expect(advanceSlot(input({ ...asAff, segments })).action?.busyLabel).toBe('Finishing…');
     expect(advanceSlot(input({ segments })).action?.busyLabel).toBe('Ending…');
-    // And the negative, on the cross-examination either debater may end.
-    const cx = segs({ 1: 'completed', 2: 'active' });
-    expect(advanceSlot(input({ ...asNeg, segments: cx })).action?.busyLabel).toBe('Finishing…');
-    expect(advanceSlot(input({ segments: cx })).action?.busyLabel).toBe('Ending…');
+    // And the negative, on the segment the schedule gives them. This used to
+    // be pinned on the cross-examination because `segs()` put
+    // `negative_constructive` on the affirmative seat — which made the
+    // assertion turn on `speaker_id IS NULL` rather than on the viewer's own
+    // seat, the thing it exists to check.
+    const nc = segs({ 1: 'completed', 2: 'completed', 3: 'active' });
+    expect(advanceSlot(input({ ...asNeg, segments: nc })).action?.busyLabel).toBe('Finishing…');
+    expect(advanceSlot(input({ segments: nc })).action?.busyLabel).toBe('Ending…');
   });
 
   it('offers both debaters an end during cross-examination', () => {
