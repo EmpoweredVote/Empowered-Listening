@@ -28,7 +28,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  copyFileSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -64,6 +73,114 @@ const lines = arg('lines', '200');
 /** `--screenshot <dir>` writes one PNG per state per size. */
 const shotDir = arg('screenshot') ? resolve(arg('screenshot')) : null;
 if (shotDir) mkdirSync(shotDir, { recursive: true });
+
+// --- the sources the fixture stands for ------------------------------------
+
+/**
+ * 🔴 **The fixture is a hand-copy, so the rig can measure a page that no longer
+ * exists.** Delete `style={{ height: '100dvh' }}` from `DebateRoom.tsx` and
+ * every run here stays green, self-test included — the fixture carries its own
+ * copy of the fix. That is the same shape as the defect this rig exists to
+ * catch: a green result about a page nobody ships.
+ *
+ * So before measuring anything, read the real sources and check that the
+ * load-bearing declarations the fixture assumes are still there. Each of these
+ * is a *token*, not a line: a guard that breaks when someone reformats a
+ * className is worse than no guard, because the next person deletes it.
+ *
+ * This is not a substitute for re-copying the fixture when a layout class
+ * changes — it catches the removals that would make the fixture a lie about
+ * page height, not every cosmetic drift.
+ */
+const SOURCE_INVARIANTS = [
+  {
+    file: 'components/debate/DebateRoom.tsx',
+    tokens: [/height:\s*['"]100dvh['"]/, /@livekit\/components-styles/],
+    why:
+      'The room element\'s inline height is the PR #155 fix — the one declaration no stylesheet can reach. ' +
+      'The fixture hard-codes it, so without it here the rig would clear a page that grows with the transcript.',
+  },
+  {
+    file: 'components/debate/cockpit/CockpitShell.tsx',
+    tokens: [/\bh-full\b/, /\bmin-h-0\b/, /\bflex-col\b/, /\bflex-1\b/, /\bshrink-0\b/],
+    why:
+      'The shell is a full-height column: `h-full min-h-0 flex-col`, a `flex-1` middle that may shrink, ' +
+      'and `shrink-0` chrome above and below it. Lose any of them and the page stops being exactly one viewport tall.',
+  },
+  {
+    file: 'components/debate/cockpit/SegmentRail.tsx',
+    tokens: [/\bh-4\b/],
+    why: 'Every rail box reserves the height of its elapsed line, filled or not, so a completing segment does not grow the header.',
+  },
+  {
+    file: 'components/debate/cockpit/AdvanceSlot.tsx',
+    tokens: [/min-w-\[9rem\]/, /\bshrink-0\b/],
+    why: 'The slot reserves its own width beside the rail. The measured rail-box widths assume it.',
+  },
+  {
+    file: 'components/debate/cockpit/PrepControls.tsx',
+    tokens: [/\bh-7\b/],
+    why: 'The prep row is a fixed height, so its buttons and its failure line cost the header nothing.',
+  },
+  {
+    file: 'components/debate/cockpit/EndDebateControl.tsx',
+    tokens: [/\btruncate\b/],
+    why: 'The status line is truncated, not wrapped, so a long server reason cannot grow the footer.',
+  },
+  {
+    file: 'components/debate/cockpit/CockpitStage.tsx',
+    tokens: [/minmax\(0,/, /aspect-video/, /max-h-full/],
+    why: 'Every stage row is a fraction of the zone and every tile is capped against it, which is why the stage never overflows.',
+  },
+];
+
+/** Every file the fixture is a copy of — also the staleness check's input. */
+const FIXTURE_SOURCES = SOURCE_INVARIANTS.map(i => i.file);
+
+function checkSourceInvariants() {
+  const broken = [];
+  for (const { file, tokens, why } of SOURCE_INVARIANTS) {
+    const path = join(REPO, file);
+    if (!existsSync(path)) {
+      broken.push(`${file} — gone. The fixture is a copy of it.`);
+      continue;
+    }
+    const text = readFileSync(path, 'utf8');
+    const missing = tokens.filter(t => !t.test(text)).map(t => String(t));
+    if (missing.length) broken.push(`${file} — no longer contains ${missing.join(', ')}\n    ${why}`);
+  }
+  if (broken.length) {
+    throw new Error(
+      'The fixture no longer matches the app:\n\n  ' +
+        broken.join('\n\n  ') +
+        '\n\nEvery number this rig prints is about `fixture.html`, not about the page. ' +
+        'Either the change is wrong, or the fixture and this list have to follow it — in the same commit.',
+    );
+  }
+}
+
+/**
+ * 🔴 **Tailwind compiles only the classes it saw at build time.** A component
+ * that gains a class after the last build renders unstyled in the fixture
+ * against the old sheet, and the measurement is silently wrong in whichever
+ * direction the missing rule happened to point. So the build has to be newer
+ * than every source the fixture stands for.
+ */
+function checkBuildIsFresh(tailwindSheet) {
+  const built = statSync(tailwindSheet).mtimeMs;
+  const stale = FIXTURE_SOURCES.map(f => ({ f, m: statSync(join(REPO, f)).mtimeMs }))
+    .filter(x => x.m > built)
+    .sort((a, b) => b.m - a.m);
+  if (stale.length) {
+    throw new Error(
+      `The compiled Tailwind sheet is older than ${stale.length} of the files the fixture copies:\n\n  ` +
+        stale.map(x => `${x.f}  (${new Date(x.m).toISOString()})`).join('\n  ') +
+        `\n\n  built: ${new Date(built).toISOString()}\n\n` +
+        'Tailwind compiles only the classes it saw, so a class added since that build has no rule in the sheet ' +
+        'and the fixture would be measured unstyled in that one respect.\nRun `npm run build` and try again.',
+    );
+  }
+}
 
 // --- the two stylesheets, in serving order ---------------------------------
 
@@ -109,8 +226,14 @@ function compiledStylesheets() {
 
 // --- staging ---------------------------------------------------------------
 
-const stage = mkdtempSync(join(tmpdir(), 'measure-cockpit-'));
+// 🔴 Both guards run before anything is staged or launched: a number printed
+// against a fixture that has drifted from the app is worse than no number.
+checkSourceInvariants();
+
 const sheets = compiledStylesheets();
+checkBuildIsFresh(sheets.tailwind);
+
+const stage = mkdtempSync(join(tmpdir(), 'measure-cockpit-'));
 copyFileSync(sheets.tailwind, join(stage, 'tailwind.css'));
 copyFileSync(sheets.livekit, join(stage, 'livekit.css'));
 copyFileSync(join(HERE, 'fixture.html'), join(stage, 'fixture.html'));

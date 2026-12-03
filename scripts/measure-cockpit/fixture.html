@@ -67,7 +67,11 @@ const inPrep = STATE === 'prep';
 const withErrors = STATE === 'errors';
 const ended = STATE === 'ended';
 
-const TOPIC = 'Public transit should be fare-free in cities over 100,000 people';
+/* 🔴 Neutral labels throughout, never real-looking names, topics or quotes:
+   CLAUDE.md, 'Real data, current code'. Interface copy is fine, and the only
+   thing the layout cares about is that each string is long enough to make its
+   container truncate or wrap the way the real one does. */
+const TOPIC = 'Fixture topic line, long enough that the header has to truncate it';
 
 /* --- the rail ---------------------------------------------------------- */
 /* Abbreviations and allotments from lib/debate/segments.ts (LD_SEGMENTS). */
@@ -149,8 +153,8 @@ function slotHtml() {
 
 /* --- the pools ---------------------------------------------------------- */
 const POOLS = [
-  { role: 'affirmative', name: 'Aditi Raghunathan', remaining: '1:00', percent: 100, mine: false },
-  { role: 'negative',    name: 'Krishna Venkatesan', remaining: '0:41', percent: 68,  mine: true },
+  { role: 'affirmative', name: 'Affirmative speaker', remaining: '1:00', percent: 100, mine: false },
+  { role: 'negative',    name: 'Negative speaker',    remaining: '0:41', percent: 68,  mine: true },
 ];
 
 function poolsHtml() {
@@ -220,12 +224,12 @@ function stageHtml() {
     <section tabindex="0" data-zone="stage" aria-label="Video"
       class="min-w-0 overflow-y-auto overflow-x-hidden bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
       <div class="grid h-full min-h-0 gap-2 p-2" style="grid-template-rows: minmax(0, 1fr)">
-        <div data-stage data-visible-count="3" data-featured-seat="Krishna Venkatesan" class="grid h-full min-h-0 gap-2"
+        <div data-stage data-visible-count="3" data-featured-seat="Negative speaker" class="grid h-full min-h-0 gap-2"
              style="grid-template-rows: minmax(0, 1fr)">
           <div data-stage-rows class="grid min-h-0 gap-2" style="grid-template-rows: minmax(0, 2fr) minmax(0, 1fr)">
-            ${tileHtml('Krishna Venkatesan', true)}
+            ${tileHtml('Negative speaker', true)}
             <div class="grid min-h-0 gap-2" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
-              ${tileHtml('Aditi Raghunathan', false)}
+              ${tileHtml('Affirmative speaker', false)}
               ${tileHtml('Moderator', false)}
             </div>
           </div>
@@ -325,21 +329,21 @@ document.getElementById('root').innerHTML = `
 </div>`;
 
 /* --- content that grows: 200 transcript lines + some notes -------------- */
-const SPEAKERS = ['Aditi Raghunathan', 'Krishna Venkatesan', 'Moderator'];
+const SPEAKERS = ['Affirmative speaker', 'Negative speaker', 'Moderator'];
 const scroller = document.getElementById('transcript-scroller');
 for (let i = 0; i < LINES; i++) {
   const entry = document.createElement('div');
   entry.className = 'px-3 py-2 space-y-0.5';
   entry.innerHTML =
     `<div class="text-xs font-medium text-blue-400">${SPEAKERS[i % 3]} · ${Math.floor(i / 6)}:${String((i * 9) % 60).padStart(2, '0')}</div>` +
-    `<p class="text-sm text-slate-100 leading-snug">Utterance ${i + 1}: the resolution before us turns on who actually bears the cost, and that is a question the affirmative has not yet answered.</p>`;
+    `<p class="text-sm text-slate-100 leading-snug">Transcript line ${i + 1} — filler text standing in for an utterance, long enough to wrap to three lines in the panel at both measured widths.</p>`;
   scroller.appendChild(entry);
 }
 const notes = document.getElementById('notes-scroller');
 for (let i = 0; i < 20; i++) {
   const n = document.createElement('p');
   n.className = 'px-1 py-2 text-xs text-slate-300';
-  n.textContent = `Note ${i + 1}: check the funding figure in the second contention.`;
+  n.textContent = `Note ${i + 1} — filler text standing in for a note.`;
   notes.appendChild(n);
 }
 

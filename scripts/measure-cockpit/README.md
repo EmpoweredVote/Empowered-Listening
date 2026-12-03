@@ -54,6 +54,49 @@ supposed to be testing has changed.
 `fixture.html` from there in a real browser and poke at it. Opening the copy in this repo
 directly gets you an unstyled page, on purpose.
 
+## Two guards, because the fixture is a copy
+
+🔴 **A hand-copied fixture can measure a page that no longer exists.** Both of these run before
+anything is staged or launched, and both refuse to print a number rather than print a wrong
+one.
+
+### 1. The source invariants
+
+Delete `style={{ height: '100dvh' }}` from `DebateRoom.tsx` and — without this guard — every run
+here stays green, self-test included, because the fixture carries its own copy of the fix. That
+is the same shape as the defect the rig exists to catch.
+
+So `run.mjs` reads the real sources and checks that the load-bearing declarations the fixture
+assumes are still there. Each is a **token**, not a line, so reformatting a `className` cannot
+break it:
+
+| file | tokens | why |
+|---|---|---|
+| `DebateRoom.tsx` | `height: '100dvh'`, `@livekit/components-styles` | the PR #155 fix, and the import that makes the ordering matter |
+| `CockpitShell.tsx` | `h-full`, `min-h-0`, `flex-col`, `flex-1`, `shrink-0` | the full-height column with shrinkable middle and fixed chrome |
+| `SegmentRail.tsx` | `h-4` | the reserved elapsed line |
+| `AdvanceSlot.tsx` | `min-w-[9rem]`, `shrink-0` | the slot's reserved width, which the rail-box numbers assume |
+| `PrepControls.tsx` | `h-7` | the reserved prep row |
+| `EndDebateControl.tsx` | `truncate` | the status line cannot wrap and grow the footer |
+| `CockpitStage.tsx` | `minmax(0,`, `aspect-video`, `max-h-full` | rows are fractions of the zone, tiles capped against it |
+
+It fails with the file, the missing token and why it mattered. **It is not a substitute for
+re-copying the fixture when a layout class changes** — it catches removals that would make the
+fixture a lie about page height, not every cosmetic drift. If a change is deliberate, the
+fixture and that table follow it in the same commit.
+
+### 2. The build is newer than the sources
+
+🔴 **Tailwind compiles only the classes it saw at build time.** A component that gains a class
+after the last build has no rule for it in the sheet, so the fixture renders that one thing
+unstyled and the measurement is silently wrong.
+
+`run.mjs` compares the compiled Tailwind chunk's mtime against the newest mtime among the files
+in the table above, and refuses to run when the build is older — naming each stale file and
+both timestamps. **To clear it: `npm run build`.** Note that `git checkout` of one of those
+files is enough to trip it, which is correct: the sheet really was compiled from something
+else.
+
 ## What the fixture is
 
 A hand-written copy of the cockpit's DOM, not the React tree. A real sitting would need seats,
@@ -75,6 +118,11 @@ them across:**
 | `components/debate/cockpit/PrepControls.tsx` | the prep buttons and their failure line |
 | `components/debate/cockpit/CockpitStage.tsx` | a featured tile over a row of two |
 | `components/debate/cockpit/EndDebateControl.tsx` | the footer controls and the status line |
+
+🔴 **Neutral labels only** — "Affirmative speaker", "Negative speaker", filler transcript lines.
+CLAUDE.md's *Real data, current code*: never real-looking names, topics or quotes, not even as
+placeholders. The only thing the layout cares about is that each string is long enough to make
+its container truncate or wrap the way the real one does.
 
 States (`--state`), all with 200 transcript lines and a mid-debate rail (three done, NC
 running, three upcoming):
