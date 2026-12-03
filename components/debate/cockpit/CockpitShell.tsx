@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObjec
 import { CockpitHeader } from './CockpitHeader';
 import { bonusPools } from '@/lib/debate/bonus-pools';
 import { serverNow } from '@/lib/debate/clock';
+import type { SlotDecision } from '@/lib/debate/advance-slot';
 import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate/cockpit-focus';
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
@@ -60,13 +61,32 @@ export interface CockpitShellProps {
   isModerator: boolean;
   mySpeakerId: string | null;
   topic: string | null;
+  /**
+   * What the header's advance control offers. Computed by `advanceSlot` in
+   * `DebateRoom` and passed straight through: the decision needs the viewer's
+   * id, and the shell has no identity of its own. Giving it one to serve a
+   * single prop would be a second source of truth about who is looking.
+   */
+  slot: SlotDecision;
   stage: ReactNode;
   transcript: ReactNode;
-  /** NotesPanel for a debater, RunOfShow for the moderator. */
+  /**
+   * The third zone's body: `NotesPanel`, for every seat.
+   *
+   * 🔴 It was a tabbed panel for the moderator — Run of show beside Notes —
+   * and so the `N` shortcut and the zone's label meant one thing for a
+   * debater and another for the moderator. The controls now live in the
+   * header and the footer, beside the clocks and the pools they move, so the
+   * zone holds notes for everybody and the label below is fixed rather than
+   * passed in.
+   */
   aside: ReactNode;
-  asideLabel: string;
+  /** The footer's left-hand side: `EndDebateControl`. */
   controls: ReactNode;
 }
+
+/** Fixed, not a prop. See `aside` above. */
+const ASIDE_LABEL = 'Notes';
 
 export function CockpitShell({
   debateId,
@@ -74,10 +94,10 @@ export function CockpitShell({
   isModerator,
   mySpeakerId,
   topic,
+  slot,
   stage,
   transcript,
   aside,
-  asideLabel,
   controls,
 }: CockpitShellProps) {
   const activeSegment = useDebateStore(s => s.getActiveSegment());
@@ -303,6 +323,7 @@ export function CockpitShell({
           segmentActive: segmentStatus === 'active',
           isModerator,
         }}
+        advance={{ debateId, action: slot.action, repeat: slot.repeat }}
       />
 
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>
@@ -336,7 +357,7 @@ export function CockpitShell({
 
         <CockpitZone
           name="notes"
-          label={asideLabel}
+          label={ASIDE_LABEL}
           open={panels.notes}
           onToggle={() => setZoneOpen('notes', !panels.notes)}
           zoneRef={notesRef}
@@ -348,7 +369,7 @@ export function CockpitShell({
       <footer className="flex shrink-0 items-center justify-between gap-4 border-t border-slate-800 px-4 py-2">
         <div className="flex items-center gap-2">{controls}</div>
         <div className="text-xs text-slate-500">
-          Shortcuts: V video &middot; T transcript &middot; N {asideLabel.toLowerCase()}
+          Shortcuts: V video &middot; T transcript &middot; N {ASIDE_LABEL.toLowerCase()}
         </div>
       </footer>
     </div>

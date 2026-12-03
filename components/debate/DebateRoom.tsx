@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { LiveKitRoom, RoomAudioRenderer } from '@livekit/components-react';
 import type { RoomOptions } from 'livekit-client';
 import '@livekit/components-styles';
@@ -9,15 +9,14 @@ import type { DebateSpeakerInfo } from './speaker-info';
 import { WaitingRoom } from './WaitingRoom';
 import { CockpitShell } from './cockpit/CockpitShell';
 import { CockpitStage, type StageSeat } from './cockpit/CockpitStage';
-import { CockpitControls } from './cockpit/CockpitControls';
-import { RunOfShowZone } from './cockpit/RunOfShow';
+import { EndDebateControl } from './cockpit/EndDebateControl';
 import { TranscriptPanel } from '@/components/transcript/TranscriptPanel';
 import { NotesPanel } from '@/components/notes/NotesPanel';
 import { useDebateSync } from '@/hooks/useDebateSync';
 import { useMicAutoPublish } from '@/hooks/useMicAutoPublish';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useDebateStore } from '@/store/debateStore';
-import { canEndSegment } from '@/lib/debate/end-segment-authz';
+import { advanceSlot } from '@/lib/debate/advance-slot';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface DebateRoomProps {
@@ -50,11 +49,15 @@ const SEGMENT_DISPLAY_NAME = Object.fromEntries(
 /**
  * The speaker cockpit, mounted.
  *
- * One page per seat: the LiveKit tiles, the live transcript, and — by role —
- * the speaker's notes and rebuttal checklist or the moderator's run of show.
- * Until this landed a speaker ran a debate out of two tabs, the second of
- * which they had to remember to mute because it played the broadcast back into
- * their own microphone.
+ * One page per seat: the LiveKit tiles, the live transcript, and the notes
+ * panel — the same three zones for everybody, moderator included. Until this
+ * landed a speaker ran a debate out of two tabs, the second of which they had
+ * to remember to mute because it played the broadcast back into their own
+ * microphone.
+ *
+ * What varies by role is not a zone but which controls appear in the chrome:
+ * the header's advance slot (`advanceSlot` decides), its prep buttons, and
+ * the footer's End debate. All three key on the strict seat match.
  *
  * 🔴 **There is no HLS player here and there must never be one.** The echo
  * loop that muting the second tab used to prevent comes straight back the
@@ -92,18 +95,16 @@ function InnerRoom({
   const storeSegments = useDebateStore(s => s.segments);
   const activeSegment = useDebateStore(s => s.getActiveSegment());
 
-  // Which tab of the moderator's third zone is showing. Held here rather than
-  // inside the zone so that a fold and unfold does not reset it.
-  const [runOfShowTab, setRunOfShowTab] = useState<'controls' | 'notes'>('controls');
-
   // The seat is the one the join link claimed, not "a seat this account holds":
   // one account can hold two seats in a debate, and the floor belongs to a seat.
   const mySeat = speakers.find(s => s.id === speakerId) ?? null;
   // An unknown seat never holds the floor, and 'moderator' is the role for
   // which nothing ever recedes — the safe default when the seat cannot be read.
   const viewerRole: 'affirmative' | 'negative' | 'moderator' = mySeat?.role ?? 'moderator';
-  // The *run of show*, though, is not given away on a fallback: an unreadable
-  // seat gets the notes panel it can use rather than controls it cannot.
+  // The moderator's *controls*, though, are not given away on a fallback. An
+  // unreadable seat gets nothing it cannot use: no Start, no Repeat, no prep
+  // buttons and no End debate. 🔴 Both `advanceSlot` and `EndDebateControl`
+  // key on this and never on `viewerRole`.
   const isModerator = mySeat?.role === 'moderator';
 
   // Only a running segment has a floor. Prep (`paused`) hands it to nobody:
@@ -124,14 +125,27 @@ function InnerRoom({
     displayName: s.displayName,
   }));
 
-  // 🔴 The seat match is on `debate_speakers.id`, which is what `speaker_id`
-  // points at. Matching on `user_id` alone would authorise the wrong seat where
-  // one account holds two. The route and `listening.end_segment` apply the same
-  // rule again; this one only decides whether to render the control.
-  const canEnd = canEndSegment({
-    segment: activeSegment,
+  // What the header's advance control offers — Start, End or nothing, plus
+  // Repeat for the moderator.
+  //
+  // 🔴 Decided here rather than in the shell because it needs `userId`, and
+  // this is the component that has one. The shell reads the store but holds no
+  // identity, and handing it one to serve a single prop would make a second
+  // source of truth about who the viewer is — the bug `speakerId` already
+  // exists to prevent.
+  //
+  // `advanceSlot` calls `canEndSegment` itself; the seat match inside it is on
+  // `debate_speakers.id`, which is what `speaker_id` points at — matching on
+  // `user_id` alone would authorise the wrong seat where one account holds
+  // two. The route and `listening.end_segment` apply the rule again; this one
+  // only decides whether to render the control.
+  const slot = advanceSlot({
+    debateStatus,
+    segments: Object.values(storeSegments),
     speakers: Object.values(storeSpeakers),
     userId,
+    viewerRole,
+    isModerator,
   });
 
   const speakersMap = Object.fromEntries(
@@ -181,7 +195,7 @@ function InnerRoom({
       isModerator={isModerator}
       mySpeakerId={mySeat?.id ?? null}
       topic={topic}
-      asideLabel={isModerator ? 'Run of show' : 'Notes'}
+      slot={slot}
       stage={
         // No scroller here: the focusable zone in `CockpitShell` is the
         // scrolling element, so that `V` lands somewhere the arrow keys work.
@@ -219,37 +233,13 @@ function InnerRoom({
           token={token}
         />
       }
-      aside={
-        isModerator ? (
-          <RunOfShowZone debateId={debateId} tab={runOfShowTab} onTabChange={setRunOfShowTab} />
-        ) : (
-          <NotesPanel debateId={debateId} />
-        )
-      }
-      controls={
-        <CockpitControls
-          debateId={debateId}
-          segmentId={activeSegment?.id ?? null}
-          // 🔴 The *take*, which is not the same thing as the segment.
-          // `listening.repeat_segment` rewrites `status`, `end_time` and
-          // `actual_start` on the row it already has — the id does not move —
-          // so a control that remembers a press by segment id stays spent
-          // through the retake, which is exactly the person who needs it.
-          //
-          // `actual_start` is the take: `start_segment` and `repeat_segment`
-          // are the only two things that write it, both as `NOW()` in the same
-          // statement that sets `status = 'active'`, so it is never null on an
-          // active segment and changes on every transition into one and at no
-          // other time — prep does not touch it. The client sees the new value
-          // because `useDebateSync` reloads the whole snapshot rather than
-          // patching a cached row.
-          takeKey={
-            activeSegment ? `${activeSegment.id}#${activeSegment.actual_start ?? 'unstarted'}` : null
-          }
-          canEnd={canEnd}
-          viewerRole={viewerRole}
-        />
-      }
+      // Notes for every seat. The moderator's zone was a tabbed panel with
+      // the run of show behind one tab and notes behind the other, so `N` and
+      // the zone's label meant one thing for a debater and another for the
+      // moderator. The controls moved to the header and this footer, beside
+      // the clocks and the pools they move.
+      aside={<NotesPanel debateId={debateId} />}
+      controls={<EndDebateControl debateId={debateId} isModerator={isModerator} />}
     />
   );
 }

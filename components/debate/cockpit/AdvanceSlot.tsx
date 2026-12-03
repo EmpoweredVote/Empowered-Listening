@@ -71,9 +71,9 @@ const REPEATING = 'Repeating…';
  * disable the wrong control.
  */
 function usePress(debateId: string) {
-  // The ref is the same double-click guard as `ModeratorPanel`'s
-  // `segmentBusy` — set synchronously, it closes the window `disabled` leaves
-  // open until React re-renders.
+  // The ref is the same double-click guard the moderator panel this replaces
+  // carried — set synchronously, it closes the window `disabled` leaves open
+  // until React re-renders.
   const pressedRef = useRef<string | null>(null);
   const [pressedOn, setPressedOn] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ key: string; message: string } | null>(null);

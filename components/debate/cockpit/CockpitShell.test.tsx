@@ -134,8 +134,10 @@ function render(
             <textarea data-testid="aside-field" defaultValue="half-typed" />
           </div>
         }
-        asideLabel="Notes"
-        controls={<button type="button">End segment</button>}
+        // The decision is `DebateRoom`'s — the shell only threads it to the
+        // header — so the empty one is what this file renders throughout.
+        slot={{ action: null, repeat: null }}
+        controls={<button type="button">End debate</button>}
       />,
     ),
   );

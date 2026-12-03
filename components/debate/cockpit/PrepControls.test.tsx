@@ -251,8 +251,8 @@ describe('PrepControls', () => {
   });
 
   /**
-   * One guard across both buttons, set synchronously — the same one
-   * `ModeratorPanel`'s `PrepButton` carried. `disabled` alone leaves the
+   * One guard across both buttons, set synchronously — the same one the prep
+   * buttons in the moderator panel this replaces carried. `disabled` alone leaves the
    * window open until React re-renders, and two starts that both land is two
    * prep sessions charged against one segment.
    */

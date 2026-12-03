@@ -67,10 +67,10 @@ export function PrepControls({
   segmentActive,
   isModerator,
 }: PrepControlsProps) {
-  // The same synchronous guard `ModeratorPanel`'s `PrepButton` carried, and
-  // shared across both buttons for the same reason: `disabled` does not take
-  // effect until React re-renders, so a double-click, or a press on each
-  // button in the same frame, reached the route twice.
+  // The same synchronous guard the prep buttons in the moderator panel this
+  // replaces carried, and shared across both for the same reason: `disabled`
+  // does not take effect until React re-renders, so a double-click, or a
+  // press on each button in the same frame, reached the route twice.
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
