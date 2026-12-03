@@ -95,6 +95,26 @@ describe('POST /api/debates/[debateId]/pause', () => {
     expect(scheduleSegmentExpiry).toHaveBeenCalledWith(DEBATE, SEG);
   });
 
+  /**
+   * The database is the truth clients need. A LiveKit failure after the
+   * transition must not leave every client rendering the old state.
+   */
+  it('pause: clients are still told when revoking a mic throws', async () => {
+    seed([{ id: SEG, status: 'active' }]);
+    applyPauseMicPermissions.mockRejectedValue(new Error('livekit down'));
+    const res = await call('pause');
+    expect(res.status).toBe(500);
+    expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'segment-pause');
+  });
+
+  it('resume: clients are still told when restoring a mic throws', async () => {
+    seed([{ id: SEG, status: 'paused' }]);
+    applyPauseMicPermissions.mockRejectedValue(new Error('livekit down'));
+    const res = await call('resume');
+    expect(res.status).toBe(500);
+    expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'segment-resume');
+  });
+
   it('a pause with no running segment is a 409, not a call', async () => {
     seed([]);
     const res = await call('pause');

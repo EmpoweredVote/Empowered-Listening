@@ -122,13 +122,13 @@ describe('the pause migration', () => {
      * is that a debater who loses ninety seconds to somebody else's dead
      * microphone must not pay for it out of their own pool.
      */
-    it('charges nobody: no overrun charge, no pool, no counter', () => {
+    it('charges no pool and no prep counter for the pause itself', () => {
       const body = code(bodyOf(pauseMigration(), fn));
-      expect(body).not.toMatch(/charge_segment_overrun|charge_prep/i);
+      expect(body).not.toMatch(/charge_prep/i);
       expect(body).not.toMatch(/UPDATE\s+listening\.debate_speakers/i);
       expect(body).not.toMatch(/\bbonus_time_seconds\b/i);
       expect(body).not.toMatch(/\bprep_time_seconds\b/i);
-      expect(body).not.toMatch(/_seconds_used\b/i);
+      expect(body).not.toMatch(/prep_(pool|bonus)_seconds_used/i);
     });
 
     it('runs with an empty search_path as a SECURITY DEFINER', () => {
@@ -154,15 +154,38 @@ describe('the pause migration', () => {
     });
 
     /**
-     * The snapshot is signed on purpose. A segment already in its speaker's
-     * bonus time is paused with a negative remainder, so resume puts end_time
-     * back in the past by the overrun already spent and the eventual
-     * charge_segment_overrun charges exactly that and not a second of the
-     * pause. Clamping at zero would forgive the overrun instead.
+     * 🔴 Pause stops a clock, so it charges through charge_segment_overrun —
+     * BEFORE it pauses. A paused segment charges 0 by that function's own rule,
+     * so a pause-then-End would otherwise erase the bonus seconds already
+     * spoken. The call must precede the UPDATE that changes status and nulls
+     * end_time, and the seconds are accumulated, never assigned.
      */
-    it('does not clamp the snapshot at zero', () => {
+    it('charges the overrun through charge_segment_overrun before it pauses', () => {
       const body = code(bodyOf(pauseMigration(), 'pause_segment'));
-      expect(body).not.toMatch(/v_remaining\s*:=\s*GREATEST/i);
+      const charged = body.search(/v_used\s*:=\s*listening\.charge_segment_overrun\(\s*p_segment_id\s*\)/i);
+      expect(charged, 'pause_segment never charges the overrun').toBeGreaterThan(-1);
+      const update = body.search(/UPDATE\s+listening\.debate_segments/i);
+      expect(update).toBeGreaterThan(-1);
+      expect(charged, 'the charge must run before the UPDATE that pauses').toBeLessThan(update);
+      expect(body.slice(update)).toMatch(
+        /bonus_seconds_used\s*=\s*COALESCE\(\s*bonus_seconds_used\s*,\s*0\s*\)\s*\+\s*v_used/i,
+      );
+      expect(body).not.toMatch(/bonus_seconds_used\s*=\s*v_used/i);
+    });
+
+    it('resume charges nothing at all', () => {
+      const body = code(bodyOf(pauseMigration(), 'resume_segment'));
+      expect(body).not.toMatch(/charge_segment_overrun|_seconds_used/i);
+    });
+
+    /**
+     * The snapshot is clamped. The overrun is settled at pause time (above), so
+     * a negative remainder would put end_time back in the past on resume and
+     * charge the same seconds a second time.
+     */
+    it('clamps the snapshot at zero', () => {
+      const body = code(bodyOf(pauseMigration(), 'pause_segment'));
+      expect(body).toMatch(/v_remaining\s*:=\s*GREATEST\(\s*0\s*,[^;]*end_time\s*-\s*NOW\(\)/i);
     });
 
     /** A pause is unbounded: no cap, no timer, no auto-resume. */
@@ -190,7 +213,8 @@ describe('the pause migration', () => {
 
   describe('permissions', () => {
     it('revokes pause_segment and resume_segment from PUBLIC, anon, authenticated and service_role', () => {
-      const sql = pauseMigration();
+      // Comment-stripped: a commented-out REVOKE must not satisfy these.
+      const sql = code(pauseMigration());
 
       // Not "every CREATE FUNCTION": `CREATE OR REPLACE` on a function that does
       // not already exist creates it, default PUBLIC grant and all. Take every

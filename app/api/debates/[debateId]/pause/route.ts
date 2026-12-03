@@ -61,8 +61,14 @@ export async function POST(
       // The deadline is gone with end_time. Left armed, the timer would end a
       // segment the moderator has deliberately stopped.
       cancelSegmentExpiry(segmentId);
-      await applyPauseMicPermissions(debateId, segmentId, true);
-      await notifyDebateChanged(debateId, 'segment-pause');
+      // The database state is the truth clients need, whether or not LiveKit
+      // answered: the notify is in a `finally` so a failed mic call still
+      // tells everyone the debate is paused. The error still reaches the caller.
+      try {
+        await applyPauseMicPermissions(debateId, segmentId, true);
+      } finally {
+        await notifyDebateChanged(debateId, 'segment-pause');
+      }
       return NextResponse.json({ segment });
     }
 
@@ -71,10 +77,15 @@ export async function POST(
     // calls, so that a LiveKit failure cannot leave a running clock with no
     // deadline. Every path that changes end_time re-arms.
     await scheduleSegmentExpiry(debateId, segmentId);
-    await applyPauseMicPermissions(debateId, segmentId, false);
     // Last, once the permissions are in place: clients answer this by
-    // re-reading the snapshot and re-evaluating their microphone.
-    await notifyDebateChanged(debateId, 'segment-resume');
+    // re-reading the snapshot and re-evaluating their microphone. In a
+    // `finally` for the same reason as pause: the segment is running whether
+    // or not LiveKit answered, and clients must not keep showing a pause.
+    try {
+      await applyPauseMicPermissions(debateId, segmentId, false);
+    } finally {
+      await notifyDebateChanged(debateId, 'segment-resume');
+    }
     return NextResponse.json({ segment });
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'Unknown error';
