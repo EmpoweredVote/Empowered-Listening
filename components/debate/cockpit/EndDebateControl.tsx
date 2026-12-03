@@ -101,11 +101,14 @@ export function EndDebateControl({ debateId, isModerator }: EndDebateControlProp
       </button>
       {/* The acknowledgement the press used to lack. `role="status"` so a
           screen reader hears it without focus moving. Truncated, not wrapped,
-          so it cannot grow the footer. */}
+          so it cannot grow the footer — and `title` carries the rest, because
+          the server's reason is the moderator's only diagnostic for why a
+          debate did not end and clipping it left nowhere to read it. */}
       {view.status && (
         <p
           role="status"
           aria-live="polite"
+          title={view.status.message}
           className={`min-w-0 truncate text-xs ${
             view.status.tone === 'error'
               ? 'font-medium text-red-400'

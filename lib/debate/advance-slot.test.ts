@@ -182,6 +182,23 @@ describe('advanceSlot', () => {
     expect(advanceSlot(input({ debateStatus: 'completed', segments }))).toEqual({ action: null, repeat: null });
   });
   /**
+   * 🔴 **The debate-status gate covers the `end` branch, not only `start`.**
+   *
+   * Both status tests above pass no running segment, so a gate moved inside
+   * the `else if (isModerator)` start branch satisfies both of them while
+   * still offering `End segment` on a dead debate. This is the state that
+   * catches it, and it is a real one rather than a contrivance: `endDebate`
+   * flips the debate row and closes its segments in two separate statements,
+   * which reach the client as two Realtime updates, so "cancelled with a
+   * still-active segment" is a transient the page genuinely renders.
+   *
+   * (The repeat side is already pinned by the completed-debate test, which
+   * keys on `debateStatus === 'live'`.)
+   */
+  it('offers nothing on a cancelled debate whose segment is still active', () => {
+    expect(advanceSlot(input({ debateStatus: 'cancelled', segments: segs({ 1: 'active' }) })).action).toBeNull();
+  });
+  /**
    * 🔴 **The moderator's End survives prep; a speaker's does not**, and the
    * two halves come from different authorities.
    *

@@ -516,4 +516,48 @@ describe('AdvanceSlot', () => {
     await act(async () => settleRepeat({ ok: true }));
     await flush();
   });
+
+  /**
+   * 🔴 **The ref is what guards; `disabled` is only how the other control
+   * looks.**
+   *
+   * The two tests above click in *separate* `act()` calls, so React has
+   * re-rendered in between and the second press is refused by the `disabled`
+   * attribute before `claim` is ever reached. That leaves the synchronous half
+   * unpinned — and the synchronous half is the one that matters, because the
+   * race it guards happens inside a single frame, where no re-render has
+   * happened yet and both handlers run against the render that decided neither
+   * was disabled.
+   *
+   * So both clicks land inside one `act()` here. The only thing that can
+   * refuse the second is the ref `claim` sets synchronously. Lose it and
+   * `repeat` reaches the route alongside the `end`: if the repeat lands first
+   * the take restarts and the end immediately completes the restarted take — a
+   * speaker cut off mid-sentence in front of an audience.
+   */
+  it('refuses the second of two presses made in one frame, before any re-render', async () => {
+    let settleEnd!: (v: unknown) => void;
+    authFetch.mockReturnValueOnce(new Promise(r => (settleEnd = r))).mockResolvedValue({ ok: true });
+
+    // The moderator's view of a running segment: both controls, one target.
+    const el = render({ action: modEndS1(), repeat: repeatS1() });
+    // Both are live at the moment the frame begins. Nothing is in flight, so
+    // `disabled` is not what refuses the second click below — it cannot be.
+    expect(advanceButton(el)!.disabled).toBe(false);
+    expect(repeatButton(el)!.disabled).toBe(false);
+
+    await act(async () => {
+      advanceButton(el)!.click();
+      repeatButton(el)!.click();
+    });
+    await flush();
+
+    // One call, and it is the one pressed first.
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/segments/s1');
+    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'end' });
+
+    await act(async () => settleEnd({ ok: true }));
+    await flush();
+  });
 });

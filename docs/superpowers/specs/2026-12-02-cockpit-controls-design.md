@@ -131,12 +131,29 @@ at most one action at a time, and what it shows is a function of state:
 | Segment running | `End segment` | `I'm finished` | — |
 | Cross-examination running | `End segment` | `I'm finished` (both debaters) | — |
 | Segment ended, next upcoming | `Start NC` | — | — |
-| Prep running | — (prep is ended on the pools row) | — | — |
+| Prep running | `End segment`, with `Repeat NC` beside it (prep itself is ended on the pools row) | — | — |
 | Debate `completed` or `cancelled` | — | — | — |
 
 The end states come straight from `canEndSegment`; the role-aware label
 already exists in `CockpitControls` and moves with it. The start states are
 moderator-only and come from the next `upcoming` segment in sequence order.
+
+🔴 **The moderator keeps End-segment while prep has the segment paused**, and
+the `Prep running` row above says so because an earlier reading of it as `—`
+deleted that capability and a review had to catch and restore it. A debate
+stranded in prep with no End has no way forward but Repeat, and a repeat costs
+the take, in front of an audience.
+
+The two halves of that row come from different authorities, which is why the
+row is easy to misread. `canEndSegment` (`lib/debate/end-segment-authz.ts`) is
+the **speaker-side rendering rule**: it refuses a `paused` segment for
+everybody, deliberately, because a speaker's clock is not running during prep.
+The moderator's prep-paused End is **not** a second seat test — it is the
+route's `listening_moderator` role check given a surface, which is why
+`advanceSlot` reaches it through `isModerator` on the `paused` branch alone.
+
+For every `active` segment, and for every other seat, `canEndSegment` remains
+the sole decider. Nothing re-derives it.
 
 🔴 **The last row keys on the debate, not on the segments.** `abandon-watch`
 can cancel a `live` debate mid-sitting and its remaining segments stay
