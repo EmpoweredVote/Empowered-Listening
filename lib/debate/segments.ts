@@ -16,6 +16,12 @@ export interface LDSegment {
   abbreviation: string;
   activeSpeakerRole: LDSpeakerRole;
   allocatedSeconds: number;
+  /**
+   * Whose prep the gap before this segment belongs to. Not derivable from
+   * `activeSpeakerRole`: a cross-examination is `'both'`, but its prep belongs
+   * to the side asking the questions. `null` where no prep exists.
+   */
+  prepOwnerRole: 'affirmative' | 'negative' | null;
 }
 
 export const LD_SEGMENTS: readonly LDSegment[] = [
@@ -26,6 +32,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: 'AC',
     activeSpeakerRole: 'affirmative',
     allocatedSeconds: 6 * 60,
+    prepOwnerRole: null,
   },
   {
     sequenceOrder: 2,
@@ -34,6 +41,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: 'CX',
     activeSpeakerRole: 'both',
     allocatedSeconds: 3 * 60,
+    prepOwnerRole: 'negative',
   },
   {
     sequenceOrder: 3,
@@ -42,6 +50,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: 'NC',
     activeSpeakerRole: 'negative',
     allocatedSeconds: 7 * 60,
+    prepOwnerRole: 'negative',
   },
   {
     sequenceOrder: 4,
@@ -50,6 +59,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: 'CX',
     activeSpeakerRole: 'both',
     allocatedSeconds: 3 * 60,
+    prepOwnerRole: 'affirmative',
   },
   {
     sequenceOrder: 5,
@@ -58,6 +68,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: '1AR',
     activeSpeakerRole: 'affirmative',
     allocatedSeconds: 4 * 60,
+    prepOwnerRole: 'affirmative',
   },
   {
     sequenceOrder: 6,
@@ -66,6 +77,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: 'NR',
     activeSpeakerRole: 'negative',
     allocatedSeconds: 6 * 60,
+    prepOwnerRole: 'negative',
   },
   {
     sequenceOrder: 7,
@@ -74,6 +86,7 @@ export const LD_SEGMENTS: readonly LDSegment[] = [
     abbreviation: '2AR',
     activeSpeakerRole: 'affirmative',
     allocatedSeconds: 3 * 60,
+    prepOwnerRole: 'affirmative',
   },
 ] as const;
 
