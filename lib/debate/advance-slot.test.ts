@@ -423,9 +423,14 @@ describe('advanceSlot prep', () => {
    */
   it('offers the moderator no grant, claimed seat or not', () => {
     const unclaimed = speakers.map((s) => (s.id === NEG.id ? { ...s, user_id: null } : s));
-    expect(advanceSlot(input({ segments: between })).grantPrep).toBeUndefined();
-    expect(advanceSlot(input({ segments: between, speakers: unclaimed })).grantPrep).toBeUndefined();
-    expect(advanceSlot(input({ segments: prepping })).grantPrep).toBeUndefined();
+    // `not.toHaveProperty`, not a null check: the key is gone from the type,
+    // so a decision that still carried it would type-check nowhere but would
+    // still reach a renderer reading it off a loosely typed prop.
+    expect(advanceSlot(input({ segments: between }))).not.toHaveProperty('grantPrep');
+    expect(
+      advanceSlot(input({ segments: between, speakers: unclaimed })),
+    ).not.toHaveProperty('grantPrep');
+    expect(advanceSlot(input({ segments: prepping }))).not.toHaveProperty('grantPrep');
   });
 
   /**

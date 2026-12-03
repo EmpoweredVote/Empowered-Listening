@@ -346,7 +346,6 @@ export function CockpitShell({
           debateId,
           action: slot.action,
           repeat: slot.repeat,
-          grantPrep: slot.grantPrep,
           pause: slot.pause,
         }}
       />

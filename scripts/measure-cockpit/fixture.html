@@ -136,25 +136,33 @@ function clockHtml() {
 /* Labels from lib/debate/advance-slot.ts: the moderator's end reads
    "End segment", a debater's reads "I'm finished"; Repeat names its object.
 
-   🔴 The slot is the widest thing on the rail row, and it got wider: the
-   quiet stack is Repeat, Give prep and Pause, and the moderator sees two of
-   the three at once — Repeat + Pause while a segment runs, Repeat + Give prep
-   between segments. `Give prep to <name>` is the longest label the rail can
-   carry, so the `prep` state stages it. */
+   🔴 The slot is the widest thing on the rail row. The quiet stack is Repeat
+   and Pause, and the moderator sees Repeat + Pause while a segment runs and
+   Repeat alone between them.
+
+   🔴 `Give prep to <name>` used to be staged here as the longest label the
+   rail could carry. Automatic prep removed that control along with `Take
+   prep`, so the `prep` state now stages what a gap actually shows: the
+   moderator's `Start CX` beside `Repeat NC`. Leaving the old pair in made the
+   rig measure a slot wider than any that can now appear — safe, but no longer
+   a measurement of this page. */
 const QUIET = 'rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50';
 
 function slotHtml() {
-  const primaryLabel = isModerator ? 'End segment' : "I'm finished";
+  /* Between segments the primary is the moderator's Start, or the owner's
+     `I'm ready` ending the prep the server began. While a segment runs it is
+     an end, whose label is role-aware. */
+  const primaryLabel = inPrep
+    ? (isModerator ? 'Start CX' : "I'm ready")
+    : (isModerator ? 'End segment' : "I'm finished");
   const repeat = isModerator
     ? `<button type="button" data-control="repeat" class="${QUIET}">Repeat NC</button>`
     : '';
-  /* Between segments the owner has not claimed the window, so the moderator
-     carries the grant; while one runs, the clock can be stopped instead. */
-  const secondary = !isModerator
+  /* Between segments there is no clock of this segment's to stop, so Pause is
+     absent; while one runs it is the moderator's answer to an interruption. */
+  const secondary = !isModerator || inPrep
     ? ''
-    : inPrep
-      ? `<button type="button" data-control="grant-prep" class="${QUIET}">Give prep to Negative speaker</button>`
-      : `<button type="button" data-control="pause" data-action="pause" class="${QUIET}">Pause</button>`;
+    : `<button type="button" data-control="pause" data-action="pause" class="${QUIET}">Pause</button>`;
   const error = withErrors
     ? `<p role="alert" data-slot-error class="text-xs font-medium text-red-400">Not authorized to end this segment</p>`
     : '';

@@ -139,7 +139,7 @@ function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmat
         }
         // The decision is `DebateRoom`'s — the shell only threads it to the
         // header — so the empty one is what this file renders throughout.
-        slot={{ action: null, repeat: null, grantPrep: null, pause: null }}
+        slot={{ action: null, repeat: null, pause: null }}
         controls={<button type="button">End debate</button>}
       />,
     ),

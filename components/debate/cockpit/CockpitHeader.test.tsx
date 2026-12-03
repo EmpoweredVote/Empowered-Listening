@@ -19,7 +19,7 @@ const BASE: CockpitHeaderProps = {
   prepOwner: null,
   paused: false,
   timerState: 'normal',
-  advance: { debateId: 'deb-1', action: null, repeat: null, grantPrep: null, pause: null },
+  advance: { debateId: 'deb-1', action: null, repeat: null, pause: null },
 };
 
 function render(props: Partial<CockpitHeaderProps>): HTMLElement {
