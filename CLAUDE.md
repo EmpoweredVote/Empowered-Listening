@@ -51,6 +51,20 @@ follows the apply, not the other way round: `20261120150208_backfill_quoted_note
 Three older `listening` migrations still carry round numbers that do not match what is
 deployed; all three are safe to re-run, which is why they have been left alone.
 
+🔴 **Applying through the API transliterates non-ASCII, so no string literal may contain
+any.** The deployed `start_segment` and `repeat_segment` differ from the files that created
+them because an em-dash in a comment arrived as `--`. In prose that is cosmetic — and it is
+why a file-against-`prosrc` diff shows changes nobody made. Inside a literal it would
+silently rewrite an error message, and a refusal matching none of a route's patterns comes
+back as a 500 with raw server text on the rail in a live debate. Keep 🔴 and em-dashes in
+comments; keep every `RAISE EXCEPTION` and `COMMENT ON` string ASCII.
+`lib/debate/banking-sql.test.ts` enforces this for one migration and is the pattern to copy.
+
+**Make a new function `CREATE OR REPLACE` too.** A migration whose version is missing from
+`schema_migrations` is re-run, and a plain `CREATE` aborts that push on `42723` rather than
+no-opping. `OR REPLACE` does not spare it the revokes: a function that did not exist before
+is still newly created, and a newly created function grants `EXECUTE` to `PUBLIC`.
+
 ## Identity: two issuers, and the wrong one fails silently
 
 🔴 **A member's id is NOT the token's `sub`.** Since the WorkOS AuthKit cutover (ev-accounts
