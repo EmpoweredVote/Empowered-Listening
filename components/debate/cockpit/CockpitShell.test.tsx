@@ -87,6 +87,11 @@ function seedSegment(args: {
           : speakerId === AFFIRMATIVE.id
             ? NEGATIVE.id
             : AFFIRMATIVE.id,
+    // Between-segment prep, which this fixture's segments never are: these
+    // seed a running prep on an `upcoming` row, not a paused `active` one.
+    prep_started_at: null,
+    prep_pool_seconds_used: 0,
+    prep_bonus_seconds_used: 0,
   };
   useDebateStore.setState({
     debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep' },

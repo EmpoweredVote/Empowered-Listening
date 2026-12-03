@@ -1,0 +1,410 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+
+const query = vi.fn();
+
+// Arrow-wrapped: a vi.mock factory is hoisted above `query`'s declaration, so
+// anything it evaluates eagerly would read an uninitialised binding.
+vi.mock('@/lib/db/pool', () => ({
+  pool: { query: (...args: unknown[]) => query(...args) },
+  getPool: () => ({ query: (...args: unknown[]) => query(...args) }),
+}));
+
+import { startPrep, endPrep } from './transitions';
+
+// ---------------------------------------------------------------------------
+// The prep migration, read from source.
+//
+// Every rule this task adds — who may start a prep, which pool a debit comes
+// out of, what a retake refunds, who holds EXECUTE — lives in plpgsql, because
+// the app connects as `postgres` through `getPool()` and bypasses RLS. A rule
+// that is only in TypeScript is not a rule. So the assertions below read the
+// SQL that will be applied, the way `prep-owner.test.ts` does.
+//
+// 🔴 Two locations, on purpose. Applying to the shared production instance is
+// the controller's call and had not happened when these were written, and a
+// migration's filename has to follow the version the apply assigns
+// (CLAUDE.md), so the SQL is staged outside `supabase/migrations/` until then.
+// The search below prefers the applied file and falls back to the staging
+// copy, so nothing here needs editing when the apply moves it.
+//
+// 🔴 And the caveat `prep-owner.test.ts` carries applies here too: this pins
+// what the *file* says, not what the database does. `pg_proc.proacl` and
+// `prosrc` read back after the apply are the other half, and belong to the
+// apply.
+// ---------------------------------------------------------------------------
+
+const REPO = path.resolve(__dirname, '../..');
+const SOURCES = [
+  path.join(REPO, 'supabase/migrations'),
+  path.join(REPO, '.superpowers/sdd/2026-12-03-between-segment-prep'),
+];
+
+/** A CREATE (OR REPLACE) of `fn` — a GRANT, REVOKE or DROP naming it is not a definition. */
+function definitionOf(fn: string): RegExp {
+  return new RegExp(`CREATE\\s+(OR\\s+REPLACE\\s+)?FUNCTION\\s+listening\\.${fn}\\s*\\(`, 'gi');
+}
+
+/** The text of the newest file, across both locations, that defines `fn`. */
+function sourceDefining(fn: string): { file: string; sql: string } {
+  for (const dir of SOURCES) {
+    if (!existsSync(dir)) continue;
+    const defining = readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort()
+      .filter((f) => definitionOf(fn).test(readFileSync(path.join(dir, f), 'utf8')));
+    if (defining.length > 0) {
+      const file = path.join(dir, defining[defining.length - 1]);
+      return { file, sql: readFileSync(file, 'utf8') };
+    }
+  }
+  throw new Error(
+    `No SQL source defines listening.${fn}. Looked in:\n  ${SOURCES.join('\n  ')}`,
+  );
+}
+
+/** The migration this task produces, found by the function only it creates. */
+function prepMigration(): string {
+  return sourceDefining('start_prep').sql;
+}
+
+/** The body of a definition, from its header to the closing `$$;`. */
+function bodyOf(sql: string, fn: string): string {
+  const starts = [...sql.matchAll(definitionOf(fn))];
+  if (starts.length === 0) throw new Error(`This SQL does not define listening.${fn}`);
+  const after = sql.slice(starts[starts.length - 1].index);
+  const end = after.indexOf('$$;');
+  if (end === -1) throw new Error(`Could not find the end of listening.${fn}`);
+  return after.slice(0, end);
+}
+
+/** The body that performs the prep charge, wherever the migration puts it. */
+function chargeBody(): string {
+  return bodyOf(prepMigration(), 'charge_prep');
+}
+
+describe('the prep migration', () => {
+  describe('the charge', () => {
+    /**
+     * 🔴 The mistake this exists to catch was specified into the previous prep
+     * migration and caught in review: the owner read placed *after* the UPDATE
+     * that clears `prep_speaker_id` reads its own NULL. Here the consequence is
+     * worse than last time — last time it fell through to the caller's id, and
+     * here there is no caller to fall through to, so a prep would be charged to
+     * nobody and both pools would stay full.
+     *
+     * The assertion is on evaluation order, not on text: whichever variable the
+     * debit targets must be assigned above the statement that clears the column
+     * it came from.
+     */
+    it('resolves the owner before the statement that clears it', () => {
+      const body = chargeBody();
+
+      const cleared = body.search(/prep_speaker_id\s*=\s*NULL/i);
+      expect(cleared, 'the charge never clears prep_speaker_id').toBeGreaterThan(-1);
+
+      const debit = /UPDATE\s+listening\.debate_speakers[\s\S]*?WHERE\s+id\s*=\s*([^;]+);/i.exec(body);
+      expect(debit, 'the charge no longer debits a speaker').not.toBeNull();
+
+      const target = debit![1].trim();
+      expect(target, 'the debit must target a variable captured before the clear')
+        .toMatch(/^[a-z_][a-z0-9_]*$/i);
+
+      const assigned = new RegExp(`\\b${target}\\s*:=`).exec(body);
+      expect(assigned, `${target} is never assigned`).not.toBeNull();
+      expect(assigned!.index, `${target} is assigned after prep_speaker_id is cleared`)
+        .toBeLessThan(cleared);
+    });
+
+    /**
+     * Review Focus 1, in SQL. Elapsed seconds are not the charge: a prep that
+     * outlived a deploy has hours of them and 240 + 60 seconds to take. Each
+     * debit is clamped against its own pool, and the bonus debit takes only
+     * what the pool could not cover.
+     */
+    it('clamps each debit against its own pool rather than trusting elapsed time', () => {
+      const body = chargeBody();
+      expect(body).toMatch(/v_from_pool\s*:=\s*LEAST\(\s*v_elapsed\s*,\s*GREATEST\(/i);
+      expect(body).toMatch(/v_from_bonus\s*:=\s*LEAST\(\s*v_elapsed\s*-\s*v_from_pool\s*,\s*GREATEST\(/i);
+    });
+
+    /** Clock skew must not hand a debater seconds back. */
+    it('never charges a negative number of seconds', () => {
+      expect(chargeBody()).toMatch(/v_elapsed\s*:=\s*GREATEST\(\s*0\s*,/i);
+    });
+
+    /**
+     * 🔴 Accumulated, never assigned. A second prep before one segment adds to
+     * what the first cost; assignment would quietly erase it, and the counters
+     * are what makes the feature legible after the debate.
+     */
+    it('accumulates into the counters rather than assigning', () => {
+      const body = chargeBody();
+      expect(body).toMatch(/prep_pool_seconds_used\s*=\s*COALESCE\(prep_pool_seconds_used,\s*0\)\s*\+\s*v_from_pool/i);
+      expect(body).toMatch(/prep_bonus_seconds_used\s*=\s*COALESCE\(prep_bonus_seconds_used,\s*0\)\s*\+\s*v_from_bonus/i);
+      expect(body).not.toMatch(/prep_pool_seconds_used\s*=\s*v_from_pool/i);
+      expect(body).not.toMatch(/prep_bonus_seconds_used\s*=\s*v_from_bonus/i);
+    });
+
+    /** The prep spill has its own counter. Writing it into `bonus_seconds_used` is Review Focus 4's bug. */
+    it('keeps the prep spill out of the overrun counter a retake refunds', () => {
+      expect(chargeBody()).not.toMatch(/\bbonus_seconds_used\b/i);
+    });
+
+    /** Prep runs on an `upcoming` segment and leaves it upcoming; the segment starts separately. */
+    it('does not move the segment out of upcoming', () => {
+      expect(chargeBody()).not.toMatch(/SET[\s\S]*?\bstatus\s*=/i);
+    });
+  });
+
+  describe('start_prep', () => {
+    /**
+     * Review Focus 3. `none` and `moderator` have no prep on any path, and the
+     * UI gate is a rendering decision — this is the one that binds, because the
+     * pool bypasses RLS.
+     */
+    it('refuses a debate whose between_segments is not prep', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      const guard = /v_between\s+IS\s+DISTINCT\s+FROM\s+'prep'/i.exec(body);
+      expect(guard, 'start_prep does not test the debate\'s between_segments setting').not.toBeNull();
+      expect(body.slice(guard!.index, guard!.index + 300)).toMatch(/RAISE\s+EXCEPTION/i);
+    });
+
+    /**
+     * A cancelled debate keeps its `upcoming` segment rows, so without this a
+     * seat could still spend a prep pool on a debate that is over. Matches the
+     * guard `advanceSlot` already applies on the client, which is a rendering
+     * decision; this one binds.
+     */
+    it('refuses a debate that is neither scheduled nor live', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      const guard = /v_debate_status\s+NOT\s+IN\s*\(\s*'scheduled'\s*,\s*'live'\s*\)/i.exec(body);
+      expect(guard, 'start_prep does not test the debate\'s status').not.toBeNull();
+      expect(body.slice(guard!.index, guard!.index + 300)).toMatch(/RAISE\s+EXCEPTION/i);
+    });
+
+    /** Prep is for the gap between segments. A live segment means the gap is not open. */
+    it('refuses while a segment is running', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/status\s+IN\s*\(\s*'active'\s*,\s*'paused'\s*\)/i);
+    });
+
+    /** Only the next segment's prep window is open, never a later one's. */
+    it('refuses a segment that is not the lowest-ordered upcoming one', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/MIN\(sequence_order\)/i);
+    });
+
+    /** Restarting would reset prep_started_at and forgive everything already spent. */
+    it('refuses a segment whose prep is already running', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/prep_started_at\s+IS\s+NOT\s+NULL/i);
+    });
+
+    /**
+     * 🔴 The seat is matched on `debate_speakers.id`, never `user_id`: one
+     * account can hold two seats in a test debate, and matching on the account
+     * would authorise the wrong seat's prep. The caller's *identity* is still
+     * `user_id`, which is the only thing a token resolves to.
+     */
+    it('matches the owning seat on debate_speakers.id, never on user_id', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/\bds\.id\s*=\s*p_speaker_id/i);
+      expect(body).not.toMatch(/user_id\s*=\s*p_speaker_id/i);
+    });
+
+    /** The owning role comes from the segment, not from whoever asked. */
+    it('derives the prep owner from the segment type and refuses any other seat', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/CASE\s+v_segment\.segment_type/i);
+      expect(body).toMatch(/cross_examination_by_neg'\s+THEN\s+'negative'/i);
+      expect(body).toMatch(/cross_examination_by_aff'\s+THEN\s+'affirmative'/i);
+      // No prep before the Affirmative Constructive — the debate has not started.
+      expect(body).toMatch(/affirmative_constructive'\s+THEN\s+NULL/i);
+    });
+
+    /** The force-end timer reads this as the hard floor: both pools, and nothing beyond. */
+    it('writes a prep_time_end_time one pool-plus-bonus away', () => {
+      const body = bodyOf(prepMigration(), 'start_prep');
+      expect(body).toMatch(/prep_started_at\s*=\s*NOW\(\)/i);
+      expect(body).toMatch(/prep_speaker_id\s*=\s*p_speaker_id/i);
+      expect(body).toMatch(/prep_time_end_time\s*=\s*v_prep_floor/i);
+      expect(body).toMatch(/v_prep_floor\s*:=\s*NOW\(\)\s*\+\s*\(\s*\(?\s*v_pool\s*\+\s*v_bonus/i);
+    });
+  });
+
+  describe('end_prep', () => {
+    /** One charge, in one place, called by every path that stops a prep clock. */
+    it('charges through the shared rule rather than inline', () => {
+      const body = bodyOf(prepMigration(), 'end_prep');
+      expect(body).toMatch(/listening\.charge_prep\(\s*p_segment_id\s*\)/i);
+      expect(body).not.toMatch(/UPDATE\s+listening\.debate_speakers/i);
+    });
+
+    /** Authorisation is the moderator or the seat whose prep is running — matched on id. */
+    it('authorises the moderator or the running prep\'s own seat', () => {
+      const body = bodyOf(prepMigration(), 'end_prep');
+      expect(body).toMatch(/ds\.role\s*=\s*'moderator'/i);
+      expect(body).toMatch(/ds\.id\s*=\s*v_prep_owner/i);
+      expect(body).toMatch(/ds\.user_id\s*=\s*p_caller_user_id/i);
+    });
+  });
+
+  describe('start_segment', () => {
+    /**
+     * 🔴 CREATE OR REPLACE, never DROP + CREATE: a drop takes the revokes of
+     * 20260617000000 with it and re-grants EXECUTE to PUBLIC, which is the June
+     * 2026 IDOR reopened.
+     */
+    it('is replaced in place, so its revokes survive', () => {
+      const sql = prepMigration();
+      expect(sql).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+listening\.start_segment\s*\(/i);
+      expect(sql).not.toMatch(/DROP\s+FUNCTION[^;]*listening\.start_segment/i);
+    });
+
+    /** Widening must not narrow: the moderator clause stays, and stays first. */
+    it('keeps the moderator clause ahead of the widening', () => {
+      const body = bodyOf(prepMigration(), 'start_segment');
+      const moderator = body.search(/ds\.role\s*=\s*'moderator'/i);
+      const widened = body.search(/prep_speaker_id/i);
+      expect(moderator).toBeGreaterThan(-1);
+      expect(widened).toBeGreaterThan(-1);
+      expect(moderator).toBeLessThan(widened);
+    });
+
+    /** Not "any speaker": only the owner of a prep that is actually running now. */
+    it('widens only to the owner of a prep that is currently running', () => {
+      const body = bodyOf(prepMigration(), 'start_segment');
+      expect(body).toMatch(/prep_started_at\s+IS\s+NOT\s+NULL/i);
+    });
+
+    /**
+     * Starting the segment stops the prep clock just as surely as `I'm ready`
+     * does. A fourth path that stops a clock without charging breaks the
+     * invariant silently.
+     */
+    it('charges any prep still running on the segment it starts', () => {
+      expect(bodyOf(prepMigration(), 'start_segment'))
+        .toMatch(/listening\.charge_prep\(\s*p_segment_id\s*\)/i);
+    });
+  });
+
+  describe('what the migration leaves alone', () => {
+    /**
+     * Review Focus 4. `repeat_segment` refunds `bonus_seconds_used` so a
+     * discarded take costs nothing. It must not refund prep: the thinking
+     * happened and the debater had the benefit of it.
+     */
+    it('does not touch repeat_segment', () => {
+      expect(prepMigration()).not.toMatch(/FUNCTION\s+listening\.repeat_segment/i);
+    });
+
+    /** And the deployed repeat_segment knows nothing of the prep counters. */
+    it('leaves repeat_segment with no knowledge of the prep counters', () => {
+      const body = bodyOf(sourceDefining('repeat_segment').sql, 'repeat_segment');
+      expect(body).not.toMatch(/prep_pool_seconds_used|prep_bonus_seconds_used|prep_started_at/i);
+    });
+
+    /**
+     * 🔴 `charge_segment_overrun` stays byte-identical. The invariant
+     * `bonus_time_seconds + SUM(bonus_seconds_used) = 60` depends on its three
+     * callers; this task adds a fourth kind of debit beside it, not inside it.
+     */
+    it('does not touch charge_segment_overrun', () => {
+      expect(prepMigration()).not.toMatch(/FUNCTION\s+listening\.charge_segment_overrun/i);
+    });
+  });
+
+  describe('the old prep functions', () => {
+    /** Mid-speech prep is removed. Prep now hangs on the segment it is prep for. */
+    it('drops both, and creates no replacement for either', () => {
+      const sql = prepMigration();
+      expect(sql).toMatch(/DROP\s+FUNCTION[^;]*listening\.start_prep_time\s*\(/i);
+      expect(sql).toMatch(/DROP\s+FUNCTION[^;]*listening\.end_prep_time\s*\(/i);
+      expect(sql).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+listening\.start_prep_time\s*\(/i);
+      expect(sql).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION\s+listening\.end_prep_time\s*\(/i);
+    });
+  });
+
+  describe('permissions', () => {
+    /**
+     * 🔴 A newly created Postgres function grants EXECUTE to PUBLIC by default.
+     * Migration 20260617000000 revoked the existing set after a June 2026 audit
+     * found these RPCs callable by `anon` over POST /rest/v1/rpc/<fn> while
+     * trusting a caller-supplied user id — an IDOR. A new function without a
+     * revoke reopens exactly that.
+     */
+    it('revokes every function it newly creates from PUBLIC, anon and authenticated', () => {
+      const sql = prepMigration();
+      const created = [...sql.matchAll(/CREATE\s+FUNCTION\s+listening\.([a-z_]+)\s*\(/gi)]
+        .map((m) => m[1]);
+      expect(created.length, 'the migration creates no new function').toBeGreaterThan(0);
+
+      for (const fn of created) {
+        const revokes = [...sql.matchAll(
+          new RegExp(`REVOKE\\s+(ALL|EXECUTE)[^;]*\\blistening\\.${fn}\\s*\\([^;]*;`, 'gi'),
+        )].map((m) => m[0]);
+        expect(revokes.length, `listening.${fn} is never revoked`).toBeGreaterThan(0);
+        const revoked = revokes.join(' ');
+        for (const grantee of ['PUBLIC', 'anon', 'authenticated']) {
+          expect(revoked, `listening.${fn} is not revoked from ${grantee}`)
+            .toMatch(new RegExp(`\\b${grantee}\\b`));
+        }
+      }
+    });
+
+    /** Client EXECUTE stays revoked; no GRANT rides along. */
+    it('grants nothing back', () => {
+      const grants = prepMigration().split('\n').filter((l) => /^\s*GRANT\s/i.test(l));
+      expect(grants).toEqual([]);
+    });
+  });
+
+  /**
+   * The wrappers' half of the contract. The RPCs above refuse to be steered by
+   * a caller-supplied speaker id; these pin that no such id is on its way.
+   */
+  describe('the wrappers that reach them', () => {
+    const DEBATE = 'd008dcf0-4430-4537-a901-94d8719c0673';
+    const SEGMENT = '11111111-1111-4111-8111-111111111111';
+    const SEAT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const CALLER = '33333333-3333-4333-8333-333333333333';
+
+    beforeEach(() => {
+      query.mockReset();
+      query.mockResolvedValue({ rows: [{ id: SEGMENT, status: 'upcoming' }] });
+    });
+
+    it('startPrep sends the named seat and the caller, and nothing else', async () => {
+      await startPrep({ debateId: DEBATE, segmentId: SEGMENT, speakerId: SEAT, callerUserId: CALLER });
+      expect(query).toHaveBeenCalledTimes(1);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/listening\.start_prep\(\$1, \$2, \$3, \$4\)/);
+      expect(params).toEqual([DEBATE, SEGMENT, SEAT, CALLER]);
+    });
+
+    /**
+     * 🔴 Three parameters, and no seat among them. Whose prep is running was
+     * decided at prep start and written on the segment, so there is nothing
+     * here for a caller to name — which is what makes the reload bug of
+     * migration 20261203000622 unexpressible rather than merely fixed.
+     */
+    it('endPrep names no speaker at all', async () => {
+      await endPrep({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: CALLER });
+      expect(query).toHaveBeenCalledTimes(1);
+      const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+      expect(sql).toMatch(/listening\.end_prep\(\$1, \$2, \$3\)/);
+      expect(params).toEqual([DEBATE, SEGMENT, CALLER]);
+    });
+
+    /** Neither wrapper moves a pool itself; the RPCs are the only writers. */
+    it('neither wrapper writes a speaker pool of its own', async () => {
+      await startPrep({ debateId: DEBATE, segmentId: SEGMENT, speakerId: SEAT, callerUserId: CALLER });
+      await endPrep({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: CALLER });
+      for (const [sql] of query.mock.calls as [string, unknown[]][]) {
+        expect(sql).not.toMatch(/UPDATE\s+listening\.debate_speakers/i);
+      }
+    });
+  });
+});

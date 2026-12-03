@@ -128,6 +128,9 @@ function completedSegment(): DebateSegmentRow {
     prep_time_end_time: null,
     paused_remaining_seconds: null,
     prep_speaker_id: null,
+    prep_started_at: null,
+    prep_pool_seconds_used: 0,
+    prep_bonus_seconds_used: 0,
   };
 }
 

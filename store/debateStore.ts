@@ -22,20 +22,43 @@ export interface DebateSegmentRow {
    * *Which seat* a prep clock belongs to. It never decides *that* prep is
    * running.
    *
-   * 🔴 **The reader rule is `status === 'paused' && prep_time_end_time !== null`.**
-   * Written by `listening.start_prep_time` and cleared by `end_prep_time`
-   * (migration 20261203000622), so it survives a moderator's reload — which
-   * the React state it replaces did not. But `start_segment`, `repeat_segment`
-   * and `end_segment` all take a segment *out* of prep without clearing the
-   * column, so a stale owner routinely sits on an `active` segment. A client
-   * that tested `prep_speaker_id != null` would render a phantom prep, with an
-   * "End prep" button beside a clock that is running.
+   * 🔴 **The reader rule is `status === 'upcoming' && prep_started_at !== null`.**
+   * Prep hangs on the segment it is prep *for*, so a running prep sits on an
+   * `upcoming` row and leaves it upcoming; the segment begins for real when
+   * prep ends.
    *
-   * That staleness is a known gap, not a bug to patch here: clearing it in the
-   * other three RPCs is a production migration of its own. Read the pair above
-   * for whether prep is running, then read this for whose it is.
+   * 🔴 **`paused` no longer means prep.** Nothing writes that state for prep
+   * any more — `listening.start_prep_time`, which did, is dropped — and it is
+   * being given a new and unrelated meaning: a moderator-pressed Pause for
+   * interruptions, which debits nobody. A reader that still tests
+   * `status === 'paused' && prep_time_end_time !== null` is reading the old
+   * model and will be wrong about both states.
+   *
+   * Written by `listening.start_prep` and cleared by `listening.charge_prep`,
+   * which every path that stops a prep clock goes through, so it survives a
+   * moderator's reload — which the React state it replaced did not — and no
+   * longer goes stale on a segment that has moved on.
+   *
+   * Read `prep_started_at` for whether prep is running, then read this for
+   * whose it is.
    */
   prep_speaker_id: string | null;
+  /**
+   * When the prep before this segment started, on the server's clock, or null
+   * when no prep is running. This is the whole of the accounting: the charge
+   * is computed from it at the moment prep ends, by whichever path ends it, so
+   * that correctness never depends on the server's force-end timer firing.
+   */
+  prep_started_at: string | null;
+  /** Seconds of prep before this segment drawn from the speaker's 4-minute pool. Accumulates across takes. */
+  prep_pool_seconds_used: number;
+  /**
+   * Seconds of prep before this segment that spilled into the speaker's
+   * 60-second bonus pool once the prep pool was empty. Deliberately separate
+   * from `bonus_seconds_used`, which `repeat_segment` refunds: a retake must
+   * not hand back seconds the debater genuinely spent thinking.
+   */
+  prep_bonus_seconds_used: number;
 }
 
 export interface DebateSpeakerRow {
