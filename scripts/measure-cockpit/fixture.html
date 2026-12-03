@@ -167,9 +167,12 @@ function slotHtml() {
 }
 
 /* --- the pools ---------------------------------------------------------- */
+/* `prep` is the second number on the row — each debater's remaining prep
+   pool, always rendered, on the bonus reading's own baseline. 4:00 is the
+   widest it gets; the affirmative's is a part-spent one. */
 const POOLS = [
-  { role: 'affirmative', name: 'Affirmative speaker', remaining: '1:00', percent: 100, mine: false },
-  { role: 'negative',    name: 'Negative speaker',    remaining: '0:41', percent: 68,  mine: true },
+  { role: 'affirmative', name: 'Affirmative speaker', remaining: '1:00', prep: '4:00', percent: 100, mine: false },
+  { role: 'negative',    name: 'Negative speaker',    remaining: '0:41', prep: '3:05', percent: 68,  mine: true },
 ];
 
 function poolsHtml() {
@@ -183,7 +186,10 @@ function poolsHtml() {
            class="flex-1 rounded px-3 py-2 ${tone} ${p.mine ? 'ring-2 ring-white' : ''}">
         <div class="flex items-baseline justify-between gap-2">
           <span class="truncate text-xs uppercase tracking-wide">${p.name}${p.mine ? '<span class="ml-1 font-semibold">(You)</span>' : ''}</span>
-          <span class="font-mono tabular-nums">${p.remaining}</span>
+          <span class="flex shrink-0 items-baseline gap-2">
+            <span data-prep-remaining class="font-mono text-[10px] uppercase tracking-wide tabular-nums opacity-70">Prep ${p.prep}</span>
+            <span data-bonus-remaining class="font-mono tabular-nums">${p.remaining}</span>
+          </span>
         </div>
         ${draining ? '<div class="text-[10px] uppercase tracking-wide">using bonus time</div>' : ''}
         <div class="mt-1 h-1 w-full overflow-hidden rounded bg-white/20">

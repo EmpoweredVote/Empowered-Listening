@@ -50,6 +50,11 @@ A run without a build fails with a message saying so. The runner also refuses to
 if the second sheet does not define `.lk-room-container`, because then the ordering it is
 supposed to be testing has changed.
 
+🔴 **A chunk name is a content hash and can contain `_` and `-`.** The pattern that reads them
+out of the manifest was `[a-z0-9]+`, which on 2026-12-03 matched one sheet of two and refused
+the run with *"found 1"* — a message that reads as "a third sheet is served", the one thing it
+cannot mean. Widened to `[\w-]+`. A rig that refuses to run is a rig nobody runs.
+
 `--keep` leaves the staged directory in place and prints its path, so you can open
 `fixture.html` from there in a real browser and poke at it. Opening the copy in this repo
 directly gets you an unstyled page, on purpose.
@@ -93,7 +98,7 @@ page grew a piece of fixed chrome, which is exactly what the fixture has to foll
 | `CockpitHeader.tsx` | `shrink-0` ×2, `min-w-0` ×1 | the header taking its own height from the stage; the rail narrowing before the slot does |
 | `SegmentRail.tsx` | `h-4` ×1 | the reserved elapsed line under every box |
 | `AdvanceSlot.tsx` | `min-w-[9rem]` ×1, `shrink-0` ×1 | the slot's reserved width, which every rail-box number assumes |
-| `BonusPools.tsx` | `flex-1` ×1 | the two pools sharing the row evenly |
+| `BonusPools.tsx` | `flex-1` ×1, `shrink-0` ×1 | the two pools sharing the row evenly; the prep + bonus numbers keeping their width, so a long name truncates rather than pushing a number onto a second line |
 | `EndDebateControl.tsx` | `truncate` ×1 | the status line clipping rather than adding a line to the footer |
 | `CockpitStage.tsx` | `minmax(0,` ×5, `aspect-video` ×1, `max-h-full` ×1 | rows as fractions of the zone, tiles capped against their cells |
 
@@ -143,7 +148,7 @@ them across:**
 | `components/debate/cockpit/CockpitHeader.tsx` | topic + clock (the prep clock while prep runs), the rail row, the pools row |
 | `components/debate/cockpit/SegmentRail.tsx` | the seven boxes |
 | `components/debate/cockpit/AdvanceSlot.tsx` | the slot, Repeat, the failure line under them |
-| `components/debate/cockpit/BonusPools.tsx` | both pools, and the draining treatment |
+| `components/debate/cockpit/BonusPools.tsx` | both pools, each with its prep reading beside its bonus reading, and the draining treatment |
 | `components/debate/cockpit/CockpitStage.tsx` | a featured tile over a row of two |
 | `components/debate/cockpit/EndDebateControl.tsx` | the footer controls and the status line |
 
@@ -155,11 +160,12 @@ its container truncate or wrap the way the real one does.
 States (`--state`), all with 200 transcript lines and a mid-debate rail (three done, NC
 running, three upcoming):
 
-- `moderator` — the baseline: End segment + Repeat NC in the slot, both prep buttons, idle
-  End debate.
+- `moderator` — the baseline: End segment + Repeat NC in the slot, and an idle End debate.
+  There is no prep *row*: `PrepControls` is gone, the moderator's prep controls live in the
+  rail slot, and each debater's remaining prep is the second number inside their pool box.
 - `prep` — prep running for the affirmative: the big readout is the prep clock (one
   countdown of pool + bonus) with whose prep it is beside it, and the rail slot carries the
-  moderator's controls. There is no prep row any more; `PrepControls` is gone.
+  moderator's controls.
 - `errors` — the tallest the header gets: `AdvanceSlot`'s failure under the rail row,
   and one pool draining ("using bonus time").
 - `ended` — `EndDebateControl` in its terminal success state, with the status line.
@@ -167,7 +173,10 @@ running, three upcoming):
 
 ## The numbers
 
-Measured 2026-12-03 on `feat/between-segment-prep` (task 8, prep clock and red treatment), Edge
+Re-measured 2026-12-03 on `feat/between-segment-prep`, after each debater's remaining prep was
+put back on the pools row. **Every figure below is unchanged from the previous run** — the prep
+reading sits on the bonus reading's baseline inside a group that already reserved the box's
+right-hand edge, so the row gained no height and the slot did not resize. Edge
 158.0.4370.45 headless, 200 transcript lines, after `npm run build`. Viewports are the real
 `innerWidth × innerHeight` — `--window-size` is the *window*, and headless Edge still subtracts
 24×92 of chrome, so `run.mjs` calibrates once and corrects.
