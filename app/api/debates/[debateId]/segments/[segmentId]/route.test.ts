@@ -27,6 +27,8 @@ const startSegment = vi.fn();
 const performSegmentEnd = vi.fn();
 const cancelSegmentExpiry = vi.fn();
 const scheduleSegmentExpiry = vi.fn();
+const cancelPrepForceEnd = vi.fn();
+const repeatSegment = vi.fn();
 const applySegmentMicPermissions = vi.fn();
 const notifyDebateChanged = vi.fn();
 const sweepOrphanedEgress = vi.fn();
@@ -51,7 +53,7 @@ vi.mock('@/lib/auth/require-moderator', () => ({
 vi.mock('@/lib/debate/transitions', () => ({
   startSegment: (a: unknown) => startSegment(a),
   endSegment: vi.fn(),
-  repeatSegment: vi.fn(),
+  repeatSegment: (a: unknown) => repeatSegment(a),
 }));
 vi.mock('@/lib/debate/end-segment-flow', () => ({
   performSegmentEnd: (a: unknown) => performSegmentEnd(a),
@@ -60,6 +62,7 @@ vi.mock('@/lib/debate/end-segment-flow', () => ({
 vi.mock('@/lib/debate/expiry-registry', () => ({
   cancelSegmentExpiry: (a: unknown) => cancelSegmentExpiry(a),
   scheduleSegmentExpiry: (...a: unknown[]) => scheduleSegmentExpiry(...a),
+  cancelPrepForceEnd: (a: unknown) => cancelPrepForceEnd(a),
 }));
 vi.mock('@/lib/debate/mic-control', () => ({
   applySegmentMicPermissions: (...a: unknown[]) => applySegmentMicPermissions(...a),
@@ -144,6 +147,7 @@ beforeEach(() => {
   requireUserFromRequest.mockResolvedValue(USER_ID);
   hasModeratorRole.mockResolvedValue(true);
   startSegment.mockResolvedValue({ id: SEGMENT_ID, sequence_order: 1 });
+  repeatSegment.mockResolvedValue({ id: SEGMENT_ID, sequence_order: 1 });
   performSegmentEnd.mockResolvedValue({ id: SEGMENT_ID, sequence_order: 1 });
   scheduleSegmentExpiry.mockResolvedValue(undefined);
   applySegmentMicPermissions.mockResolvedValue(undefined);
@@ -323,7 +327,12 @@ describe('POST segments — who may end one (#136)', () => {
     const res = await POST(request('start'), ctx());
 
     expect(res.status).toBe(403);
-    await expect(res.json()).resolves.toEqual({ error: 'Missing listening_moderator role' });
+    // 🔴 Not "Missing listening_moderator role". Since `I'm ready`, the loser
+    // of this race is as often a debater as a stranger — the prep ended a beat
+    // before they pressed — and this message renders in a red alert on their
+    // rail, telling them something false about their own account. The `end`
+    // branch three lines above already says the true thing.
+    await expect(res.json()).resolves.toEqual({ error: 'Not authorized to start this segment' });
     expect(startSegment).not.toHaveBeenCalled();
   });
 
@@ -366,7 +375,10 @@ function poolRespondsForStart({
   query.mockImplementation(async (sql: string, params?: unknown[]) => {
     // The prep check: scoped to this one segment, and matched on the seat the
     // prep belongs to rather than on any seat the caller happens to hold.
-    if (/prep_started_at/i.test(sql)) {
+    // Matched on `prep_speaker_id`, which is this query's alone — the
+    // allocated_seconds read now names `prep_started_at` too, to collect the
+    // force-end timers the coming RPC will strand.
+    if (/prep_speaker_id/i.test(sql)) {
       const asked = params?.[2] ?? null;
       const ok = prepSpeakerId !== null && prepOwnerUserId !== null && asked === prepOwnerUserId;
       return { rows: [{ ok }], rowCount: 1 };
@@ -424,7 +436,7 @@ describe('POST segments — who may start one', () => {
     const res = await POST(request('start'), ctx());
 
     expect(res.status).toBe(200);
-    expect(query.mock.calls.some(c => /prep_started_at/i.test(String(c[0])))).toBe(false);
+    expect(query.mock.calls.some(c => /prep_speaker_id/i.test(String(c[0])))).toBe(false);
   });
 
   /** Repeat is untouched: it is the moderator's, and a running prep buys nothing. */
@@ -436,5 +448,84 @@ describe('POST segments — who may start one', () => {
 
     expect(res.status).toBe(403);
     await expect(res.json()).resolves.toEqual({ error: 'Missing listening_moderator role' });
+  });
+});
+
+/**
+ * The prep force-end timer, and where it is released.
+ *
+ * `schedulePrepForceEnd` arms one `setTimeout` per running prep, and the prep
+ * route cancels it when the moderator ends that prep. Three other things end a
+ * prep — `start_segment` charges the prep on the segment it starts, and
+ * `repeat_segment` charges every prep in the debate — and neither released the
+ * timer. Nothing goes wrong today, because `forceEndPrep` re-reads and returns
+ * on a non-`upcoming` status; the timer is still held past the thing it was
+ * watching, and it is released where its siblings are.
+ */
+const PREP_A = '0a8b6ec6-7a37-4c2f-95ab-2f8c31e2d001';
+const PREP_B = '0a8b6ec6-7a37-4c2f-95ab-2f8c31e2d002';
+
+function poolRespondsWithPrep(prepping: string[] | null) {
+  query.mockImplementation(async (sql: string) => {
+    if (/array_agg/i.test(sql)) {
+      return { rows: [{ allocated_seconds: 360, prepping }], rowCount: 1 };
+    }
+    if (/SELECT\s+livekit_room_name,\s*livekit_egress_id/i.test(sql)) {
+      // Already running, so the egress bootstrap is not reached.
+      return { rows: [{ livekit_room_name: ROOM, livekit_egress_id: 'eg-1' }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  });
+}
+
+describe('POST segments — releasing the prep force-end timer', () => {
+  it('cancels the timer for the prep a start just charged', async () => {
+    poolRespondsWithPrep([SEGMENT_ID]);
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(cancelPrepForceEnd).toHaveBeenCalledWith(SEGMENT_ID);
+  });
+
+  it('leaves the timer armed when the start itself fails', async () => {
+    // The prep is still running, so the thing that force-ends it must be too.
+    poolRespondsWithPrep([SEGMENT_ID]);
+    startSegment.mockRejectedValue(new Error('Not authorized'));
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(500);
+    expect(cancelPrepForceEnd).not.toHaveBeenCalled();
+  });
+
+  it('cancels every timer a repeat stops, on whatever segment it was armed', async () => {
+    // The ordinary case: a retake of N-1 while the live prep belongs to N.
+    poolRespondsWithPrep([PREP_A, PREP_B]);
+
+    const res = await POST(request('repeat'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(cancelPrepForceEnd).toHaveBeenCalledWith(PREP_A);
+    expect(cancelPrepForceEnd).toHaveBeenCalledWith(PREP_B);
+  });
+
+  it('leaves the timers armed when the repeat itself fails', async () => {
+    poolRespondsWithPrep([PREP_A]);
+    repeatSegment.mockRejectedValue(new Error('Not authorized'));
+
+    const res = await POST(request('repeat'), ctx());
+
+    expect(res.status).toBe(500);
+    expect(cancelPrepForceEnd).not.toHaveBeenCalled();
+  });
+
+  it('asks for nothing to cancel when no prep is running', async () => {
+    poolRespondsWithPrep(null);
+
+    const res = await POST(request('repeat'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(cancelPrepForceEnd).not.toHaveBeenCalled();
   });
 });

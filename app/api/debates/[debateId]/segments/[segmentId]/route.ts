@@ -9,7 +9,7 @@ import { startSegment, repeatSegment } from '@/lib/debate/transitions';
 import { applySegmentMicPermissions } from '@/lib/debate/mic-control';
 import { performSegmentEnd } from '@/lib/debate/end-segment-flow';
 import { canEndSegment } from '@/lib/debate/end-segment-authz';
-import { scheduleSegmentExpiry, cancelSegmentExpiry } from '@/lib/debate/expiry-registry';
+import { scheduleSegmentExpiry, cancelSegmentExpiry, cancelPrepForceEnd } from '@/lib/debate/expiry-registry';
 import { getPool } from '@/lib/db/pool';
 import { activeWorkers } from '@/lib/transcription/registry';
 import { TranscriptionWorker } from '@/lib/transcription/worker';
@@ -171,20 +171,38 @@ export async function POST(
     }
   } else if (action === 'start') {
     if (!(await mayStartSegment(debateId, segmentId, callerUserId))) {
-      return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });
+      // 🔴 Not "Missing listening_moderator role". Since `I'm ready` this
+      // refusal reaches debaters as often as strangers — the prep ended a beat
+      // before the press landed — and it renders in a red alert on their rail.
+      // Telling a debater they are missing a moderator role is false about
+      // their own account; the `end` branch above already says the true thing.
+      return NextResponse.json({ error: 'Not authorized to start this segment' }, { status: 403 });
     }
   } else if (!(await hasModeratorRole(callerUserId))) {
     return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });
   }
 
-  // Resolve allocated_seconds for the segment — needed for start / repeat
+  // Resolve allocated_seconds for the segment — needed for start / repeat —
+  // and, in the same round trip, every segment of this debate carrying a
+  // running prep.
+  //
+  // 🔴 The prep list has to be read *before* the RPC, because the RPC is what
+  // clears `prep_started_at`: afterwards there is nothing left to find and the
+  // force-end timer for a prep that is over stays armed. `start_segment`
+  // charges the prep on the segment it starts; `repeat_segment` charges every
+  // prep in the debate, which is why this is a list rather than one id.
   const pool = getPool();
-  const { rows } = await pool.query<{ allocated_seconds: number }>(
-    `SELECT allocated_seconds FROM listening.debate_segments WHERE id = $1 AND debate_id = $2`,
+  const { rows } = await pool.query<{ allocated_seconds: number; prepping: string[] | null }>(
+    `SELECT s.allocated_seconds,
+            (SELECT array_agg(p.id) FROM listening.debate_segments p
+              WHERE p.debate_id = $2 AND p.prep_started_at IS NOT NULL) AS prepping
+       FROM listening.debate_segments s
+      WHERE s.id = $1 AND s.debate_id = $2`,
     [segmentId, debateId],
   );
   if (rows.length === 0) return NextResponse.json({ error: 'Segment not found' }, { status: 404 });
   const durationSeconds = rows[0].allocated_seconds;
+  const preppingSegmentIds = rows[0].prepping ?? [];
 
   try {
     if (action === 'start') {
@@ -200,6 +218,11 @@ export async function POST(
         [debateId],
       );
       const segment = await startSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
+      // `start_segment` charged and cleared this segment's prep, so whatever
+      // was watching it has nothing left to watch. Cancelled after the RPC,
+      // never before: a start that failed leaves the prep running, and the
+      // force-end is the only thing that will ever stop it.
+      cancelPrepForceEnd(segmentId);
       await applySegmentMicPermissions(debateId, segmentId);
 
       // Server-authoritative expiry. The moderator's tab no longer drives this.
@@ -342,6 +365,10 @@ export async function POST(
 
     // 'repeat' — full reset of the segment timer + clear bonus used; re-apply mic permissions
     const segment = await repeatSegment({ debateId, segmentId, moderatorUserId: callerUserId, durationSeconds });
+    // A retake stops every prep in the debate and charges each — ordinarily a
+    // prep on the segment *after* the one being repeated, which is why this
+    // releases the list read above rather than this segment's own timer.
+    for (const prepSegmentId of preppingSegmentIds) cancelPrepForceEnd(prepSegmentId);
     await applySegmentMicPermissions(debateId, segmentId);
     // repeat resets end_time, so the old deadline is wrong — re-arm from the
     // new one before telling anyone the clock is running again.
