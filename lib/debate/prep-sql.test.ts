@@ -37,13 +37,16 @@ import { startPrep, endPrep } from './transitions';
 
 const REPO = path.resolve(__dirname, '../..');
 
-// 🔴 Staging is searched FIRST, because it holds the migration that has not
-// been applied yet and is therefore the newest word on any function it
-// redefines. Searching the applied tree first would read the *previous*
-// `repeat_segment` and score this task's amendment as absent.
+// The applied tree is searched first and staging is the fallback, and only one
+// function is ever looked up this way: `start_prep`, which exactly one
+// migration defines — this one. So before the apply the lookup falls through to
+// staging, after the apply it finds the committed file, and in both cases it
+// lands on the same migration. Everything else this file asserts is read out of
+// *that* text, never looked up separately, which is what keeps the amended
+// `repeat_segment` from being confused with the deployed one it replaces.
 const SOURCES = [
-  path.join(REPO, '.superpowers/sdd/2026-12-03-between-segment-prep'),
   path.join(REPO, 'supabase/migrations'),
+  path.join(REPO, '.superpowers/sdd/2026-12-03-between-segment-prep'),
 ];
 
 /** A CREATE (OR REPLACE) of `fn` — a GRANT, REVOKE or DROP naming it is not a definition. */
@@ -74,18 +77,34 @@ function sourceDefining(fn: string): { file: string; sql: string } {
  * definition of it in the new migration is a replacement or a creation. Only a
  * creation gets Postgres's default `EXECUTE` grant to PUBLIC, and only a
  * creation therefore needs a revoke.
+ *
+ * 🔴 The migration under test is excluded from its own baseline, by the path
+ * `sourceDefining` read it from. Without that, the day this file is applied and
+ * committed into `supabase/migrations/` it starts answering its own question:
+ * every function it creates reads as already applied, `created` collapses to
+ * empty, and the revoke guard passes by having nothing left to check. The
+ * exclusion is by path rather than by filename or version so that it holds
+ * whether the migration is still in staging or sitting in the applied tree
+ * beside the ones it is being compared against.
  */
 function alreadyApplied(fn: string): boolean {
+  const self = prepMigrationSource().file;
   const dir = path.join(REPO, 'supabase/migrations');
   if (!existsSync(dir)) return false;
   return readdirSync(dir)
     .filter((f) => f.endsWith('.sql'))
-    .some((f) => definitionOf(fn).test(readFileSync(path.join(dir, f), 'utf8')));
+    .map((f) => path.join(dir, f))
+    .filter((f) => f !== self)
+    .some((f) => definitionOf(fn).test(readFileSync(f, 'utf8')));
 }
 
 /** The migration this task produces, found by the function only it creates. */
+function prepMigrationSource(): { file: string; sql: string } {
+  return sourceDefining('start_prep');
+}
+
 function prepMigration(): string {
-  return sourceDefining('start_prep').sql;
+  return prepMigrationSource().sql;
 }
 
 /** The body of a definition, from its header to the closing `$$;`. */
