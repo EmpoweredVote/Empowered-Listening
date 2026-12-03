@@ -146,4 +146,12 @@ export async function endPrepTime(args: {
 //
 // The wrapper is gone rather than left in place because calling it alongside
 // end_segment would charge the pool twice. The RPC itself is left defined and
+// revoked; dropping it is a separate change.// `consumeBonusTime` used to live here, wrapping listening.consume_bonus_time.
+// It was never called by anything, which is exactly why the bonus pool never
+// depleted. Spending the pool is now part of listening.end_segment (migration
+// 20261122003246), where it is atomic with the status transition and charged
+// only once however many callers race to end the segment.
+//
+// The wrapper is gone rather than left in place because calling it alongside
+// end_segment would charge the pool twice. The RPC itself is left defined and
 // revoked; dropping it is a separate change.

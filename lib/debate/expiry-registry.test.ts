@@ -19,6 +19,10 @@ import {
   pendingExpiryCount,
   rescheduleActiveSegments,
   scheduleSegmentExpiry,
+  schedulePrepForceEnd,
+  cancelPrepForceEnd,
+  pendingPrepCount,
+  reschedulePendingPreps,
 } from './expiry-registry';
 
 const DEBATE = 'd008dcf0-4430-4537-a901-94d8719c0673';
@@ -370,5 +374,142 @@ describe('review findings', () => {
     await vi.advanceTimersByTimeAsync(EXPIRY_RETRY_MS * 3);
     expect(performSegmentEnd).not.toHaveBeenCalled();
     expect(pendingExpiryCount()).toBe(0);
+  });
+});
+
+// --- Prep force-end -------------------------------------------------------
+
+const endPrep = vi.fn();
+vi.mock('@/lib/debate/notify', () => ({ notifyDebateChanged: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('@/lib/debate/transitions', () => ({
+  endPrep: (a: unknown) => endPrep(a),
+}));
+
+/** What schedulePrepForceEnd reads: a running prep is upcoming with prep_started_at set. */
+function prepRow(over: Partial<Record<string, unknown>> = {}) {
+  return {
+    rows: [{
+      status: 'upcoming',
+      prep_started_at: new Date(NOW).toISOString(),
+      prep_time_end_time: new Date(NOW + 300_000).toISOString(),
+      ...over,
+    }],
+  };
+}
+
+/** What the force-end re-reads when it fires. */
+function prepFireRow(over: Partial<Record<string, unknown>> = {}) {
+  return {
+    rows: [{ status: 'upcoming', prep_started_at: new Date(NOW).toISOString(), moderator_user_id: MODERATOR, ...over }],
+  };
+}
+
+describe('prep force-end', () => {
+  beforeEach(() => {
+    endPrep.mockReset().mockResolvedValue({ id: SEGMENT });
+    cancelPrepForceEnd(SEGMENT);
+  });
+  afterEach(() => cancelPrepForceEnd(SEGMENT));
+
+  it('is armed when prep starts and cancelled when it ends', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    expect(pendingPrepCount()).toBe(1);
+
+    cancelPrepForceEnd(SEGMENT);
+    expect(pendingPrepCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(endPrep).not.toHaveBeenCalled();
+  });
+
+  it('ends the prep as the moderator at the floor, and not before', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(endPrep).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(endPrep).toHaveBeenCalledWith({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
+  });
+
+  it('a prep whose floor is already past fires immediately rather than scheduling into the past', async () => {
+    query.mockResolvedValueOnce(prepRow({ prep_time_end_time: new Date(NOW - 3_600_000).toISOString() }));
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(endPrep).toHaveBeenCalledOnce();
+  });
+
+  it('does nothing when the prep was already ended by the time it fires', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow({ prep_started_at: null }));
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(endPrep).not.toHaveBeenCalled();
+  });
+
+  it('arms nothing for a segment with no prep running', async () => {
+    query.mockResolvedValueOnce(prepRow({ prep_started_at: null }));
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    expect(pendingPrepCount()).toBe(0);
+  });
+
+  it('keeps its timers apart from the segment expiry timer of the same segment', async () => {
+    query.mockResolvedValueOnce(segmentRow());
+    await scheduleSegmentExpiry(DEBATE, SEGMENT);
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    expect(pendingExpiryCount()).toBe(1);
+    expect(pendingPrepCount()).toBe(1);
+
+    cancelPrepForceEnd(SEGMENT);
+    expect(pendingExpiryCount()).toBe(1);
+    cancelSegmentExpiry(SEGMENT);
+  });
+
+  it('two concurrent arms leave exactly one timer', async () => {
+    query.mockResolvedValue(prepRow());
+    await Promise.all([schedulePrepForceEnd(DEBATE, SEGMENT), schedulePrepForceEnd(DEBATE, SEGMENT)]);
+    expect(pendingPrepCount()).toBe(1);
+  });
+
+  it('retries a failed force-end, then gives up after the same four attempts as expiry', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+    endPrep.mockRejectedValue(new Error('db down'));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    for (let i = 1; i < EXPIRY_MAX_ATTEMPTS; i++) {
+      expect(pendingPrepCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(EXPIRY_RETRY_MS);
+    }
+    expect(endPrep).toHaveBeenCalledTimes(EXPIRY_MAX_ATTEMPTS);
+    expect(pendingPrepCount()).toBe(0);
+    err.mockRestore();
+  });
+
+  it('reschedulePendingPreps re-arms upcoming segments with a prep_started_at, on live debates only', async () => {
+    query.mockResolvedValueOnce({ rows: [{ id: SEGMENT, debate_id: DEBATE }] });
+    query.mockResolvedValueOnce(prepRow());
+    const n = await reschedulePendingPreps();
+    expect(n).toBe(1);
+    expect(pendingPrepCount()).toBe(1);
+
+    const sql = String(query.mock.calls[0][0]);
+    expect(sql).toMatch(/d\.status\s*=\s*'live'/);
+    expect(sql).toMatch(/s\.status\s*=\s*'upcoming'/);
+    expect(sql).toMatch(/prep_started_at IS NOT NULL/);
+  });
+
+  it('nothing is armed when shouldRunSegmentExpiry is false: the boot path is what is gated', () => {
+    // The registry arms whatever it is asked to; instrumentation.ts only calls
+    // reschedulePendingPreps behind this gate, exactly as for segment expiry.
+    expect(shouldRunSegmentExpiry({ NODE_ENV: 'development' })).toBe(false);
+    expect(shouldRunSegmentExpiry({ NODE_ENV: 'production' })).toBe(true);
   });
 });

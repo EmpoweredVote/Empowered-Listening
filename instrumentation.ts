@@ -9,10 +9,12 @@ export async function register() {
     // abandon watch starts, so a debate that is still being run is ticking
     // again before anything starts deciding whether it has been left.
     try {
-      const { rescheduleActiveSegments, shouldRunSegmentExpiry } =
+      const { rescheduleActiveSegments, reschedulePendingPreps, shouldRunSegmentExpiry } =
         await import('./lib/debate/expiry-registry');
       if (shouldRunSegmentExpiry()) {
         await rescheduleActiveSegments();
+        // A running prep has no segment clock, but it has a force-end floor.
+        await reschedulePendingPreps();
       }
     } catch (err) {
       console.error('[expiry] failed to re-arm segment timers:', err);
