@@ -94,7 +94,9 @@ function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmat
   act(() =>
     root!.render(
       <CockpitShell
+        debateId="deb-1"
         viewerRole={viewerRole}
+        isModerator={viewerRole === 'moderator'}
         mySpeakerId={viewerRole === 'affirmative' ? AFFIRMATIVE.id : NEGATIVE.id}
         topic="Resolved: municipal broadband"
         stage={<div data-testid="stage">stage</div>}

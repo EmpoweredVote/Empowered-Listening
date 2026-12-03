@@ -1,4 +1,5 @@
 import { BonusPools } from './BonusPools';
+import { PrepControls, type PrepControlsProps } from './PrepControls';
 import { SegmentRail } from './SegmentRail';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 import type { RailItem } from '@/lib/debate/segment-rail';
@@ -55,6 +56,13 @@ export interface CockpitHeaderProps {
    */
   prepMs: number | null;
   timerState: SegmentTimerState;
+  /**
+   * Everything the prep row needs beyond `pools`, which it shares with
+   * `BonusPools` so that a button and the pool it spends from are the same
+   * column of the same row. The moderator-only buttons live here, under the
+   * pools, rather than in a panel two clicks away from the clocks they move.
+   */
+  prep: Omit<PrepControlsProps, 'pools'>;
 }
 
 export function CockpitHeader({
@@ -66,6 +74,7 @@ export function CockpitHeader({
   clockMs,
   prepMs,
   timerState,
+  prep,
 }: CockpitHeaderProps) {
   const overrun = clockMs !== null && clockMs < 0;
   const clock = clockMs === null ? '—' : overrun ? `+${formatMMSS(-clockMs)}` : formatMMSS(clockMs);
@@ -119,6 +128,7 @@ export function CockpitHeader({
 
       <div className="mt-2">
         <BonusPools pools={pools} mySpeakerId={mySpeakerId} />
+        <PrepControls pools={pools} {...prep} />
       </div>
     </header>
   );

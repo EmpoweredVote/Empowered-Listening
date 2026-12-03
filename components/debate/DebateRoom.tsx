@@ -176,7 +176,9 @@ function InnerRoom({
 
   return (
     <CockpitShell
+      debateId={debateId}
       viewerRole={viewerRole}
+      isModerator={isModerator}
       mySpeakerId={mySeat?.id ?? null}
       topic={topic}
       asideLabel={isModerator ? 'Run of show' : 'Notes'}

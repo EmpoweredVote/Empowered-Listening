@@ -50,7 +50,14 @@ const FRAME_TONE: Record<SegmentTimerState, string> = {
 };
 
 export interface CockpitShellProps {
+  debateId: string;
   viewerRole: 'affirmative' | 'negative' | 'moderator';
+  /**
+   * A strict seat match, never `viewerRole`, which falls back to `'moderator'`
+   * when a seat cannot be read. The header's prep buttons are participation,
+   * and a viewer whose seat failed to resolve must not be offered them.
+   */
+  isModerator: boolean;
   mySpeakerId: string | null;
   topic: string | null;
   stage: ReactNode;
@@ -62,7 +69,9 @@ export interface CockpitShellProps {
 }
 
 export function CockpitShell({
+  debateId,
   viewerRole,
+  isModerator,
   mySpeakerId,
   topic,
   stage,
@@ -280,6 +289,20 @@ export function CockpitShell({
         clockMs={clockMs}
         prepMs={prepMs}
         timerState={timerState}
+        prep={{
+          debateId,
+          speakers: Object.values(speakers),
+          // 🔴 The reader rule, and the only place it is applied: prep is
+          // running when the segment is `paused` with a `prep_time_end_time`.
+          // `prep_speaker_id` names which seat; it never decides that prep is
+          // running, because `start_segment`, `repeat_segment` and
+          // `end_segment` all leave a stale owner behind on a segment that is
+          // running perfectly normally.
+          prepRunning: segmentStatus === 'paused' && activeSegment?.prep_time_end_time != null,
+          prepSpeakerId: activeSegment?.prep_speaker_id ?? null,
+          segmentActive: segmentStatus === 'active',
+          isModerator,
+        }}
       />
 
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>
