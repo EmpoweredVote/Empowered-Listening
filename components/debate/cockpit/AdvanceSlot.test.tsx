@@ -450,4 +450,70 @@ describe('AdvanceSlot', () => {
 
     await act(async () => resolve({ ok: true }));
   });
+
+  /**
+   * 🔴 **While a segment is running both controls point at it, and two calls
+   * against one segment in the same frame costs a take.**
+   *
+   * `end` and `repeat` are the moderator's, side by side, and on an active
+   * segment `advanceSlot` aims both at the same row. Fire them together and
+   * if `repeat` lands first the take restarts and the `end` immediately
+   * completes the restarted take: a speaker is cut off mid-sentence in front
+   * of an audience. Both RPCs lock the row, so the bonus-pool invariant
+   * survives it — the take does not.
+   *
+   * The panel this replaces could not do it: one `segmentBusyRef` covered
+   * start, end and repeat together. Splitting the bookkeeping per control was
+   * right, because the two can aim at different segments — so the guard is
+   * scoped to the segment rather than shared outright.
+   */
+  it('refuses a repeat while an end on the same segment is in flight', async () => {
+    let settleEnd!: (v: unknown) => void;
+    authFetch.mockReturnValueOnce(new Promise(r => (settleEnd = r))).mockResolvedValue({ ok: true });
+
+    // The moderator's view of a running segment: both controls, one target.
+    const el = render({ action: modEndS1(), repeat: repeatS1() });
+
+    await act(async () => advanceButton(el)!.click());
+    expect(repeatButton(el)!.disabled).toBe(true);
+    // Disabled, not "Repeating…": nothing was repeated, and a label saying
+    // otherwise would be a lie about what is in flight.
+    expect(repeatButton(el)!.textContent).toContain('Repeat AC');
+
+    await act(async () => repeatButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+
+    // 🔴 Released when the call lands, not held for ever. Once the end is
+    // through, the take that just ended is exactly the one a moderator wants
+    // to retake, and the control has to be there for it.
+    await act(async () => settleEnd({ ok: true }));
+    await flush();
+    expect(repeatButton(el)!.disabled).toBe(false);
+
+    await act(async () => repeatButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(authFetch.mock.calls[1][1].body)).toEqual({ action: 'repeat' });
+  });
+
+  it('refuses an end while a repeat on the same segment is in flight', async () => {
+    let settleRepeat!: (v: unknown) => void;
+    authFetch
+      .mockReturnValueOnce(new Promise(r => (settleRepeat = r)))
+      .mockResolvedValue({ ok: true });
+
+    const el = render({ action: modEndS1(), repeat: repeatS1() });
+
+    await act(async () => repeatButton(el)!.click());
+    expect(advanceButton(el)!.disabled).toBe(true);
+    expect(advanceButton(el)!.textContent).toContain('End segment');
+
+    await act(async () => advanceButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => settleRepeat({ ok: true }));
+    await flush();
+  });
 });

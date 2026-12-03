@@ -52,6 +52,59 @@ export interface AdvanceSlotProps {
  */
 const REPEATING = 'Repeating…';
 
+/** Which control holds the lock below. Two, and they are not interchangeable. */
+type Presser = 'primary' | 'retake';
+
+/**
+ * 🔴 **One call at a time against one segment, across both controls.**
+ *
+ * While a segment is running `advanceSlot` aims the primary (`end`) and
+ * Repeat at the *same row*. Pressed in the same frame, with `repeat` landing
+ * first, the take restarts and the `end` immediately completes the restarted
+ * take — a speaker cut off mid-sentence in front of an audience. Both RPCs
+ * lock the row, so `bonus_time_seconds + SUM(bonus_seconds_used) = 60`
+ * survives it; the take does not.
+ *
+ * The panel this replaces could not do it: one `segmentBusyRef` covered
+ * start, end and repeat together. Splitting the bookkeeping per control was
+ * still right — the two genuinely aim at different segments once one
+ * completes, and a shared flag would disable the wrong one — so the guard is
+ * scoped to the *segment* rather than shared outright.
+ *
+ * 🔴 Held only while a call is in flight, and released whether it lands or
+ * fails. A lock held past a successful end would kill Repeat on the take that
+ * just ended, which is the moment a moderator most wants it. Each control
+ * keeps its own press spent per take; that is a different question and is
+ * `usePress`'s.
+ *
+ * The ref is what actually guards: `disabled` does not take effect until
+ * React re-renders, so two clicks in one frame both pass the render that
+ * decides it. The state exists only so the other control can *look*
+ * unavailable.
+ */
+function useSegmentLock() {
+  const ref = useRef<{ owner: Presser; segmentId: string } | null>(null);
+  const [held, setHeld] = useState<{ owner: Presser; segmentId: string } | null>(null);
+
+  return {
+    /** False when a call is already in flight against this segment. */
+    claim(owner: Presser, segmentId: string): boolean {
+      if (ref.current?.segmentId === segmentId) return false;
+      ref.current = { owner, segmentId };
+      setHeld({ owner, segmentId });
+      return true;
+    },
+    release(owner: Presser, segmentId: string) {
+      if (ref.current?.owner === owner && ref.current.segmentId === segmentId) ref.current = null;
+      setHeld(prev => (prev?.owner === owner && prev.segmentId === segmentId ? null : prev));
+    },
+    /** Held by the *other* control, against this same segment. */
+    blocks(owner: Presser, segmentId: string | null): boolean {
+      return held !== null && segmentId !== null && held.segmentId === segmentId && held.owner !== owner;
+    },
+  };
+}
+
 /**
  * One control's press bookkeeping, keyed on the take the press was made on.
  *
@@ -70,7 +123,7 @@ const REPEATING = 'Repeating…';
  * the same time against different segments, so a single shared busy flag would
  * disable the wrong control.
  */
-function usePress(debateId: string) {
+function usePress(debateId: string, owner: Presser, lock: ReturnType<typeof useSegmentLock>) {
   // The ref is the same double-click guard the moderator panel this replaces
   // carried — set synchronously, it closes the window `disabled` leaves open
   // until React re-renders.
@@ -95,6 +148,9 @@ function usePress(debateId: string) {
     // is in flight cannot make the bookkeeping disagree with the call that was
     // actually sent.
     if (pressedRef.current === key) return;
+    // The other control may already have a call in flight against this very
+    // segment. Checked synchronously, before anything is sent.
+    if (!lock.claim(owner, segmentId)) return;
     pressedRef.current = key;
     setPressedOn(key);
     setFailure(null);
@@ -115,6 +171,11 @@ function usePress(debateId: string) {
       });
     } catch (err) {
       setFailure({ key, message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      // 🔴 In a `finally`, so the successful `return` above releases it too.
+      // The lock covers the window in which two calls could overlap and
+      // nothing more — this control's own press stays spent below.
+      lock.release(owner, segmentId);
     }
     // Reached only when the press failed, and then the control has to come
     // back — the debate has not moved and somebody still has to move it.
@@ -133,8 +194,9 @@ function usePress(debateId: string) {
 }
 
 export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
-  const primary = usePress(debateId);
-  const retake = usePress(debateId);
+  const lock = useSegmentLock();
+  const primary = usePress(debateId, 'primary', lock);
+  const retake = usePress(debateId, 'retake', lock);
 
   // Each control's key is its own target's, straight off the decision. Neither
   // is derived here and neither is borrowed from the other — see
@@ -144,6 +206,13 @@ export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
 
   const actionBusy = primary.busyOn(actionKey);
   const repeatBusy = retake.busyOn(repeatKey);
+  // 🔴 Disabled is wider than busy, and only on the same segment. A control
+  // the *other* one has a call in flight against is unavailable, but nothing
+  // of its own is in flight — so it is disabled while keeping its own label
+  // and `aria-busy`. Saying "Repeating…" because an End is in flight would be
+  // a lie about what is happening to the take.
+  const actionDisabled = actionBusy || lock.blocks('primary', action?.segmentId ?? null);
+  const repeatDisabled = repeatBusy || lock.blocks('retake', repeat?.segmentId ?? null);
   const error = primary.errorOn(actionKey) ?? retake.errorOn(repeatKey);
 
   return (
@@ -164,7 +233,7 @@ export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
             data-control="advance"
             data-action={action.kind}
             onClick={() => void primary.press(action.segmentId, actionKey!, action.kind)}
-            disabled={actionBusy}
+            disabled={actionDisabled}
             aria-busy={actionBusy}
             className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
           >
@@ -178,7 +247,7 @@ export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
             type="button"
             data-control="repeat"
             onClick={() => void retake.press(repeat.segmentId, repeatKey!, 'repeat')}
-            disabled={repeatBusy}
+            disabled={repeatDisabled}
             aria-busy={repeatBusy}
             className="rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
           >

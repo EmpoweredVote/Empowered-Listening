@@ -4,8 +4,11 @@
  * Pure: reads no clock (timers are server-authoritative) and never throws; the
  * empty state is a real result, `{ action: null, repeat: null }`.
  *
- * 🔴 `canEndSegment` is the authority on who may end a segment; it is called,
- * not re-derived. Start and repeat key on `isModerator` (the seat is held),
+ * 🔴 `canEndSegment` is the authority on who may end an *active* segment; it
+ * is called, not re-derived. The one case it does not cover is the
+ * moderator's End on a segment that prep has paused, which that module
+ * deliberately refuses and hands to the route's role check — see the `paused`
+ * branch below. Start and repeat key on `isModerator` (the seat is held),
  * never on `viewerRole`, which falls back to 'moderator' when a seat cannot be
  * read. `viewerRole` only picks the end label.
  *
@@ -88,7 +91,31 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
   let action: SlotAction | null = null;
   if (debateStatus === 'scheduled' || debateStatus === 'live') {
     if (running) {
-      if (running.status === 'active' && canEndSegment({ segment: running, speakers, userId })) {
+      // 🔴 Two rules, because there are two authorities — and the second is
+      // not this file re-deriving the first.
+      //
+      // For an `active` segment `canEndSegment` decides, for every seat, and
+      // is called rather than restated. It refuses a `paused` segment for
+      // everybody, and says why: that status test is its own, with no
+      // counterpart in the SQL, and it exists so a *speaker* cannot end a
+      // segment whose clock prep has stopped — their speaking time is not
+      // running. The same comment hands the other half over explicitly,
+      // "while a moderator still can, through the role check the route keeps
+      // alongside this", and the segment route says it from its side: the
+      // `listening_moderator` read is there for "something a moderator can do
+      // that the seat test does not, such as ending a segment that prep has
+      // paused".
+      //
+      // So the `paused` branch below is that role check given a surface, not
+      // a second seat test. It had one until this slot replaced the moderator
+      // panel, which rendered End under `getActiveSegment()` — a segment that
+      // is `active` *or* `paused`. Losing it leaves a debate stranded in prep
+      // with no way on but Repeat, and a repeat costs the take.
+      const endable =
+        running.status === 'active'
+          ? canEndSegment({ segment: running, speakers, userId })
+          : running.status === 'paused' && isModerator;
+      if (endable) {
         action = {
           kind: 'end',
           segmentId: running.id,

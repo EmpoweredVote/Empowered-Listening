@@ -326,6 +326,14 @@ describe('DebateRoom — the cockpit mounted', () => {
     const advance = q(el, '[data-control="advance"]')!;
     expect(advance.textContent).toContain('End segment');
     expect(advance.textContent).not.toContain("I'm finished");
+
+    // 🔴 Repeat travels the same two components as the action and nothing
+    // else asserts it arrives: the shell's own test pins `repeat: null`
+    // throughout. A running segment is a repeatable one, and it is named for
+    // what it retakes.
+    const repeat = q(el, '[data-control="repeat"]');
+    expect(repeat).not.toBeNull();
+    expect(repeat!.textContent).toContain('Repeat AC');
     role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
   });
 

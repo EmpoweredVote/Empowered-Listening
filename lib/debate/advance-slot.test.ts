@@ -181,9 +181,51 @@ describe('advanceSlot', () => {
     const segments = segs(Object.fromEntries(LD_SEGMENTS.map((_, i) => [i + 1, 'completed'])));
     expect(advanceSlot(input({ debateStatus: 'completed', segments }))).toEqual({ action: null, repeat: null });
   });
-  it('offers nothing while a segment is paused for prep', () => {
-    expect(advanceSlot(input({ segments: segs({ 1: 'paused' }) })).action).toBeNull();
-    expect(advanceSlot(input({ ...asAff, segments: segs({ 1: 'paused' }) })).action).toBeNull();
+  /**
+   * 🔴 **The moderator's End survives prep; a speaker's does not**, and the
+   * two halves come from different authorities.
+   *
+   * `canEndSegment` refuses a `paused` segment for everybody. That is
+   * deliberate and documented there: the test has no counterpart in the SQL,
+   * it is the *speaker-side rendering rule*, and a speaker cannot end a
+   * segment whose clock prep has stopped because their speaking time is not
+   * running. The same comment says where the other half lives — "while a
+   * moderator still can, through the role check the route keeps alongside
+   * this" — and the route says it from its own side: the `listening_moderator`
+   * read exists for "something a moderator can do that the seat test does
+   * not, such as ending a segment that prep has paused".
+   *
+   * So this is not a second derivation of the seat test. `canEndSegment` stays
+   * the sole decider for every `active` segment and for every other seat; the
+   * `paused` case is the route's role check given a surface.
+   *
+   * It had one before. The panel this replaces rendered End and Repeat under
+   * `getActiveSegment()`, which returns a segment that is `active` *or*
+   * `paused`, so the moderator had a one-press End throughout prep. Without
+   * it a debate that prep has stranded has no way forward but Repeat — which
+   * costs the take, in front of an audience.
+   */
+  it('keeps the moderator End on a segment paused for prep', () => {
+    expect(advanceSlot(input({ segments: segs({ 1: 'paused' }) })).action).toEqual({
+      kind: 'end',
+      segmentId: 'seg-1',
+      takeKey: `seg-1#${startedAt(1)}`,
+      label: 'End segment',
+      busyLabel: 'Ending…',
+    });
+  });
+  it('offers nothing to anyone else while a segment is paused for prep', () => {
+    const paused = segs({ 1: 'paused' });
+    // The affirmative holds seg-1's floor and may end it while it runs. Prep
+    // has stopped their clock, so this one is not theirs to end.
+    expect(advanceSlot(input({ ...asAff, segments: paused })).action).toBeNull();
+    expect(advanceSlot(input({ ...asNeg, segments: paused })).action).toBeNull();
+    // And a seat that could not be read is not a moderator, whatever
+    // `viewerRole` fell back to.
+    expect(
+      advanceSlot(input({ segments: paused, userId: null, viewerRole: 'moderator', isModerator: false }))
+        .action,
+    ).toBeNull();
   });
   it('offers the moderator a repeat of the running take', () => {
     expect(advanceSlot(input({ segments: segs({ 1: 'active' }) })).repeat).toEqual({
