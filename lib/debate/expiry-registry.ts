@@ -1,9 +1,8 @@
 import 'server-only';
 import { getPool } from '@/lib/db/pool';
-import { performSegmentEnd } from '@/lib/debate/end-segment-flow';
+import { performSegmentEnd, afterServerSegmentStart } from '@/lib/debate/end-segment-flow';
 import { expiryTimestamp } from '@/lib/debate/expiry-time';
-import { endPrep } from '@/lib/debate/transitions';
-import { notifyDebateChanged } from '@/lib/debate/notify';
+import { startSegment } from '@/lib/debate/transitions';
 
 /**
  * Server-side segment expiry.
@@ -390,51 +389,111 @@ function schedulePrepRetry(debateId: string, segmentId: string): void {
 }
 
 /**
- * End a prep on the server's own authority, acting as the moderator the way
- * `expireSegment` does. `end_prep` reads whose prep it is from the segment, so
- * nothing is named here beyond the caller.
+ * A prep that has spent both pools is over, so **the segment begins**.
+ *
+ * 🔴 Not `end_prep`. §9 of the between-segment-prep design force-ended an
+ * exhausted prep and left the debate waiting for the moderator, which was
+ * right while prep was something a debater claimed — they had asked for the
+ * time and had not said they were ready. With prep automatic nobody asked for
+ * anything, and stopping the clock to wait for a press is exactly the stall
+ * the cascade exists to remove. Amended 2026-12-03.
+ *
+ * One call, and it is the one `I'm ready` makes: `listening.start_segment`
+ * charges the prep itself through `listening.charge_prep`, so nothing is spent
+ * for free and the two acts stay one press-equivalent.
+ *
+ * Acts as the moderator the way `expireSegment` does: the SQL authorises its
+ * caller and the server has no user of its own.
  */
 async function forceEndPrep(debateId: string, segmentId: string): Promise<void> {
+  let started = false;
+  let roomName: string | null = null;
   try {
     const pool = getPool();
 
     // Re-read: the debater may have ended it, or the segment started, since.
+    // The duration and the room come down with it, because what happens here
+    // is a segment starting rather than a prep stopping.
     const { rows } = await pool.query<{
       status: string;
+      debate_status: string;
       prep_started_at: string | null;
+      allocated_seconds: number;
       moderator_user_id: string | null;
+      livekit_room_name: string | null;
     }>(
-      `SELECT s.status, s.prep_started_at,
+      `SELECT s.status, s.prep_started_at, s.allocated_seconds,
+              (SELECT d.status FROM listening.debates d
+                WHERE d.id = s.debate_id) AS debate_status,
               (SELECT ds.user_id FROM listening.debate_speakers ds
                 WHERE ds.debate_id = s.debate_id AND ds.role = 'moderator'
-                LIMIT 1) AS moderator_user_id
+                LIMIT 1) AS moderator_user_id,
+              (SELECT d.livekit_room_name FROM listening.debates d
+                WHERE d.id = s.debate_id) AS livekit_room_name
          FROM listening.debate_segments s
         WHERE s.id = $1 AND s.debate_id = $2`,
       [segmentId, debateId],
     );
-    // Outcomes, not failures: nothing to end, or nobody to end it as.
+    // Outcomes, not failures: nothing to end, or nobody to act as.
     if (rows.length === 0 || rows[0].status !== 'upcoming' || !rows[0].prep_started_at) {
+      prepRetryAttempts.delete(segmentId);
+      return;
+    }
+
+    // 🔴 **`=== 'live'`, and this is the one path to `start_segment` that is
+    // not already behind that test.** `gapPlan` carries it for the other one;
+    // here there is nothing between this timer and an RPC whose last statement
+    // is an unconditional `UPDATE listening.debates SET status = 'live'`.
+    //
+    // A prep is running when the moderator ends the debate, or when
+    // `abandon-watch` cancels a room that emptied. Neither clears
+    // `prep_started_at`, so this timer stays armed for up to five more minutes
+    // and then starts a segment in a debate that is over: the row goes back to
+    // `live`, `afterServerSegmentStart` arms the next expiry and re-subscribes
+    // Deepgram to an empty room, and when *that* segment expires the gap runs
+    // again and reads `live`. The debate replays itself to segment 7 with
+    // nobody in it, billing for the privilege, and the observer route serves
+    // it because that route admits `live`.
+    if (rows[0].debate_status !== 'live') {
       prepRetryAttempts.delete(segmentId);
       return;
     }
     const moderatorUserId = rows[0].moderator_user_id;
     if (!moderatorUserId) {
       prepRetryAttempts.delete(segmentId);
-      console.error('[expiry] no moderator on debate %s — cannot end prep', debateId);
+      console.error('[expiry] no moderator on debate %s — cannot start the segment', debateId);
       return;
     }
+    roomName = rows[0].livekit_room_name;
 
-    await endPrep({ debateId, segmentId, callerUserId: moderatorUserId });
+    await startSegment({
+      debateId,
+      segmentId,
+      moderatorUserId,
+      durationSeconds: rows[0].allocated_seconds,
+    });
+    started = true;
     prepRetryAttempts.delete(segmentId);
-    console.info('[expiry] force-ended prep before segment %s of debate %s', segmentId, debateId);
-
-    // Tell clients the clock is over. A failed broadcast must not retry the
-    // end that already succeeded.
-    await notifyDebateChanged(debateId, 'prep-end').catch(() => {});
+    console.info(
+      '[expiry] prep before segment %s of debate %s ran out; started the segment',
+      segmentId, debateId,
+    );
   } catch (err) {
-    console.error('[expiry] failed to end prep for segment %s:', segmentId, err);
-    schedulePrepRetry(debateId, segmentId);
+    // 🔴 Only a failure to *start* is retried. Past the start the segment is
+    // running, and re-running this would call start_segment a second time on a
+    // row that is already active.
+    if (!started) {
+      console.error('[expiry] failed to start segment %s after its prep ran out:', segmentId, err);
+      schedulePrepRetry(debateId, segmentId);
+      return;
+    }
   }
+
+  if (!started) return;
+
+  // The mics, the expiry timer, the transcription worker and the clients —
+  // the same sequence every server-started segment gets, and it never throws.
+  await afterServerSegmentStart({ debateId, segmentId, roomName });
 }
 
 /**

@@ -22,7 +22,6 @@ let root: Root | null = null;
 interface Props {
   action?: SlotAction | null;
   repeat?: SlotDecision['repeat'];
-  grantPrep?: SlotDecision['grantPrep'];
   pause?: SlotDecision['pause'];
 }
 
@@ -32,7 +31,6 @@ function slot(props: Props) {
       debateId="d1"
       action={props.action ?? null}
       repeat={props.repeat ?? null}
-      grantPrep={props.grantPrep ?? null}
       pause={props.pause ?? null}
     />
   );
@@ -102,30 +100,13 @@ const startS2 = (): SlotAction => ({
 const repeatS1 = (takeKey = 's1#T1') => ({ segmentId: 's1', takeKey, label: 'Repeat AC' });
 
 /**
- * The prep before `s2`, to its owner. Both prep controls key on the same
- * string, built from the two accumulating counters and `prep_started_at` —
- * see `prepKeyFor` in `lib/debate/advance-slot.ts`.
+ * The prep running before `s2`, to its owner. The key is built from the two
+ * accumulating counters and `prep_started_at` — see `prepKeyFor` in
+ * `lib/debate/advance-slot.ts`.
  */
-const IDLE = 's2#prep#0:0#idle';
 const RUNNING = 's2#prep#0:0#2026-12-02T10:30:00Z';
-/** The same gap after a prep was force-ended: the counter has grown. */
-const SPENT = 's2#prep#45:0#idle';
-
-const takePrep = (takeKey = IDLE): SlotAction => ({
-  kind: 'take_prep',
-  segmentId: 's2',
-  takeKey,
-  label: 'Take prep 4:00',
-  busyLabel: 'Starting prep…',
-  spending: 'pool',
-});
-
-/** The same control for a debater whose pool is gone: the press costs bonus. */
-const takePrepOnBonus = (takeKey = IDLE): SlotAction => ({
-  ...takePrep(takeKey),
-  label: 'Take prep 0:18',
-  spending: 'bonus',
-});
+/** A later prep on the same row, after an earlier one was charged. */
+const SPENT_RUNNING = 's2#prep#45:0#2026-12-02T10:41:00Z';
 
 const ready = (takeKey = RUNNING): SlotAction => ({
   kind: 'ready',
@@ -133,12 +114,6 @@ const ready = (takeKey = RUNNING): SlotAction => ({
   takeKey,
   label: "I'm ready",
   busyLabel: 'Starting…',
-});
-
-const grantPrep = (takeKey = IDLE) => ({
-  segmentId: 's2',
-  takeKey,
-  label: 'Give prep to Nina',
 });
 
 const pauseS1 = (takeKey = 's1#active#T1') => ({
@@ -636,99 +611,93 @@ describe('AdvanceSlot', () => {
   /**
    * 🔴 **One claim per segment, not one claim in total.**
    *
-   * Between segments three controls aim at two rows: `Start CX` and
-   * `Give prep` at the segment that is next, `Repeat NC` at the one that just
-   * ended. A lock holding a single claim is overwritten by the press against
-   * the *other* segment, and the third press then finds a claim that no longer
-   * names the row it is about to touch — so two RPCs go out against it. The
-   * SQL survives that; what the moderator sees is a red alert on the rail
-   * during a live debate.
+   * While a segment runs, three controls aim at the same row: `End segment`,
+   * `Repeat AC` and `Pause`. A lock holding a single claim is overwritten by a
+   * press against a *different* segment, and a third press then finds a claim
+   * that no longer names the row it is about to touch — so two RPCs go out
+   * against it. The SQL survives that; what the moderator sees is a red alert
+   * on the rail during a live debate.
+   *
+   * 🔴 The third control here used to be `Give prep`, on the row that was
+   * next, which made this a two-row test. Automatic prep removed it, so the
+   * surviving trio is the one the lock was written for in the first place —
+   * all three on the running segment, where a repeat landing between an end
+   * and a pause restarts the take and the end completes the restarted one.
    *
    * All three clicks are in one `act()` for the reason the test above is:
    * `disabled` is derived from state and cannot refuse anything before React
-   * re-renders, so what refuses the third press is the claim or nothing.
+   * re-renders, so what refuses the later presses is the claim or nothing.
    */
   it('refuses a third press on a segment a press is already in flight on', async () => {
-    let settleStart!: (v: unknown) => void;
-    let settleRepeat!: (v: unknown) => void;
+    let settleEnd!: (v: unknown) => void;
     authFetch
-      .mockReturnValueOnce(new Promise(r => (settleStart = r)))
-      .mockReturnValueOnce(new Promise(r => (settleRepeat = r)))
+      .mockReturnValueOnce(new Promise(r => (settleEnd = r)))
       .mockResolvedValue({ ok: true });
 
-    const el = render({ action: startS2(), repeat: repeatS1(), grantPrep: grantPrep() });
+    const el = render({ action: modEndS1(), repeat: repeatS1(), pause: pauseS1() });
+
+    await act(async () => {
+      advanceButton(el)!.click(); // s1
+      repeatButton(el)!.click(); // s1 again, while the End is still in flight
+      pauseButton(el)!.click(); // s1 a third time
+    });
+    await flush();
+
+    await act(async () => settleEnd({ ok: true }));
+    await flush();
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/segments/s1');
+    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'end' });
+  });
+
+  /**
+   * The other half of the same rule: two controls aimed at two *different*
+   * rows are genuinely independent and must both go through. Refusing every
+   * claim while one is outstanding would kill the Repeat that belongs beside
+   * a Start, which is a thing moderators do.
+   */
+  it('lets two presses against different segments both land', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+
+    const el = render({ action: startS2(), repeat: repeatS1() });
 
     await act(async () => {
       advanceButton(el)!.click(); // s2
       repeatButton(el)!.click(); // s1 — a different row, and legitimate
-      grantButton(el)!.click(); // s2 again, while the Start is still in flight
     });
     await flush();
 
-    await act(async () => {
-      settleStart({ ok: true });
-      settleRepeat({ ok: true });
-    });
-    await flush();
-
-    const paths = authFetch.mock.calls.map(c => c[0]);
+    const paths = authFetch.mock.calls.map((c) => c[0]);
     expect(paths).toEqual(['/api/debates/d1/segments/s2', '/api/debates/d1/segments/s1']);
   });
 });
 
 /**
- * The prep controls. They share the slot with Start, End and Repeat because
- * they do the same job from a different seat: they move the debate from one
+ * The prep control. It shares the slot with Start, End and Repeat because it
+ * does the same job from a different seat: it moves the debate from one
  * segment to the next, and that belongs at the end of the rail.
+ *
+ * 🔴 There is one of them now. Prep is not claimed — the server starts it when
+ * the previous segment ends — so `Take prep` and the moderator's `Give prep`
+ * are both gone, and `I'm ready` is all a debater has over their own gap.
  */
 describe('AdvanceSlot prep', () => {
-  it('posts Take prep to the prep route, which names no seat', async () => {
-    authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: takePrep() });
-    expect(advanceButton(el)!.textContent).toContain('Take prep 4:00');
-
-    await act(async () => advanceButton(el)!.click());
-    await flush();
-
-    expect(authFetch).toHaveBeenCalledTimes(1);
-    const [path, init] = authFetch.mock.calls[0];
-    expect(path).toBe('/api/debates/d1/prep');
-    expect(JSON.parse(init.body)).toEqual({ action: 'start' });
-    expect(advanceButton(el)!.textContent).toContain('Starting prep…');
+  it('renders no take-prep control, whatever the decision carries', () => {
+    const el = render({ action: null });
+    expect(advanceButton(el)).toBeNull();
   });
 
-  /**
-   * 🔴 **The cost is visible before the press, not only after it.** A prep
-   * taken on bonus time spends the cushion that lets a speaker run long
-   * later, and the clock announces that in red the moment it starts. Waiting
-   * for the clock to say so puts the news after the decision.
-   *
-   * The tone is the cockpit's existing one for bonus being spent, not a new
-   * one: `BonusPools` fills a draining pool `bg-red-800 text-white`, and
-   * `CockpitHeader`'s `PREP_TONE` takes the same red for the clock.
-   */
-  it('tones Take prep for the pool it would spend', () => {
-    const pool = render({ action: takePrep() });
-    expect(advanceButton(pool)!.getAttribute('data-spending')).toBe('pool');
-    expect(advanceButton(pool)!.className).toContain('bg-emerald-600');
-    expect(advanceButton(pool)!.className).not.toContain('bg-red');
-    act(() => root!.unmount());
-    container!.remove();
-    root = null;
-    container = null;
-
-    const bonus = render({ action: takePrepOnBonus() });
-    expect(advanceButton(bonus)!.textContent).toContain('Take prep 0:18');
-    expect(advanceButton(bonus)!.getAttribute('data-spending')).toBe('bonus');
-    expect(advanceButton(bonus)!.className).toContain('bg-red-800');
-    expect(advanceButton(bonus)!.className).not.toContain('bg-emerald');
+  it('renders no grant-prep control', () => {
+    const el = render({ action: startS2(), repeat: repeatS1() });
+    expect(grantButton(el)).toBeNull();
   });
 
-  /** Every other action keeps the one filled green: only prep has two pools. */
-  it('leaves the other actions in the single way-forward tone', () => {
+  /** Every action keeps the one filled green: there is no second tone left. */
+  it('keeps the single way-forward tone', () => {
     const el = render({ action: ready() });
-    expect(advanceButton(el)!.getAttribute('data-spending')).toBeNull();
     expect(advanceButton(el)!.className).toContain('bg-emerald-600');
+    expect(advanceButton(el)!.className).not.toContain('bg-red');
   });
 
   /**
@@ -751,60 +720,55 @@ describe('AdvanceSlot prep', () => {
     expect(authFetch).toHaveBeenCalledTimes(1);
     expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/segments/s2');
     expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'start' });
-    expect(authFetch.mock.calls.some(c => String(c[0]).endsWith('/prep'))).toBe(false);
-  });
-
-  /** Quiet, beside Repeat: a correction to a seat nobody is sitting in. */
-  it('renders Give prep beside Repeat and posts it to the prep route', async () => {
-    authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: startS2(), repeat: repeatS1(), grantPrep: grantPrep() });
-    expect(grantButton(el)!.textContent).toContain('Give prep to Nina');
-
-    await act(async () => grantButton(el)!.click());
-    await flush();
-
-    expect(authFetch).toHaveBeenCalledTimes(1);
-    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/prep');
-    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'start' });
-
-    rerender({ action: startS2(), repeat: repeatS1(), grantPrep: null });
-    expect(grantButton(el)).toBeNull();
+    expect(authFetch.mock.calls.some((c) => String(c[0]).endsWith('/prep'))).toBe(false);
   });
 
   /**
-   * 🔴 **The press must come back when the gap comes round again.**
+   * 🔴 **Nothing in this component posts to the prep route.** It was deleted
+   * with `Take prep` and `Give prep`; a press that reached it would 404 in a
+   * live debate.
+   */
+  it('never posts to the prep route', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: ready(), repeat: repeatS1(), pause: pauseS1() });
+
+    await act(async () => {
+      advanceButton(el)!.click();
+      repeatButton(el)!.click();
+      pauseButton(el)!.click();
+    });
+    await flush();
+
+    expect(authFetch.mock.calls.some((c) => String(c[0]).endsWith('/prep'))).toBe(false);
+  });
+
+  /**
+   * 🔴 **The press must come back when a second prep runs on the same row.**
    *
    * `AdvanceSlot` spends a press per take key and never returns it. A prep
-   * that is force-ended by the server clears `prep_started_at`, which leaves
-   * the gap looking exactly as it did before anybody claimed it — so a key
-   * built from that column alone recurs, and *Take prep* is dead with no way
-   * back in the page. The accumulating counters are what make this third key
-   * new.
+   * ends — charged and cleared — and `repeat_segment` can put the debate back
+   * into a gap on that same segment, so a key built from `prep_started_at`
+   * alone recurs and `I'm ready` is dead with no way back in the page. The
+   * accumulating counters are what make the later key new.
    */
-  it('hands Take prep back after a prep is force-ended', async () => {
+  it("hands I'm ready back when a second prep runs on the same segment", async () => {
     authFetch.mockResolvedValue({ ok: true });
-    const el = render({ action: takePrep(IDLE) });
+    const el = render({ action: ready(RUNNING) });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
     expect(advanceButton(el)!.disabled).toBe(true);
 
-    // The prep is running: the same control now ends it and starts the turn.
-    rerender({ action: ready(RUNNING) });
-    expect(advanceButton(el)!.disabled).toBe(false);
-
-    // The server force-ends it instead. The gap is open again, and the only
-    // thing that says so is the counter.
-    rerender({ action: takePrep(SPENT) });
+    // A later prep on the same row: the counters have moved, so the key has.
+    rerender({ action: ready(SPENT_RUNNING) });
     const again = advanceButton(el)!;
     expect(again.disabled).toBe(false);
-    expect(again.textContent).toContain('Take prep 4:00');
-    expect(again.textContent).not.toContain('Starting prep…');
+    expect(again.textContent).toContain("I'm ready");
+    expect(again.textContent).not.toContain('Starting…');
 
     await act(async () => again.click());
     await flush();
     expect(authFetch).toHaveBeenCalledTimes(2);
-    expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/prep');
   });
 
   /** A failure on a key the gap returns to must not resurface beside a live control. */
@@ -812,17 +776,17 @@ describe('AdvanceSlot prep', () => {
     authFetch.mockResolvedValueOnce({
       ok: false,
       statusText: 'Conflict',
-      json: async () => ({ error: 'There is no prep window open' }),
+      json: async () => ({ error: 'No prep is running for that segment' }),
     });
-    const el = render({ action: takePrep(IDLE) });
+    const el = render({ action: ready(RUNNING) });
 
     await act(async () => advanceButton(el)!.click());
     await flush();
     expect(el.querySelector('[role="alert"]')?.textContent).toContain(
-      'There is no prep window open',
+      'No prep is running for that segment',
     );
 
-    rerender({ action: takePrep(SPENT) });
+    rerender({ action: ready(SPENT_RUNNING) });
     expect(el.querySelector('[role="alert"]')).toBeNull();
   });
 });

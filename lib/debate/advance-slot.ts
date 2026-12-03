@@ -8,7 +8,7 @@
  * is called, not re-derived. The one case it does not cover is the
  * moderator's End on a segment the moderator has paused, which that module
  * deliberately refuses and hands to the route's role check — see the `paused`
- * branch below. Start, repeat, pause and the moderator's grant key on
+ * branch below. Start, repeat and pause key on
  * `isModerator` (the seat is held), never on `viewerRole`, which falls back to
  * 'moderator' when a seat cannot be read. `viewerRole` only picks the end
  * label.
@@ -25,7 +25,6 @@
  */
 import type { DebateSegmentRow, DebateSpeakerRow } from '@/store/debateStore';
 import { canEndSegment } from '@/lib/debate/end-segment-authz';
-import { prepStanding, type PrepPool } from '@/lib/debate/prep-charge';
 import { prepWindow } from '@/lib/debate/prep-window';
 import { LD_SEGMENTS, type BetweenSegments } from '@/lib/debate/segments';
 
@@ -38,25 +37,20 @@ import { LD_SEGMENTS, type BetweenSegments } from '@/lib/debate/segments';
  */
 export interface SlotAction {
   /**
-   * `take_prep` claims the window before your own turn; `ready` ends that prep
-   * and starts the segment in **one** call. Both are the owner's, and nobody
-   * else's — `ready` is the end of a prep, not a general "begin my turn".
+   * `ready` ends the prep the server started for this debater and begins the
+   * segment in **one** call. It is the owner's and nobody else's — the end of
+   * a prep, not a general "begin my turn".
+   *
+   * 🔴 **There is no `take_prep`.** Prep is not claimed: it begins when the
+   * previous segment ends (`gapPlan`), so the only thing a debater does to
+   * their own gap is finish it early. A button that started a clock the server
+   * has already started would be a second way to spend one pool.
    */
-  kind: 'start' | 'end' | 'take_prep' | 'ready';
+  kind: 'start' | 'end' | 'ready';
   segmentId: string;
   takeKey: string;
   label: string;
   busyLabel: string;
-  /**
-   * `take_prep` only. Which of the owner's two pools the press would start
-   * spending, so the control can be toned for the cost **before** it is paid
-   * rather than leaving the clock to break the news afterwards.
-   *
-   * 🔴 It comes from `prepStanding`, the one copy of the pivot rule, and so
-   * does the number in `label` — the button and the clock it hands over to
-   * cannot disagree because neither derives the rule for itself.
-   */
-  spending?: PrepPool;
 }
 
 export interface AdvanceSlotInput {
@@ -65,8 +59,8 @@ export interface AdvanceSlotInput {
   betweenSegments: BetweenSegments;
   segments: DebateSegmentRow[];
   /**
-   * Whole seat rows. `canEndSegment` reads three of their columns; the prep
-   * controls need the owner's name and what is left of their pool.
+   * Whole seat rows. `canEndSegment` reads three of their columns, and
+   * `prepWindow` needs the seats to say whose gap the coming one is.
    */
   speakers: DebateSpeakerRow[];
   userId: string | null;
@@ -80,15 +74,11 @@ export interface SlotDecision {
   /** Moderator only. The running take, else the one that just ended. */
   repeat: { segmentId: string; takeKey: string; label: string } | null;
   /**
-   * Moderator only, quiet, beside Repeat: start the coming window's prep on
-   * its owner's behalf.
-   *
-   * It exists for a real case rather than for symmetry. Speaker seats are
-   * created with `user_id NULL` (`lib/debate/create.ts`) and claimed later, so
-   * an unclaimed or disconnected seat means nobody else on any screen can
-   * start that prep.
+   * 🔴 There is no `grantPrep`. It existed for one real case — a seat created
+   * with `user_id NULL`, or a debater who had dropped, meaning nobody on any
+   * screen could start that prep — and automatic prep starts it without
+   * anybody, which *is* that repair.
    */
-  grantPrep: { segmentId: string; takeKey: string; label: string } | null;
   /** Moderator only, quiet. Stops the clock for an interruption; debits nobody. */
   pause: {
     kind: 'pause' | 'resume';
@@ -146,8 +136,10 @@ function takeKeyFor(segment: DebateSegmentRow): string {
  * `prep_pool_seconds_used` and `prep_bonus_seconds_used` are accumulating
  * counters written by the server as a prep ends (`+=`, never assignment), so
  * they only ever grow. `prep_started_at` is still in the key because it is
- * what tells "window open, no prep yet" from "window open, prep running" —
- * the two states the one control alternates between.
+ * what tells one prep on a row from the next: a gap can hold more than one,
+ * because the moderator's Start ends a prep without starting the segment only
+ * by starting it — but a `repeat_segment` can put the debate back into a gap
+ * whose prep has already run and been charged.
  */
 function prepKeyFor(segment: DebateSegmentRow): string {
   const spent = `${segment.prep_pool_seconds_used}:${segment.prep_bonus_seconds_used}`;
@@ -167,41 +159,6 @@ function pauseKeyFor(segment: DebateSegmentRow): string {
   return `${segment.id}#${segment.status}#${segment.end_time}`;
 }
 
-/** A pool as a debater reads it: `4:00`. Floored at zero. */
-function formatBudget(seconds: number): string {
-  const total = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
-}
-
-/**
- * What a prep press can actually spend: the 4-minute prep pool first, then the
- * 60-second bonus pool once that empties.
- *
- * 🔴 **This is the *gate*, and it is the one `listening.start_prep` makes.**
- * Pool alone is the wrong test in both directions. The RPC refuses only when
- * *both* are empty — "That speaker has no prep time and no bonus time left", a
- * message matching none of the prep route's 409 patterns, so the press comes
- * back 500 and the raw server text lands in the red line under the rail, in a
- * live debate. And a debater whose pool is spent but whose bonus is not may
- * legitimately take prep: the clock pivots into bonus with the red treatment,
- * so the cost is loud rather than silent. A guard stricter or looser than the
- * server's own refusal reintroduces a bug we already fixed.
- *
- * 🔴 **The sum is a gate and never a label.** What the button *says* comes
- * from `prepStanding`, which reports one pool at a time; the one thing this
- * total must not do is appear on a surface. The old failure the gate still
- * prevents is a button reading `Take prep 0:00` on a press that would have
- * worked, and the pivot prevents it too — an empty pool is already showing
- * bonus.
- *
- * Each pool is floored on its own, never summed first: a negative pool is an
- * empty pool, never credit against the other. That is `prepCharge`'s rule, and
- * the two have to agree about what "empty" means.
- */
-function prepBudgetOf(seat: DebateSpeakerRow | null): number {
-  return Math.max(0, seat?.prep_time_seconds ?? 0) + Math.max(0, seat?.bonus_time_seconds ?? 0);
-}
-
 export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
   const { debateStatus, betweenSegments, segments, speakers, userId, viewerRole, isModerator } =
     input;
@@ -210,21 +167,16 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
   const running = ordered.find((s) => s.status === 'active' || s.status === 'paused') ?? null;
 
   let action: SlotAction | null = null;
-  let grantPrep: SlotDecision['grantPrep'] = null;
   let pause: SlotDecision['pause'] = null;
   if (debateStatus === 'scheduled' || debateStatus === 'live') {
-    // 🔴 The window stays open for the whole of a running prep — that is what
-    // tells "nobody has claimed it" from "the owner is thinking". Which of
-    // the two it is comes from `prep_started_at`, on the row the window names.
+    // 🔴 The window is still what says whose gap this is — `prepWindow` is the
+    // rendering copy of the rule `listening.start_prep` enforces — but it no
+    // longer tells "unclaimed" from "running", because there is no unclaimed
+    // state any more. `prep_started_at` is the only thing that decides whether
+    // this debater has a prep to end.
     const window = prepWindow({ betweenSegments, segments, speakers });
     const prepSegment = window ? ordered.find((s) => s.id === window.segmentId) ?? null : null;
     const prepRunning = prepSegment?.prep_started_at != null;
-    const prepSeat = window ? speakers.find((s) => s.id === window.ownerSpeakerId) ?? null : null;
-    // 🔴 Gates *claiming* a prep, never *ending* one. A prep that outran both
-    // pools — the force-end timer is in memory, gated and single-instance, so
-    // a prep can outlive a deploy — must still be endable from the page, or
-    // the debate is stranded with no way on but Repeat, which costs the take.
-    const prepBudget = prepBudgetOf(prepSeat);
 
     if (running) {
       // 🔴 Two rules, because there are two authorities — and the second is
@@ -265,9 +217,11 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
         };
       }
 
-      // Pause acts on a running clock and nothing else, which is why a
-      // debater who wants no prep has to wait for the moderator's Start: the
-      // moderator has no way to hold someone who begins their own turn.
+      // 🔴 Pause acts on a running clock and nothing else, and that is now a
+      // known gap rather than a consequence: every gap under `prep` has a
+      // clock the moderator cannot stop, so an interruption between segments
+      // bills to whoever owns that window. The workaround is Start, then
+      // Pause. See the design's *Known gaps, accepted*.
       if (isModerator) {
         pause =
           running.status === 'active'
@@ -301,15 +255,6 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           busyLabel: 'Starting…',
         };
       }
-      // The same budget test as the owner's own control: a grant reaches the
-      // same RPC and earns the same refusal, so it must not be offered either.
-      if (window && prepSegment && !prepRunning && prepBudget > 0) {
-        grantPrep = {
-          segmentId: prepSegment.id,
-          takeKey: prepKeyFor(prepSegment),
-          label: `Give prep to ${prepSeat?.display_name || window.ownerRole}`,
-        };
-      }
     } else if (window && prepSegment && userId !== null && window.ownerUserId === userId) {
       // 🔴 The owner, and only the owner. An unclaimed seat carries
       // `user_id = NULL` and an anonymous viewer carries `userId = null`; the
@@ -324,30 +269,9 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           // It starts the segment, so it says what Start says.
           busyLabel: 'Starting…',
         };
-      } else if (prepBudget > 0) {
-        // 🔴 **One pool, not the two added together.** `prepStanding` with no
-        // elapsed time answers the button's question — what a press would
-        // start spending — and the cockpit's prep clock asks the same
-        // function with the elapsed time, so the label is literally the
-        // clock's first reading. A debater with 18 bonus seconds and no pool
-        // is offered `Take prep 0:18` in the bonus tone, not `0:00` and not
-        // `Take prep 1:18`.
-        const standing = prepStanding(
-          0,
-          prepSeat?.prep_time_seconds ?? 0,
-          prepSeat?.bonus_time_seconds ?? 0,
-        );
-        action = {
-          kind: 'take_prep',
-          segmentId: prepSegment.id,
-          takeKey: prepKeyFor(prepSegment),
-          label: `Take prep ${formatBudget(standing.remaining)}`,
-          busyLabel: 'Starting prep…',
-          spending: standing.spending,
-        };
       }
-      // Nothing left in either pool: the debate goes back to waiting for the
-      // moderator's Start, which §9 is explicit about.
+      // No prep running: nothing for this debater to do but wait for the one
+      // the server starts when the previous segment ends, or for the gavel.
     }
   }
 
@@ -363,5 +287,5 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
     }
   }
 
-  return { action, repeat, grantPrep, pause };
+  return { action, repeat, pause };
 }

@@ -2,7 +2,86 @@ import 'server-only';
 import { getPool } from '@/lib/db/pool';
 import { teardownDebateMedia, type TeardownResult } from '@/lib/debate/teardown';
 import { notifyDebateChanged } from '@/lib/debate/notify';
+import { cancelPrepForceEnd } from '@/lib/debate/expiry-registry';
 import type { EndOutcome } from '@/lib/debate/end-debate-state';
+
+/**
+ * Stop every clock this debate still has running, and pay for what they cost.
+ *
+ * 🔴 **Ending a debate stops clocks, so it is one of the paths CLAUDE.md's
+ * rule names: anything that stops a clock charges through the function that
+ * owns the charge.** This one used to close `active` and `paused` segments
+ * with a bare UPDATE and say nothing at all about prep, so both invariants
+ * quietly stopped holding for any debate that did not run to its last segment:
+ *
+ *     bonus_time_seconds + SUM(bonus_seconds_used) + SUM(prep_bonus_seconds_used) = 60
+ *     prep_time_seconds  + SUM(prep_pool_seconds_used)                            = 240
+ *
+ * The prep half is the one automatic prep made routine. Every gap from segment
+ * 2 onward now has a prep clock running, so a debate ended *between* segments
+ * is a debate ended on a running prep — and before this, that prep was
+ * forgiven and `prep_started_at` was left set on a row nothing would ever
+ * clear. The overrun half is older and rarer, and is fixed here because it is
+ * the same statement and the same rule.
+ *
+ * 🔴 **Bookkeeping, and it must never cost the teardown.** Releasing the
+ * egress, the Mux stream and the Deepgram worker is what this module exists
+ * for — one ran 6h18m on an empty room — so a database that refuses the charge
+ * is logged and stepped over, not thrown.
+ */
+async function settleClocks(debateId: string): Promise<void> {
+  const pool = getPool();
+
+  try {
+    // Charged while the row is still `active`, because that is what
+    // `listening.charge_segment_overrun` guards on, and accumulated rather
+    // than assigned, because a take can be charged more than once and a repeat
+    // refunds the whole of what it cost.
+    const { rows: running } = await pool.query<{ id: string }>(
+      `SELECT id FROM listening.debate_segments
+        WHERE debate_id = $1 AND status IN ('active', 'paused')
+        ORDER BY sequence_order`,
+      [debateId],
+    );
+
+    for (const segment of running) {
+      await pool.query(
+        `UPDATE listening.debate_segments
+            SET status = 'completed',
+                actual_end = COALESCE(actual_end, NOW()),
+                bonus_seconds_used =
+                  COALESCE(bonus_seconds_used, 0) + listening.charge_segment_overrun($1)
+          WHERE id = $1`,
+        [segment.id],
+      );
+    }
+  } catch (err) {
+    console.error('[end] could not settle the running segment of debate %s:', debateId, err);
+  }
+
+  try {
+    // One statement per prep, because `listening.charge_prep` writes the
+    // pools, the two counters and the clearing of `prep_started_at` itself —
+    // there is nothing for a caller to add and nothing for it to get wrong.
+    const { rows: prepping } = await pool.query<{ id: string }>(
+      `SELECT id FROM listening.debate_segments
+        WHERE debate_id = $1 AND prep_started_at IS NOT NULL
+        ORDER BY sequence_order`,
+      [debateId],
+    );
+
+    for (const segment of prepping) {
+      await pool.query(`SELECT listening.charge_prep($1)`, [segment.id]);
+      // The timer is in this process's memory and would otherwise fire on a
+      // debate that is over. Harmless now that `forceEndPrep` checks the
+      // debate's status, but a timer kept for a prep that has been charged is
+      // a timer waiting to be given a new meaning.
+      cancelPrepForceEnd(segment.id);
+    }
+  } catch (err) {
+    console.error('[end] could not settle the running prep of debate %s:', debateId, err);
+  }
+}
 
 /**
  * End a debate and release everything it holds.
@@ -60,13 +139,7 @@ export async function endDebate(
     return { status: 'already ended', teardown };
   }
 
-  // Close any segment still running, so the debate does not read as mid-segment forever.
-  await pool.query(
-    `UPDATE listening.debate_segments
-     SET status = 'completed', actual_end = COALESCE(actual_end, NOW())
-     WHERE debate_id = $1 AND status IN ('active', 'paused')`,
-    [debateId],
-  );
+  await settleClocks(debateId);
 
   const teardown = await teardownDebateMedia(debateId);
 

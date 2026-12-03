@@ -5,6 +5,13 @@
 **Author:** Chris Andrews with Claude
 **Follows:** `2026-12-02-cockpit-controls-design.md` (the rail became the control surface)
 
+> 🔴 **Amended 2026-12-03 by `2026-12-03-automatic-prep-and-banking-design.md`.**
+> Prep is no longer claimed: it starts automatically when the previous segment
+> ends. *Take prep* and *Give prep to \<name\>* are gone, `I'm ready` survives as
+> the one control, and an exhausted prep now starts the next segment rather than
+> waiting for the moderator. The amended passages are §5, §9 and the decisions
+> list, each marked in place. Everything else here still binds.
+
 ---
 
 ## Intent
@@ -49,7 +56,8 @@ Before that work it would have gone into a tab.
 - **Banking Time.** Half of unused segment time joining your bonus pool is the
   next project. It is closely related — banking feeds the bonus pool, and after
   this project the bonus pool also backs prep, so banked time buys thinking
-  time — but it is not built here.
+  time — but it is not built here. *Built 2026-12-03 in
+  `2026-12-03-automatic-prep-and-banking-design.md`.*
 - **Moderator-less debates.** The third of Chris's three creation options, and
   the deepest: `start_segment` and `repeat_segment` hard-require
   `role = 'moderator'` in SQL, the creator always takes a moderator seat, and
@@ -327,9 +335,13 @@ belongs with the observer delay (#151), which rebuilds that surface anyway.
 On the rail, between segments, in the advance slot built by the previous
 project:
 
+*Amended 2026-12-03: `Take prep` is gone, because the prep is already running
+the moment the gap opens. The owner's view carries the clock and the one
+control; the moderator's is unchanged.*
+
 ```
 negative's view
-[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Take prep  4:00      I'm ready
+[AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Prep · you  2:40     I'm ready
 
 moderator's view
 [AC ✓] [CX ✓] [NC ●] [CX] [1AR] [NR] [2AR]     Neg prepping  2:40   Start CX
@@ -363,10 +375,13 @@ own refusal reintroduces a bug already fixed — its message matches none of the
 prep route's 409 patterns, so the press comes back 500 and the raw server text
 lands in the red line under the rail, in a live debate.
 
-- **Take prep** — offered to the owner of the coming window when the debate is
-  between segments and `between_segments = 'prep'`. Shows what is left of the
-  pool the press would spend, and is toned red when that pool is the bonus
-  one, so the cost is visible *before* the press rather than only after it.
+- ~~**Take prep**~~ — **removed, 2026-12-03.** It was offered to the owner of
+  the coming window, showed what was left of the pool the press would spend, and
+  was toned red when that pool was the bonus one. Prep now starts on its own, so
+  there is nothing to claim. The pivot it announced is still announced — by the
+  clock, which opens on the same number the button used to show, in the same
+  tone. `prepStanding` survives as the one copy of that rule because the cockpit
+  clock and the observer timeline still call it.
 - **I'm ready** — ends prep **and starts the segment.** One press, not two. This
   mirrors *I'm finished*, which ends a speaker's own turn: *I'm finished* ends
   your turn, *I'm ready* begins it. Unused prep stays in the pool.
@@ -376,22 +391,34 @@ lands in the red line under the rail, in a live debate.
 - **Pause** — moderator-only, new, sits beside `Repeat <segment>` in the quiet
   secondary stack. That stack has room because `End prep` leaves it when
   mid-speech prep is removed.
-- **Give prep to \<speaker\>** — moderator-only, quiet, offered between segments
-  when the coming window's owner has not taken theirs. *Claude's call,
-  reconciling §10 with this section.* §10 grants the moderator authority to
-  start a prep; without an affordance that authority was unreachable. It earns
-  its place for a real case: **speaker seats are created with `user_id NULL`**
+- ~~**Give prep to \<speaker\>**~~ — **removed, 2026-12-03.** It existed for one
+  real case: speaker seats are created with `user_id NULL`
   (`lib/debate/create.ts`) and claimed later, so an unclaimed or disconnected
-  seat means nobody on any screen can start that prep.
+  seat meant nobody on any screen could start that prep. Automatic prep starts
+  it without anybody, which *is* that repair, so the affordance has nothing left
+  to do. §10's grant of authority to the moderator stands and is still what the
+  server uses — `performSegmentEnd` starts each prep as the moderator, exactly
+  as `advanceToNextSegment` and `forceEndPrep` already act.
 
-**A debater who wants no prep waits for the moderator's Start.** *Claude's
-call.* `I'm ready` exists only while that debater's prep is running — it is the
-end of a prep, not a general "begin my turn". Skipping prep therefore leaves
-the debate exactly where it is today: the moderator presses Start. The
-alternative, offering `I'm ready` to the coming speaker whenever the debate is
-between segments, would let a debater begin their own turn while the moderator
-is still dealing with something, and the moderator has no way to hold them —
-`Pause` only acts on a running segment.
+~~**A debater who wants no prep waits for the moderator's Start.**~~
+**Superseded, 2026-12-03.** The original ruling: `I'm ready` exists only while
+that debater's prep is running, so skipping prep left the debate where it was —
+the moderator pressed Start. The rejected alternative was offering `I'm ready`
+whenever the debate is between segments, because it "would let a debater begin
+their own turn while the moderator is still dealing with something, and the
+moderator has no way to hold them — `Pause` only acts on a running segment."
+
+🔴 **Automatic prep enacts that alternative.** The rule itself does not change —
+`I'm ready` is still only the end of a running prep — but under `prep` every gap
+from AC onward now *has* a running prep, so the control is available throughout
+every gap, and a debater who wants none presses it immediately. The consequence
+the original ruling declined is therefore live.
+
+Accepted rather than re-litigated, for two reasons. It is what the format does:
+a debater saying they are ready is the round moving, not a debater jumping the
+gun. And the moderator's hold is one beat late rather than absent — `I'm ready`
+starts the segment, `Pause` acts on a running segment, so the moderator stops it
+on the next press and nobody is charged for the gap between.
 
 ### 6. Pause, and the removal of mid-speech prep
 
@@ -495,9 +522,21 @@ Three ways, and exactly three:
    the pool, and the segment starts.
 2. **The moderator presses *Start*.** Elapsed prep is charged, unused stays in
    the pool, and the segment starts.
-3. **Both pools reach zero.** The server force-ends the prep. The segment does
-   **not** auto-start — the debater never said they were ready — so the debate
-   returns to waiting for the moderator. *Claude's call.*
+3. **Both pools reach zero.** The server force-ends the prep **and starts the
+   segment.** *Amended 2026-12-03 — see
+   `2026-12-03-automatic-prep-and-banking-design.md` §1.5.*
+
+   🔴 The original ruling was the opposite: the segment did **not** auto-start,
+   because "the debater never said they were ready", so the debate returned to
+   waiting for the moderator. That was right while prep was claimed — the
+   debater had asked for the time, and handing the gap back to the gavel was the
+   conservative answer to a resource they had spent deliberately. With prep
+   automatic nobody asked for anything, and stopping the clock to wait for a
+   press is exactly the stall the cascade exists to remove.
+
+   In code this makes `forceEndPrep` call `startSegment` rather than `endPrep` —
+   one call, exactly what `I'm ready` does, and `listening.start_segment` charges
+   the prep itself through `listening.charge_prep`, so nothing is spent for free.
 
 Case 3 is why `expiry-registry.ts` gains a prep timer: armed at
 `prep_started_at + (prep pool remaining + bonus pool remaining)`, cancelled when
@@ -567,7 +606,11 @@ than one that says *"Negative is taking prep — 1:20"*. The observer's delay
 Recorded here so a later reader does not have to reconstruct them from the
 prose, and so that a deviation from any of them is visible as a deviation:
 
-- Prep is **yours to claim**, not a gap that happens to you.
+- ~~Prep is **yours to claim**, not a gap that happens to you.~~ **Reversed
+  2026-12-03**, the same day, after the first sitting under this design: the gap
+  *does* happen to you, prep starts on its own when the previous segment ends,
+  and `I'm ready` is how you end it early. See
+  `2026-12-03-automatic-prep-and-banking-design.md`.
 - When your prep pool empties, the clock **rolls straight through** into your
   bonus pool rather than stopping to ask — with the red treatment, so the cost
   is never silent.

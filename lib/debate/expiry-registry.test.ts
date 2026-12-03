@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const query = vi.fn();
 const performSegmentEnd = vi.fn();
+const afterServerSegmentStart = vi.fn();
 
 vi.mock('@/lib/db/pool', () => ({
   getPool: () => ({ query: (...args: unknown[]) => query(...args) }),
@@ -9,6 +10,7 @@ vi.mock('@/lib/db/pool', () => ({
 }));
 vi.mock('@/lib/debate/end-segment-flow', () => ({
   performSegmentEnd: (args: unknown) => performSegmentEnd(args),
+  afterServerSegmentStart: (args: unknown) => afterServerSegmentStart(args),
 }));
 
 import {
@@ -379,10 +381,10 @@ describe('review findings', () => {
 
 // --- Prep force-end -------------------------------------------------------
 
-const endPrep = vi.fn();
+const startSegment = vi.fn();
 vi.mock('@/lib/debate/notify', () => ({ notifyDebateChanged: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('@/lib/debate/transitions', () => ({
-  endPrep: (a: unknown) => endPrep(a),
+  startSegment: (a: unknown) => startSegment(a),
 }));
 
 /** What schedulePrepForceEnd reads: a running prep is upcoming with prep_started_at set. */
@@ -397,16 +399,28 @@ function prepRow(over: Partial<Record<string, unknown>> = {}) {
   };
 }
 
-/** What the force-end re-reads when it fires. */
+/**
+ * What the force-end re-reads when it fires. It starts the segment rather than
+ * merely ending the prep, so it needs the duration and the room as well.
+ */
 function prepFireRow(over: Partial<Record<string, unknown>> = {}) {
   return {
-    rows: [{ status: 'upcoming', prep_started_at: new Date(NOW).toISOString(), moderator_user_id: MODERATOR, ...over }],
+    rows: [{
+      status: 'upcoming',
+      debate_status: 'live',
+      prep_started_at: new Date(NOW).toISOString(),
+      moderator_user_id: MODERATOR,
+      allocated_seconds: 420,
+      livekit_room_name: `ld-${DEBATE}`,
+      ...over,
+    }],
   };
 }
 
 describe('prep force-end', () => {
   beforeEach(() => {
-    endPrep.mockReset().mockResolvedValue({ id: SEGMENT });
+    startSegment.mockReset().mockResolvedValue({ id: SEGMENT });
+    afterServerSegmentStart.mockReset().mockResolvedValue(undefined);
     cancelPrepForceEnd(SEGMENT);
   });
   afterEach(() => cancelPrepForceEnd(SEGMENT));
@@ -419,18 +433,109 @@ describe('prep force-end', () => {
     cancelPrepForceEnd(SEGMENT);
     expect(pendingPrepCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(400_000);
-    expect(endPrep).not.toHaveBeenCalled();
+    expect(startSegment).not.toHaveBeenCalled();
   });
 
-  it('ends the prep as the moderator at the floor, and not before', async () => {
+  it('starts the segment as the moderator at the floor, and not before', async () => {
+    // 🔴 Not `endPrep`. A prep that has spent both pools is over, and stopping
+    // the clock to wait for a press is the stall the cascade exists to remove.
+    // `listening.start_segment` charges the prep itself through `charge_prep`,
+    // so this is one call and nothing is spent for free — exactly what
+    // `I'm ready` does.
     query.mockResolvedValueOnce(prepRow());
     await schedulePrepForceEnd(DEBATE, SEGMENT);
     query.mockResolvedValue(prepFireRow());
 
     await vi.advanceTimersByTimeAsync(299_999);
-    expect(endPrep).not.toHaveBeenCalled();
+    expect(startSegment).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(endPrep).toHaveBeenCalledWith({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
+    expect(startSegment).toHaveBeenCalledWith({
+      debateId: DEBATE,
+      segmentId: SEGMENT,
+      moderatorUserId: MODERATOR,
+      durationSeconds: 420,
+    });
+  });
+
+  it('runs the after-start sequence once the segment has started', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    expect(afterServerSegmentStart).toHaveBeenCalledWith({
+      debateId: DEBATE,
+      segmentId: SEGMENT,
+      roomName: `ld-${DEBATE}`,
+    });
+    expect(afterServerSegmentStart.mock.invocationCallOrder[0]).toBeGreaterThan(
+      startSegment.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not run the after-start sequence when the start failed', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+    startSegment.mockRejectedValue(new Error('start_segment blew up'));
+
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    expect(afterServerSegmentStart).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  /**
+   * 🔴 The force-end is the one path to `start_segment` that is NOT behind
+   * `gapPlan`'s debate-status test, and `listening.start_segment` ends with an
+   * unconditional `UPDATE listening.debates SET status = 'live'`. A prep
+   * running when the moderator ends the debate — or when `abandon-watch`
+   * cancels it — leaves this timer armed for up to five more minutes, and
+   * firing it would set the debate back to live, start a segment nobody is in,
+   * arm the next expiry and re-subscribe Deepgram to an empty room. It then
+   * cascades: each expiry runs the gap, which reads `live`, and the debate
+   * replays itself to segment 7 alone.
+   */
+  it.each(['cancelled', 'completed', 'scheduled'])(
+    'does not start the segment when the debate is %s rather than live',
+    async (debateStatus) => {
+      query.mockResolvedValueOnce(prepRow());
+      await schedulePrepForceEnd(DEBATE, SEGMENT);
+      query.mockResolvedValue(prepFireRow({ debate_status: debateStatus }));
+
+      await vi.advanceTimersByTimeAsync(300_000);
+
+      expect(startSegment).not.toHaveBeenCalled();
+      expect(afterServerSegmentStart).not.toHaveBeenCalled();
+      // An outcome, not a failure: nothing to retry.
+      expect(pendingPrepCount()).toBe(0);
+    },
+  );
+
+  it('reads the debate status in the same query as the segment', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    const reread = query.mock.calls.map((c) => String(c[0])).find((q) => /moderator_user_id/.test(q));
+    expect(reread).toMatch(/debate_status/);
+  });
+
+  it('bails rather than starting when the debate has no moderator to act as', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow({ moderator_user_id: null }));
+
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    expect(startSegment).not.toHaveBeenCalled();
+    expect(pendingPrepCount()).toBe(0);
+    err.mockRestore();
   });
 
   it('a prep whose floor is already past fires immediately rather than scheduling into the past', async () => {
@@ -439,7 +544,7 @@ describe('prep force-end', () => {
     query.mockResolvedValue(prepFireRow());
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(endPrep).toHaveBeenCalledOnce();
+    expect(startSegment).toHaveBeenCalledOnce();
   });
 
   it('does nothing when the prep was already ended by the time it fires', async () => {
@@ -448,7 +553,7 @@ describe('prep force-end', () => {
     query.mockResolvedValue(prepFireRow({ prep_started_at: null }));
 
     await vi.advanceTimersByTimeAsync(300_000);
-    expect(endPrep).not.toHaveBeenCalled();
+    expect(startSegment).not.toHaveBeenCalled();
   });
 
   it('arms nothing for a segment with no prep running', async () => {
@@ -497,14 +602,14 @@ describe('prep force-end', () => {
 
     query.mockResolvedValue(prepFireRow());
     await vi.advanceTimersByTimeAsync(600_000);
-    expect(endPrep).not.toHaveBeenCalled();
+    expect(startSegment).not.toHaveBeenCalled();
   });
 
   it('retries a failed force-end, then gives up after the same four attempts as expiry', async () => {
     query.mockResolvedValueOnce(prepRow());
     await schedulePrepForceEnd(DEBATE, SEGMENT);
     query.mockResolvedValue(prepFireRow());
-    endPrep.mockRejectedValue(new Error('db down'));
+    startSegment.mockRejectedValue(new Error('db down'));
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await vi.advanceTimersByTimeAsync(300_000);
@@ -512,7 +617,7 @@ describe('prep force-end', () => {
       expect(pendingPrepCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(EXPIRY_RETRY_MS);
     }
-    expect(endPrep).toHaveBeenCalledTimes(EXPIRY_MAX_ATTEMPTS);
+    expect(startSegment).toHaveBeenCalledTimes(EXPIRY_MAX_ATTEMPTS);
     expect(pendingPrepCount()).toBe(0);
     err.mockRestore();
   });
