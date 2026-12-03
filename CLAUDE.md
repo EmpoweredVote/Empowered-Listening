@@ -174,28 +174,64 @@ fails at verify time, not at boot.
   that it was never written at all — `consume_bonus_time` existed and nothing called
   it — so a speaker who burned all 60 seconds in segment 1 started segment 2 with a
   fresh 60.
-  🔴 **Anything that stops a segment's clock must charge through
-  `listening.charge_segment_overrun`.** Three things do: `end_segment`,
-  `start_segment` (which completes any still-active segment inline), and
-  `pause_segment`. That third slot used to name `start_prep_time`, which no
-  longer exists; `pause_segment` took it because a reviewer caught it stopping
-  a clock for free — the "fourth path" this note warns about, found in the wild.
-  `repeat_segment` is the inverse and refunds, and `resume_segment` charges
-  nothing because the pause already settled the overrun. The charge is on the
-  transition out of `active` and `bonus_seconds_used` accumulates rather than
-  being assigned, so one take can be charged twice and a repeat still refunds
-  the whole of what it cost. A fifth path that stops a clock without charging
-  breaks the invariant silently — and there are now two of them, because prep
-  spends the bonus pool once its own pool is gone:
+  🔴 **A path that touches a segment's clock has to answer two questions, and
+  they have different answers.**
 
-      bonus_time_seconds + SUM(bonus_seconds_used) + SUM(prep_bonus_seconds_used) = 60
-      prep_time_seconds  + SUM(prep_pool_seconds_used)                            = 240
+  **Does it stop a clock?** Then it charges through
+  `listening.charge_segment_overrun`. Four things do: `end_segment`,
+  `start_segment` (which completes any still-active segment inline),
+  `pause_segment`, and `endDebate` (`lib/debate/end-debate.ts`, which closes
+  whatever was running when a debate is ended or abandoned). The third slot used
+  to name `start_prep_time`, which no longer exists; `pause_segment` took it
+  because a reviewer caught it stopping a clock for free, and `endDebate` was
+  caught the same way — both are the "next path" this note warns about, found in
+  the wild, twice.
+
+  **Does it *complete* a segment?** Then it also banks through
+  `listening.bank_unused_segment_time` — half of whatever was left on the clock,
+  floored, to that speaker's pool. Only two do: `end_segment` and
+  `start_segment`'s completion loop. 🔴 **`pause_segment` deliberately does
+  not**, and that asymmetry is the whole reason banking is a sibling function
+  rather than a branch inside `charge_segment_overrun`: pause stores the entire
+  unused remainder in `paused_remaining_seconds` and `resume_segment` hands it
+  back, so crediting half of it as well pays the speaker twice per pause,
+  without limit.
+
+  `repeat_segment` is the inverse of both: it refunds `bonus_seconds_used` in
+  full, and claws back banked time with `LEAST` against what is still in the
+  pool — never `GREATEST(0, pool - banked)`, which forgives the unpayable
+  remainder while zeroing the counter and breaks the equality permanently.
+  `resume_segment` charges nothing, because the pause already settled it.
+
+  The charge is on the transition out of `active`, and both counters accumulate
+  rather than being assigned, so one take can be charged twice and a repeat
+  still reverses the whole of what it cost. Per debater:
+
+      bonus_time_seconds + SUM(bonus_seconds_used) + SUM(prep_bonus_seconds_used)
+          = 60 + SUM(banked_seconds)
+      prep_time_seconds  + SUM(prep_pool_seconds_used)
+          = 240
+
+  🔴 **That equality is an accounting check, not a fraud detector**, and it is
+  worth knowing which before reaching for it. It proves every second a debater
+  holds was either granted at the start or recorded as banked. It does *not*
+  prove the banking should have happened: a moderator repeating a segment the
+  debater has already spent the bank from mints thinking time without bound, and
+  the equality stays exact at every step. A debater cannot reach it, and a
+  moderator who wants to can already repeat a segment forever. See
+  `docs/superpowers/specs/2026-12-03-automatic-prep-and-banking-design.md` §2.7
+  for the worked cycle and the condition to revisit it — anything judged.
+
+  🔴 **A bonus pool above 60 is normal now.** It extends how long the server
+  lets a segment run, because `expiryTimestamp` is `end_time + bonus`, so a
+  seven-minute overrun on a 2AR means reading `banked_seconds` before looking
+  for a bug.
 
   `listening.charge_prep` is to prep what `charge_segment_overrun` is to a
   segment: the one place either pool is debited. Prep is taken *between*
   segments and never mid-speech, so it stops no running clock; what ends it is
-  `end_prep`, `start_segment` (`I'm ready`) and `repeat_segment`, and all three
-  charge through it.
+  `end_prep`, `start_segment` (`I'm ready`), `repeat_segment` and `endDebate`,
+  and all four charge through it.
 - ✅ **`/moderator/*` is gated in the layout — not in middleware, and it cannot be.** This app
   holds its JWT in page memory and sends it as a bearer header, and the sign-in cookie belongs
   to the accounts API's domain, so `middleware.ts`, which sees only this app's cookies and

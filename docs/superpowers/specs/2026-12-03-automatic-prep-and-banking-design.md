@@ -687,6 +687,61 @@ The prep equality is unchanged: banking never touches the prep pool. A banked
 second enters the bonus pool and can leave it as overrun or as prep spill, both
 of which the first equality already accounts for.
 
+### 🔴 What the invariant does not catch
+
+*Added 2026-12-03 after an adversarial review of the migration. Chris's call:
+document it, do not cap it.*
+
+The paragraph above overstates the equality, and the correction matters because
+a reader who trusts it will use the wrong tool. **The invariant is an accounting
+check, not a fraud detector.** It proves that every second a debater holds was
+either given to them at the start or recorded as banked. It says nothing about
+whether the banking *should* have happened.
+
+A moderator pressing Repeat can mint thinking time without bound, and the
+equality stays exact at every step:
+
+> AC is 360 seconds. Repeat AC, end it immediately → bank 180, pool 240.
+> `0 + 0 + 0 = 60 + 180` ✓
+> The debater's next prep window spends all 240 of their prep pool and then
+> 180 of bonus → pool 60. `60 + 0 + 180 = 60 + 180` ✓
+> Repeat AC again → the claw-back recovers `LEAST(180, 60)` = 60, so pool 0 and
+> `banked_seconds(AC)` falls to 120. `0 + 0 + 180 = 60 + 120` ✓
+> End AC immediately → bank 180 again. Pool 180, `banked_seconds(AC)` 300.
+> `180 + 0 + 180 = 60 + 300` ✓
+
+Each cycle nets that debater **+180 seconds of real thinking time**. Nothing is
+wrong with the arithmetic; the cycle is a direct consequence of §2.6's rule that
+*a benefit already taken is not refunded*, which is the rule that keeps the
+equality exact in the first place. The two cannot both be had.
+
+Why it is accepted rather than fixed:
+
+- **It needs the moderator.** A debater cannot reach it. A moderator who wants
+  to hand someone an advantage can already repeat a segment without limit,
+  which grants unbounded *speaking* time; this grants unbounded prep. The trust
+  boundary is unchanged, only the currency.
+- **The fix is a second rule.** Capping a segment's net payout at half its
+  allocation would bound it in three lines and would never bind in ordinary
+  play. It was offered and declined for now — one rule about what banking pays
+  is easier to hold in the head than two, and the condition to revisit is the
+  same one §Approaches names for the prep ledger: **if Empowered Listening moves
+  toward anything judged — rankings, tournaments, a scoreboard people care
+  about — this stops being a quirk and becomes a way to cheat, and the cap
+  should be built then.**
+
+Two smaller things in the same family, both left alone:
+
+- **`listening.repeat_segment` has no status guard** (pre-existing). Repeating
+  an `upcoming` segment gives it a full active clock, which can then be ended
+  early and banked — a payout it did not have before banking existed. The rail
+  never targets an upcoming segment with Repeat, so this is route-only and
+  moderator-only. *Chris's call, 2026-12-03: documented, not guarded.*
+- **`listening.start_segment` IS guarded**, and deliberately: it refuses any
+  target that is not `upcoming`, under a row lock. That guard is not symmetry
+  with the above — it closes a mint reachable by an ordinary double press and
+  by the prep force-end racing a moderator's Start. See §2.5.
+
 ## 2.8 What anyone sees
 
 Nothing new is drawn, and two things were checked rather than assumed

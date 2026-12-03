@@ -377,7 +377,22 @@ export async function POST(
     return NextResponse.json({ segment });
   } catch (e) {
     const msg = e instanceof Error ? e.message : 'Unknown error';
-    // RPC RAISE EXCEPTION text bubbles up here — surface to the moderator UI
-    return NextResponse.json({ error: msg }, { status: 500 });
+    // RPC RAISE EXCEPTION text bubbles up here — surface to the moderator UI.
+    //
+    // 🔴 A refusal about the segment's *state* is a conflict, not a server
+    // fault: the row moved under the press, which is ordinary on a rail three
+    // controls share. `listening.end_segment` refuses a segment that has not
+    // started, and `start_segment` refuses one that is not upcoming, and both
+    // are reachable by a press landing a beat late. A 500 on those tells the
+    // moderator the server broke when it did not, and it is the shape of bug
+    // this project already met once — an unmatched refusal pattern putting raw
+    // server text on the rail mid-debate.
+    const conflict =
+      /not authorized/i.test(msg)
+        ? 403
+        : /cannot (end|start) that segment|invalid sequence|not found/i.test(msg)
+          ? 409
+          : 500;
+    return NextResponse.json({ error: msg }, { status: conflict });
   }
 }
