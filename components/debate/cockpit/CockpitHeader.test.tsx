@@ -15,6 +15,7 @@ const BASE: CockpitHeaderProps = {
   segmentLabel: null,
   clockMs: null,
   prepMs: null,
+  prepSpending: null,
   prepOwner: null,
   paused: false,
   timerState: 'normal',
@@ -46,11 +47,38 @@ describe('CockpitHeader clock', () => {
     expect(el.textContent).toContain('Ada');
   });
 
-  it('the prep clock counts down the pool and the bonus as one number', () => {
-    // 4:00 pool + 1:00 bonus = 5:00 on the first reading; one number, not two.
-    const el = render({ prepMs: 300_000 });
-    expect(el.querySelector('[data-prep-clock]')!.textContent).toBe('5:00');
+  /**
+   * 🔴 The two pools are never added together. A prep that has just begun
+   * reads `4:00` — the prep pool — and not `5:00`. Chris's call, 2026-12-03:
+   * a single number hides the moment one pool becomes the other, which is
+   * precisely what the red treatment exists to announce.
+   */
+  it('the prep clock counts the prep pool down, never the two pools summed', () => {
+    const el = render({ prepMs: 240_000, prepSpending: 'pool', prepOwner: 'Ada' });
+    expect(el.querySelector('[data-prep-clock]')!.textContent).toBe('4:00');
+    expect(el.querySelector('[data-prep-clock]')!.textContent).not.toBe('5:00');
     expect(el.querySelectorAll('[data-prep-clock]')).toHaveLength(1);
+    expect(el.querySelector('[data-prep-label]')!.textContent).toBe('Prep · Ada');
+  });
+
+  /**
+   * 🔴 The pivot. The clock does not keep falling through 0:00 — it starts
+   * the bonus pool, and the label says which pool is being spent, because
+   * that is the whole point of showing two numbers instead of one.
+   */
+  it('says Bonus, and counts the bonus pool, once the prep pool is gone', () => {
+    const el = render({ prepMs: 60_000, prepSpending: 'bonus', prepOwner: 'Ada' });
+    expect(el.querySelector('[data-prep-clock]')!.textContent).toBe('1:00');
+    expect(el.querySelector('[data-prep-label]')!.textContent).toBe('Bonus · Ada');
+    expect(el.textContent).not.toContain('Prep · Ada');
+  });
+
+  /** An unreadable seat still gets the pool's name, which is the useful half. */
+  it('names the pool even when the seat cannot be read', () => {
+    expect(
+      render({ prepMs: 20_000, prepSpending: 'bonus' }).querySelector('[data-prep-label]')!
+        .textContent,
+    ).toBe('Bonus');
   });
 
   it('the prep clock is red when the page is, and not otherwise', () => {

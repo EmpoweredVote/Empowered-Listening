@@ -2,6 +2,7 @@ import { AdvanceSlot, type AdvanceSlotProps } from './AdvanceSlot';
 import { BonusPools } from './BonusPools';
 import { SegmentRail } from './SegmentRail';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
+import type { PrepPool } from '@/lib/debate/prep-charge';
 import type { RailItem } from '@/lib/debate/segment-rail';
 import type { SegmentTimerState } from '@/lib/debate/timer-state';
 
@@ -28,6 +29,10 @@ const CLOCK_TONE: Record<SegmentTimerState, string> = {
  * page's red the moment it starts spending bonus — the same red as an overrun,
  * because it means the same thing. There is no amber step: prep has no
  * warning band, only "free" and "costing you".
+ *
+ * 🔴 The label takes this too, not just the digits. The label is what names
+ * the pool, so a `Bonus ·` still in sky would be the one part of the pivot
+ * that had not happened.
  */
 const PREP_TONE: Record<SegmentTimerState, string> = {
   normal: 'text-sky-300',
@@ -57,17 +62,28 @@ export interface CockpitHeaderProps {
    */
   clockMs: number | null;
   /**
-   * Milliseconds left of the owner's whole prep budget — the prep pool and
-   * then the bonus pool, as one countdown — or null when prep is not running.
+   * Milliseconds left of **the pool now being spent** — the prep pool, or,
+   * once that is gone, the bonus pool — or null when prep is not running.
    *
-   * 🔴 One number, not two clocks and not one that restarts when the pool
-   * runs out: it is the same total the rail's *Take prep* button offers, so
-   * the button and the clock agree. While prep runs it is the only thing
-   * moving, so it takes the big readout. Nothing ends prep on the server but
-   * the moderator (or the budget's own expiry), so this is the only thing on
-   * any surface telling them how much is left.
+   * 🔴 **Never the two added together.** The clock counts the prep pool down
+   * to zero, pivots, and counts the bonus pool down in red: `4:00 → 0:00`,
+   * then `1:00 → 0:00`, not one `5:00`. A single number hides the moment one
+   * pool becomes the other, which is exactly what the red exists to announce.
+   * Chris's call, 2026-12-03, overriding an earlier decision to merge them.
+   *
+   * `CockpitShell` computes it with `prepStanding`, the one copy of that
+   * rule, which the rail's *Take prep* label also calls — so the button and
+   * the clock it hands over to cannot disagree. While prep runs it is the
+   * only thing moving, so it takes the big readout, and nothing ends prep on
+   * the server but the moderator (or the budget's own expiry), so this is the
+   * only thing on any surface telling them how much is left.
    */
   prepMs: number | null;
+  /**
+   * Which pool `prepMs` is counting down, or null when prep is not running.
+   * It is what the label says out loud: `Prep · <name>` or `Bonus · <name>`.
+   */
+  prepSpending: PrepPool | null;
   /** Whose prep it is, by display name. Null if the seat cannot be found. */
   prepOwner: string | null;
   /**
@@ -101,6 +117,7 @@ export function CockpitHeader({
   segmentLabel,
   clockMs,
   prepMs,
+  prepSpending,
   prepOwner,
   paused,
   timerState,
@@ -120,8 +137,16 @@ export function CockpitHeader({
               talk over everything else a screen reader has to say. */}
           {inPrep ? (
             <>
-              <span className="text-xs uppercase tracking-wide text-sky-300">
-                {prepOwner ? `Prep · ${prepOwner}` : 'Prep'}
+              {/* 🔴 The label names the pool, because the pivot is the thing
+                  worth seeing: a debater who has rolled into bonus is
+                  spending the cushion that lets them run long later, and a
+                  clock that only got smaller would never have said so. */}
+              <span
+                data-prep-label
+                className={`text-xs uppercase tracking-wide ${PREP_TONE[timerState]}`}
+              >
+                {prepSpending === 'bonus' ? 'Bonus' : 'Prep'}
+                {prepOwner ? ` · ${prepOwner}` : ''}
               </span>
               <span
                 data-prep-clock

@@ -56,15 +56,22 @@ afterEach(() => {
 });
 
 describe('SegmentTimeline prep announcement', () => {
-  it('names whose prep is running and how much is left', () => {
-    // 20s elapsed of a 100s pool + 30s bonus = 110s left.
+  /**
+   * 🔴 An observer reads what the debater reads: the prep pool alone, not the
+   * prep pool plus the bonus pool. 20s elapsed of Ben's 100s pool leaves 1:20
+   * — the 30s bonus is a second pool and is not in this number. Chris's call,
+   * 2026-12-03.
+   */
+  it('names whose prep is running and how much of that pool is left', () => {
     const el = load([
       segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW - 20_000).toISOString() }),
     ]);
     const note = el.querySelector('[data-prep-status]');
     expect(note?.textContent).toContain('Ben');
     expect(note?.textContent).toContain('Negative');
-    expect(note?.textContent).toContain('1:50');
+    expect(note?.textContent).toContain('prep time');
+    expect(note?.textContent).toContain('1:20');
+    expect(note?.textContent).not.toContain('1:50');
     expect(el.textContent).not.toContain('Debate complete');
   });
 
@@ -73,7 +80,21 @@ describe('SegmentTimeline prep announcement', () => {
       segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW).toISOString() }),
     ]);
     act(() => { vi.advanceTimersByTime(10_000); });
-    expect(el.querySelector('[data-prep-status]')?.textContent).toContain('2:00');
+    expect(el.querySelector('[data-prep-status]')?.textContent).toContain('1:30');
+  });
+
+  /**
+   * 🔴 The pivot, as the observer sees it: once the pool is gone the note
+   * says *bonus* time and counts the bonus pool, which is the same event the
+   * debater's clock turns red for. 110s in is 10s into Ben's 30s bonus.
+   */
+  it('says bonus time, and counts the bonus pool, once the prep pool is gone', () => {
+    const el = load([
+      segment({ prep_speaker_id: 'neg', prep_started_at: new Date(NOW - 110_000).toISOString() }),
+    ]);
+    const note = el.querySelector('[data-prep-status]');
+    expect(note?.textContent).toContain('is using bonus time');
+    expect(note?.textContent).toContain('0:20');
   });
 
   it('never shows less than zero', () => {
