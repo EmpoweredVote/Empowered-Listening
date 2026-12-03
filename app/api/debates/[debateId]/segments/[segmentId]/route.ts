@@ -77,6 +77,55 @@ async function mayEndSegment(
   return hasModeratorRole(callerUserId);
 }
 
+/**
+ * May this caller start this segment? The route's half of `I'm ready`.
+ *
+ * Two ways in, and either is enough:
+ *
+ *  - they hold the `listening_moderator` role, which is the clause this route
+ *    has always had and is tried first, so widening cannot narrow it;
+ *  - or a prep is running for *this* segment and they hold the seat it
+ *    belongs to.
+ *
+ * 🔴 **This mirrors a widening that already happened in SQL.**
+ * `listening.start_segment` authorises `ds.role = 'moderator' OR ds.id =
+ * (SELECT prep_speaker_id … WHERE prep_started_at IS NOT NULL)`, and it
+ * charges the prep itself — which is why `I'm ready` is one call rather than
+ * an `end_prep` followed by a start: ending the prep first clears
+ * `prep_speaker_id`, and the start that followed would refuse the very person
+ * who pressed the button. Left unwidened here, the early refusal answered 403
+ * before the RPC was ever reached, and the SQL's widening was unreachable.
+ *
+ * As with `mayEndSegment`, this is an early refusal and not the gate: the pool
+ * connects as `postgres` and bypasses RLS, so the `RAISE EXCEPTION` in the
+ * function is what binds. If the two ever disagree, the SQL wins.
+ *
+ * The seat is matched through `prep_speaker_id` rather than by looking for any
+ * seat this account holds: one account can hold two seats, and only the one
+ * the prep belongs to may end it by starting the turn.
+ */
+async function mayStartSegment(
+  debateId: string,
+  segmentId: string,
+  callerUserId: string,
+): Promise<boolean> {
+  if (await hasModeratorRole(callerUserId)) return true;
+
+  const { rows } = await getPool().query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1
+         FROM listening.debate_segments seg
+         JOIN listening.debate_speakers ds ON ds.id = seg.prep_speaker_id
+        WHERE seg.id = $1
+          AND seg.debate_id = $2
+          AND seg.prep_started_at IS NOT NULL
+          AND ds.user_id = $3
+     ) AS ok`,
+    [segmentId, debateId, callerUserId],
+  );
+  return rows[0]?.ok === true;
+}
+
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ debateId: string; segmentId: string }> },
@@ -108,16 +157,21 @@ export async function POST(
 
   // Authorisation.
   //
-  // `start` and `repeat` are unchanged — the moderator's alone, decided by the
-  // same `hasModeratorRole` read against the same verified id, answering the
-  // same 403, that `requireModeratorFromRequest` performed here before. Only
-  // `end` is widened (#136), and only to the seat whose segment it is.
+  // `repeat` is unchanged — the moderator's alone, decided by the same
+  // `hasModeratorRole` read against the same verified id, answering the same
+  // 403, that `requireModeratorFromRequest` performed here before. `end` is
+  // widened to the seat whose segment it is (#136), and `start` to the owner
+  // of a prep running for that segment, which is what `I'm ready` presses.
   //
   // The 403 below must not be confused with the 401 above: a bad token is not
   // an unauthorised one, and the two are answered on separate paths.
   if (action === 'end') {
     if (!(await mayEndSegment(debateId, segmentId, callerUserId))) {
       return NextResponse.json({ error: 'Not authorized to end this segment' }, { status: 403 });
+    }
+  } else if (action === 'start') {
+    if (!(await mayStartSegment(debateId, segmentId, callerUserId))) {
+      return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });
     }
   } else if (!(await hasModeratorRole(callerUserId))) {
     return NextResponse.json({ error: 'Missing listening_moderator role' }, { status: 403 });

@@ -179,14 +179,6 @@ const SOURCE_INVARIANTS = [
       "the draining line against, and the stage absorbs whatever this row's height is.",
   },
   {
-    file: 'components/debate/cockpit/PrepControls.tsx',
-    tokens: [{ re: /\bh-7\b/g, count: 1, is: "the prep row's fixed height" }],
-    why:
-      'The prep row is a fixed height, so its buttons, its owner label and its failure line all sit in space ' +
-      'that was already reserved and cost the header nothing. The measured 15px the `errors` state adds is ' +
-      'the slot\'s failure line alone, on this assumption.',
-  },
-  {
     file: 'components/debate/cockpit/EndDebateControl.tsx',
     tokens: [{ re: /\btruncate\b/g, count: 1, is: 'the status line clipping rather than wrapping' }],
     why:

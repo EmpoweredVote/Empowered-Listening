@@ -40,7 +40,6 @@
  *   components/debate/cockpit/SegmentRail.tsx    the seven boxes
  *   components/debate/cockpit/AdvanceSlot.tsx    the slot, Repeat, its error line
  *   components/debate/cockpit/BonusPools.tsx     the two pools
- *   components/debate/cockpit/PrepControls.tsx   the prep buttons, its error line
  *   components/debate/cockpit/CockpitStage.tsx   featured tile over a row of two
  *   components/debate/cockpit/EndDebateControl.tsx  the footer controls + status
  *
@@ -115,6 +114,11 @@ function railHtml() {
 }
 
 /* --- the clock --------------------------------------------------------- */
+/* 🔴 Still the old prep model: a prep that paused the running segment. Prep
+   now runs between segments, on an upcoming row, and `paused` means the
+   moderator pressed Pause. The clock and its banner belong to the prep-clock
+   task; what the slot below stages — the widest the rail row gets — does not
+   depend on which of the two this is. */
 function clockHtml() {
   if (inPrep) {
     return `
@@ -130,13 +134,27 @@ function clockHtml() {
 
 /* --- the advance slot --------------------------------------------------- */
 /* Labels from lib/debate/advance-slot.ts: the moderator's end reads
-   "End segment", a debater's reads "I'm finished"; Repeat names its object. */
+   "End segment", a debater's reads "I'm finished"; Repeat names its object.
+
+   🔴 The slot is the widest thing on the rail row, and it got wider: the
+   quiet stack is Repeat, Give prep and Pause, and the moderator sees two of
+   the three at once — Repeat + Pause while a segment runs, Repeat + Give prep
+   between segments. `Give prep to <name>` is the longest label the rail can
+   carry, so the `prep` state stages it. */
+const QUIET = 'rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50';
+
 function slotHtml() {
   const primaryLabel = isModerator ? 'End segment' : "I'm finished";
   const repeat = isModerator
-    ? `<button type="button" data-control="repeat"
-         class="rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50">Repeat NC</button>`
+    ? `<button type="button" data-control="repeat" class="${QUIET}">Repeat NC</button>`
     : '';
+  /* Between segments the owner has not claimed the window, so the moderator
+     carries the grant; while one runs, the clock can be stopped instead. */
+  const secondary = !isModerator
+    ? ''
+    : inPrep
+      ? `<button type="button" data-control="grant-prep" class="${QUIET}">Give prep to Negative speaker</button>`
+      : `<button type="button" data-control="pause" data-action="pause" class="${QUIET}">Pause</button>`;
   const error = withErrors
     ? `<p role="alert" data-slot-error class="text-xs font-medium text-red-400">Not authorized to end this segment</p>`
     : '';
@@ -146,6 +164,7 @@ function slotHtml() {
         <button type="button" data-control="advance" data-action="end"
           class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">${primaryLabel}</button>
         ${repeat}
+        ${secondary}
       </div>
       ${error}
     </div>`;
@@ -178,28 +197,6 @@ function poolsHtml() {
   }).join('');
 }
 
-/* --- the prep row ------------------------------------------------------- */
-function prepHtml() {
-  const seats = POOLS.map((p, i) => {
-    /* During prep it belongs to the negative: that seat's button flips to
-       "End prep" while the rail slot still reads "End segment". */
-    const owner = inPrep && i === 1;
-    const state = owner
-      ? `<span data-prep-state="owned" class="truncate text-[10px] uppercase tracking-wide text-sky-300">Prep · ${p.name}</span>`
-      : '';
-    const button = isModerator
-      ? `<button type="button" data-prep-button="${p.role}" data-prep-action="${owner ? 'end' : 'start'}"
-           aria-label="${owner ? 'End' : 'Start'} prep for ${p.name}"
-           ${!owner && inPrep ? 'disabled' : ''}
-           class="ml-auto shrink-0 rounded border border-slate-600 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">${owner ? 'End prep' : 'Start prep 4:00'}</button>`
-      : '';
-    return `<div data-prep-seat="${p.role}" class="flex min-w-0 flex-1 items-center gap-2">${state}${button}</div>`;
-  }).join('');
-  const error = withErrors
-    ? `<p role="alert" data-prep-error class="min-w-0 shrink truncate text-xs font-medium text-red-400">Prep can only start during an active segment</p>`
-    : '';
-  return `<div data-prep-controls class="mt-1 flex h-7 items-center gap-3">${seats}${error}</div>`;
-}
 
 /* --- the stage ---------------------------------------------------------- */
 /* Three seats, featured over a row of two — the tallest arrangement
@@ -311,7 +308,6 @@ document.getElementById('root').innerHTML = `
       </div>
       <div class="mt-2">
         <div data-pools class="flex gap-3">${poolsHtml()}</div>
-        ${prepHtml()}
       </div>
     </header>
 

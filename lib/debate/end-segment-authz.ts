@@ -43,8 +43,10 @@
  * *absent* rather than present and inert. Because it has no counterpart, it
  * makes this rule strictly narrower than the SQL's, never wider, which is the
  * safe direction for a mirror to drift. It also means a speaker cannot end a
- * segment that prep has paused — their speaking time is not running — while a
- * moderator still can, through the role check the route keeps alongside this.
+ * segment the moderator has paused — their speaking time is not running —
+ * while a moderator still can, through the role check the route keeps
+ * alongside this. (That used to be the pause prep put a segment into. Prep no
+ * longer pauses anything; `paused` now means Pause, and the rule is the same.)
  *
  * Pure, so it is unit-tested with plain Vitest — the same split as
  * `lib/debate/mic-rules.ts` and `lib/debate/teardown-rules.ts`.

@@ -22,11 +22,19 @@ let root: Root | null = null;
 interface Props {
   action?: SlotAction | null;
   repeat?: SlotDecision['repeat'];
+  grantPrep?: SlotDecision['grantPrep'];
+  pause?: SlotDecision['pause'];
 }
 
 function slot(props: Props) {
   return (
-    <AdvanceSlot debateId="d1" action={props.action ?? null} repeat={props.repeat ?? null} />
+    <AdvanceSlot
+      debateId="d1"
+      action={props.action ?? null}
+      repeat={props.repeat ?? null}
+      grantPrep={props.grantPrep ?? null}
+      pause={props.pause ?? null}
+    />
   );
 }
 
@@ -48,6 +56,14 @@ function advanceButton(el: HTMLElement) {
 
 function repeatButton(el: HTMLElement) {
   return el.querySelector<HTMLButtonElement>('button[data-control="repeat"]');
+}
+
+function grantButton(el: HTMLElement) {
+  return el.querySelector<HTMLButtonElement>('button[data-control="grant-prep"]');
+}
+
+function pauseButton(el: HTMLElement) {
+  return el.querySelector<HTMLButtonElement>('button[data-control="pause"]');
 }
 
 async function flush() {
@@ -84,6 +100,54 @@ const startS2 = (): SlotAction => ({
 });
 
 const repeatS1 = (takeKey = 's1#T1') => ({ segmentId: 's1', takeKey, label: 'Repeat AC' });
+
+/**
+ * The prep before `s2`, to its owner. Both prep controls key on the same
+ * string, built from the two accumulating counters and `prep_started_at` —
+ * see `prepKeyFor` in `lib/debate/advance-slot.ts`.
+ */
+const IDLE = 's2#prep#0:0#idle';
+const RUNNING = 's2#prep#0:0#2026-12-02T10:30:00Z';
+/** The same gap after a prep was force-ended: the counter has grown. */
+const SPENT = 's2#prep#45:0#idle';
+
+const takePrep = (takeKey = IDLE): SlotAction => ({
+  kind: 'take_prep',
+  segmentId: 's2',
+  takeKey,
+  label: 'Take prep 4:00',
+  busyLabel: 'Starting prep…',
+});
+
+const ready = (takeKey = RUNNING): SlotAction => ({
+  kind: 'ready',
+  segmentId: 's2',
+  takeKey,
+  label: "I'm ready",
+  busyLabel: 'Starting…',
+});
+
+const grantPrep = (takeKey = IDLE) => ({
+  segmentId: 's2',
+  takeKey,
+  label: 'Give prep to Nina',
+});
+
+const pauseS1 = (takeKey = 's1#active#T1') => ({
+  kind: 'pause' as const,
+  segmentId: 's1',
+  takeKey,
+  label: 'Pause',
+  busyLabel: 'Pausing…',
+});
+
+const resumeS1 = (takeKey = 's1#paused#null') => ({
+  kind: 'resume' as const,
+  segmentId: 's1',
+  takeKey,
+  label: 'Resume',
+  busyLabel: 'Resuming…',
+});
 
 beforeEach(() => authFetch.mockReset());
 
@@ -559,5 +623,200 @@ describe('AdvanceSlot', () => {
 
     await act(async () => settleEnd({ ok: true }));
     await flush();
+  });
+});
+
+/**
+ * The prep controls. They share the slot with Start, End and Repeat because
+ * they do the same job from a different seat: they move the debate from one
+ * segment to the next, and that belongs at the end of the rail.
+ */
+describe('AdvanceSlot prep', () => {
+  it('posts Take prep to the prep route, which names no seat', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: takePrep() });
+    expect(advanceButton(el)!.textContent).toContain('Take prep 4:00');
+
+    await act(async () => advanceButton(el)!.click());
+    await flush();
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    const [path, init] = authFetch.mock.calls[0];
+    expect(path).toBe('/api/debates/d1/prep');
+    expect(JSON.parse(init.body)).toEqual({ action: 'start' });
+    expect(advanceButton(el)!.textContent).toContain('Starting prep…');
+  });
+
+  /**
+   * 🔴 **One call, and it is `start_segment`.**
+   *
+   * `listening.start_segment` was widened to authorise the owner of a prep
+   * running for that segment, and it charges the prep itself. Ending the prep
+   * first clears `prep_speaker_id`, so a second call would refuse the very
+   * person who pressed the button — which is why the count is asserted, not
+   * just the path.
+   */
+  it("posts I'm ready as a single segment start, never a prep end first", async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: ready() });
+    expect(advanceButton(el)!.textContent).toContain("I'm ready");
+
+    await act(async () => advanceButton(el)!.click());
+    await flush();
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/segments/s2');
+    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'start' });
+    expect(authFetch.mock.calls.some(c => String(c[0]).endsWith('/prep'))).toBe(false);
+  });
+
+  /** Quiet, beside Repeat: a correction to a seat nobody is sitting in. */
+  it('renders Give prep beside Repeat and posts it to the prep route', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: startS2(), repeat: repeatS1(), grantPrep: grantPrep() });
+    expect(grantButton(el)!.textContent).toContain('Give prep to Nina');
+
+    await act(async () => grantButton(el)!.click());
+    await flush();
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/prep');
+    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'start' });
+
+    rerender({ action: startS2(), repeat: repeatS1(), grantPrep: null });
+    expect(grantButton(el)).toBeNull();
+  });
+
+  /**
+   * 🔴 **The press must come back when the gap comes round again.**
+   *
+   * `AdvanceSlot` spends a press per take key and never returns it. A prep
+   * that is force-ended by the server clears `prep_started_at`, which leaves
+   * the gap looking exactly as it did before anybody claimed it — so a key
+   * built from that column alone recurs, and *Take prep* is dead with no way
+   * back in the page. The accumulating counters are what make this third key
+   * new.
+   */
+  it('hands Take prep back after a prep is force-ended', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: takePrep(IDLE) });
+
+    await act(async () => advanceButton(el)!.click());
+    await flush();
+    expect(advanceButton(el)!.disabled).toBe(true);
+
+    // The prep is running: the same control now ends it and starts the turn.
+    rerender({ action: ready(RUNNING) });
+    expect(advanceButton(el)!.disabled).toBe(false);
+
+    // The server force-ends it instead. The gap is open again, and the only
+    // thing that says so is the counter.
+    rerender({ action: takePrep(SPENT) });
+    const again = advanceButton(el)!;
+    expect(again.disabled).toBe(false);
+    expect(again.textContent).toContain('Take prep 4:00');
+    expect(again.textContent).not.toContain('Starting prep…');
+
+    await act(async () => again.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(2);
+    expect(authFetch.mock.calls[1][0]).toBe('/api/debates/d1/prep');
+  });
+
+  /** A failure on a key the gap returns to must not resurface beside a live control. */
+  it('does not resurface a spent prep failure on the next window', async () => {
+    authFetch.mockResolvedValueOnce({
+      ok: false,
+      statusText: 'Conflict',
+      json: async () => ({ error: 'There is no prep window open' }),
+    });
+    const el = render({ action: takePrep(IDLE) });
+
+    await act(async () => advanceButton(el)!.click());
+    await flush();
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain(
+      'There is no prep window open',
+    );
+
+    rerender({ action: takePrep(SPENT) });
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+  });
+});
+
+/**
+ * Pause and Resume, the moderator's answer to an interruption. They alternate
+ * on one control, so each press lands on a key the other has not spent.
+ */
+describe('AdvanceSlot pause', () => {
+  it('posts Pause to the pause route', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: modEndS1(), repeat: repeatS1(), pause: pauseS1() });
+    expect(pauseButton(el)!.textContent).toContain('Pause');
+
+    await act(async () => pauseButton(el)!.click());
+    await flush();
+
+    expect(authFetch).toHaveBeenCalledTimes(1);
+    expect(authFetch.mock.calls[0][0]).toBe('/api/debates/d1/pause');
+    expect(JSON.parse(authFetch.mock.calls[0][1].body)).toEqual({ action: 'pause' });
+    expect(pauseButton(el)!.textContent).toContain('Pausing…');
+  });
+
+  /**
+   * 🔴 The cycle a key fixed per segment would kill: pause, resume, pause.
+   * The third press is on the value the first was spent on unless the key
+   * moves with the clock, and the moderator is then looking at a dead Pause
+   * in the middle of a sitting.
+   */
+  it('alternates Pause and Resume without leaving a dead button', async () => {
+    authFetch.mockResolvedValue({ ok: true });
+    const el = render({ action: modEndS1(), pause: pauseS1('s1#active#T1') });
+
+    await act(async () => pauseButton(el)!.click());
+    await flush();
+    expect(pauseButton(el)!.disabled).toBe(true);
+
+    // The segment is paused. Resume is a key nothing has been spent on.
+    rerender({ action: modEndS1(), pause: resumeS1() });
+    expect(pauseButton(el)!.disabled).toBe(false);
+    await act(async () => pauseButton(el)!.click());
+    await flush();
+    expect(JSON.parse(authFetch.mock.calls[1][1].body)).toEqual({ action: 'resume' });
+
+    // Resume wrote a new end_time, so the second Pause of the sitting is new too.
+    rerender({ action: modEndS1(), pause: pauseS1('s1#active#T2') });
+    const again = pauseButton(el)!;
+    expect(again.disabled).toBe(false);
+    expect(again.textContent).toContain('Pause');
+    expect(again.textContent).not.toContain('Pausing…');
+
+    await act(async () => again.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(3);
+  });
+
+  /**
+   * One call at a time against one segment, across every control. End, Repeat
+   * and Pause all aim at the running row, and two of them landing together
+   * costs the take.
+   */
+  it('refuses a pause while an end on the same segment is in flight', async () => {
+    let settleEnd!: (v: unknown) => void;
+    authFetch.mockReturnValueOnce(new Promise(r => (settleEnd = r))).mockResolvedValue({ ok: true });
+
+    const el = render({ action: modEndS1(), repeat: repeatS1(), pause: pauseS1() });
+
+    await act(async () => advanceButton(el)!.click());
+    expect(pauseButton(el)!.disabled).toBe(true);
+    // Disabled, not "Pausing…": nothing was paused.
+    expect(pauseButton(el)!.textContent).toContain('Pause');
+
+    await act(async () => pauseButton(el)!.click());
+    await flush();
+    expect(authFetch).toHaveBeenCalledTimes(1);
+
+    await act(async () => settleEnd({ ok: true }));
+    await flush();
+    expect(pauseButton(el)!.disabled).toBe(false);
   });
 });

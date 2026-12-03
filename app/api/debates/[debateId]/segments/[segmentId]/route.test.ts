@@ -346,3 +346,95 @@ describe('POST segments — who may end one (#136)', () => {
     expect(performSegmentEnd).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Who the route lets *start* a segment, now that `I'm ready` exists.
+ *
+ * 🔴 `listening.start_segment` was widened to authorise **the owner of a prep
+ * currently running for that segment**, and it charges that prep itself —
+ * which is why `I'm ready` is one call and not an `end_prep` followed by a
+ * start. The early refusal in front of it has to admit the same caller, or
+ * the one button that ends a debater's own prep answers 403 to the only
+ * person entitled to press it, and the SQL's widening is unreachable.
+ *
+ * The moderator clause is unchanged and is still tried first.
+ */
+function poolRespondsForStart({
+  prepSpeakerId = SEAT_AFF as string | null,
+  prepOwnerUserId = USER_ID as string | null,
+} = {}) {
+  query.mockImplementation(async (sql: string, params?: unknown[]) => {
+    // The prep check: scoped to this one segment, and matched on the seat the
+    // prep belongs to rather than on any seat the caller happens to hold.
+    if (/prep_started_at/i.test(sql)) {
+      const asked = params?.[2] ?? null;
+      const ok = prepSpeakerId !== null && prepOwnerUserId !== null && asked === prepOwnerUserId;
+      return { rows: [{ ok }], rowCount: 1 };
+    }
+    if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
+      return { rows: [{ allocated_seconds: 360 }], rowCount: 1 };
+    }
+    return { rows: [], rowCount: 0 };
+  });
+}
+
+describe('POST segments — who may start one', () => {
+  it('lets the owner of a running prep start that segment, with no moderator role', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForStart();
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(200);
+    // One call, and it is the start. Ending the prep first would clear
+    // `prep_speaker_id` and the start would then refuse the same caller.
+    expect(startSegment).toHaveBeenCalledWith({
+      debateId: DEBATE_ID,
+      segmentId: SEGMENT_ID,
+      moderatorUserId: USER_ID,
+      durationSeconds: 360,
+    });
+  });
+
+  it('refuses a debater with no prep running on that segment', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForStart({ prepSpeakerId: null });
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(403);
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('refuses a debater whose prep belongs to the other seat', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForStart({ prepSpeakerId: SEAT_NEG, prepOwnerUserId: 'someone-else' });
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(403);
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  /** The moderator clause first, so widening cannot cost a query in the ordinary case. */
+  it('asks nothing about prep when the caller holds the moderator role', async () => {
+    hasModeratorRole.mockResolvedValue(true);
+    poolRespondsForStart({ prepSpeakerId: null });
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(query.mock.calls.some(c => /prep_started_at/i.test(String(c[0])))).toBe(false);
+  });
+
+  /** Repeat is untouched: it is the moderator's, and a running prep buys nothing. */
+  it('keeps repeat the moderator\'s alone even for the owner of a running prep', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForStart();
+
+    const res = await POST(request('repeat'), ctx());
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'Missing listening_moderator role' });
+  });
+});

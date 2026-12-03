@@ -53,12 +53,6 @@ const FRAME_TONE: Record<SegmentTimerState, string> = {
 export interface CockpitShellProps {
   debateId: string;
   viewerRole: 'affirmative' | 'negative' | 'moderator';
-  /**
-   * A strict seat match, never `viewerRole`, which falls back to `'moderator'`
-   * when a seat cannot be read. The header's prep buttons are participation,
-   * and a viewer whose seat failed to resolve must not be offered them.
-   */
-  isModerator: boolean;
   mySpeakerId: string | null;
   topic: string | null;
   /**
@@ -91,7 +85,6 @@ const ASIDE_LABEL = 'Notes';
 export function CockpitShell({
   debateId,
   viewerRole,
-  isModerator,
   mySpeakerId,
   topic,
   slot,
@@ -230,13 +223,13 @@ export function CockpitShell({
   // above covers every change to the data, and this tick covers the clock.
   const nowMs = serverNow();
   const remainingMs = useDebateStore.getState().computeRemainingMs();
-  // 🔴 The other clock the server runs. Nothing ends prep server-side — the
-  // moderator presses "End prep" — so without this readout the moderator is
-  // judging four minutes by feel, and the speaker taking prep is looking at a
-  // *segment* clock that has stopped, with nothing on the page saying prep is
-  // what stopped it. `computePrepRemainingMs` returns 0 unless the segment is
-  // `paused`, so the status test is what makes "no prep running" distinct from
-  // "prep has run out".
+  // 🔴 **Stale, and knowingly left for the prep-clock task.** This still reads
+  // the old model, in which prep `paused` the running segment. Prep now runs
+  // on an `upcoming` row (`status === 'upcoming' && prep_started_at !== null`)
+  // and `paused` means the moderator pressed Pause, so as written this turns a
+  // pause into a prep readout of `0:00`. The replacement is one countdown of
+  // pool + bonus remaining, which is the next task's `prepTimerState` work —
+  // the rail's controls are this one's and do not read it.
   const prepMs = segmentStatus === 'paused' ? useDebateStore.getState().computePrepRemainingMs() : null;
   const totalMs = (activeSegment?.allocated_seconds ?? 0) * 1000;
   const timerState = segmentTimerState({ remainingMs, totalMs, segmentStatus });
@@ -309,21 +302,13 @@ export function CockpitShell({
         clockMs={clockMs}
         prepMs={prepMs}
         timerState={timerState}
-        prep={{
+        advance={{
           debateId,
-          speakers: Object.values(speakers),
-          // 🔴 The reader rule, and the only place it is applied: prep is
-          // running when the segment is `paused` with a `prep_time_end_time`.
-          // `prep_speaker_id` names which seat; it never decides that prep is
-          // running, because `start_segment`, `repeat_segment` and
-          // `end_segment` all leave a stale owner behind on a segment that is
-          // running perfectly normally.
-          prepRunning: segmentStatus === 'paused' && activeSegment?.prep_time_end_time != null,
-          prepSpeakerId: activeSegment?.prep_speaker_id ?? null,
-          segmentActive: segmentStatus === 'active',
-          isModerator,
+          action: slot.action,
+          repeat: slot.repeat,
+          grantPrep: slot.grantPrep,
+          pause: slot.pause,
         }}
-        advance={{ debateId, action: slot.action, repeat: slot.repeat }}
       />
 
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>

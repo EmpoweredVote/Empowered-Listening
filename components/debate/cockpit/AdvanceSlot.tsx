@@ -41,6 +41,48 @@ export interface AdvanceSlotProps {
    * its object: `Repeat AC`, not `Repeat`.
    */
   repeat: SlotDecision['repeat'];
+  /**
+   * Moderator only; null hides it. Starts the coming window's prep on its
+   * owner's behalf, for the case where that seat is unclaimed or gone and
+   * nobody else on any screen can start it.
+   */
+  grantPrep: SlotDecision['grantPrep'];
+  /**
+   * Moderator only; null hides it. Pause and Resume alternate on this one
+   * control, which is why its key is built from the state of the clock it
+   * stops rather than from the segment: a key fixed per segment would spend
+   * Resume on the press that paused.
+   */
+  pause: SlotDecision['pause'];
+}
+
+/**
+ * Where a press goes. The prep controls do not post to the segment route, and
+ * `ready` posts to it with a body that says `start` rather than its own kind —
+ * both are decided here, once, rather than at each call site.
+ */
+interface SlotRequest {
+  path: string;
+  body: { action: string };
+}
+
+function requestFor(debateId: string, action: SlotAction): SlotRequest {
+  const segment = `/api/debates/${debateId}/segments/${action.segmentId}`;
+  switch (action.kind) {
+    case 'take_prep':
+      // The route names no seat and no duration: the window decides whose
+      // prep it is, and the pools decide how long it can last.
+      return { path: `/api/debates/${debateId}/prep`, body: { action: 'start' } };
+    case 'ready':
+      // 🔴 **One call, and it is `start_segment`.** That function was widened
+      // to authorise the owner of a prep running for this segment, and it
+      // charges the prep itself. Ending the prep first would clear
+      // `prep_speaker_id`, and the start that followed would refuse the very
+      // person who pressed the button.
+      return { path: segment, body: { action: 'start' } };
+    default:
+      return { path: segment, body: { action: action.kind } };
+  }
 }
 
 /**
@@ -52,18 +94,30 @@ export interface AdvanceSlotProps {
  */
 const REPEATING = 'Repeating…';
 
-/** Which control holds the lock below. Two, and they are not interchangeable. */
-type Presser = 'primary' | 'retake';
+/** The same, for the moderator's grant: one action, so one word, and it lives here. */
+const GRANTING = 'Granting…';
 
 /**
- * 🔴 **One call at a time against one segment, across both controls.**
+ * The quiet secondary stack. Repeat, Give prep and Pause share it because
+ * none of them is the way forward: they are a retake, a repair and a stop.
+ * One filled button on the rail, and it is whatever moves the debate on.
+ */
+const QUIET =
+  'rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50';
+
+/** Which control holds the lock below. Four, and none is interchangeable. */
+type Presser = 'primary' | 'retake' | 'grant' | 'pause';
+
+/**
+ * 🔴 **One call at a time against one segment, across every control.**
  *
- * While a segment is running `advanceSlot` aims the primary (`end`) and
- * Repeat at the *same row*. Pressed in the same frame, with `repeat` landing
- * first, the take restarts and the `end` immediately completes the restarted
- * take — a speaker cut off mid-sentence in front of an audience. Both RPCs
- * lock the row, so `bonus_time_seconds + SUM(bonus_seconds_used) = 60`
- * survives it; the take does not.
+ * While a segment is running `advanceSlot` aims the primary (`end`), Repeat
+ * and Pause at the *same row*. Pressed in the same frame, with `repeat`
+ * landing first, the take restarts and the `end` immediately completes the
+ * restarted take — a speaker cut off mid-sentence in front of an audience.
+ * Both RPCs lock the row, so `bonus_time_seconds + SUM(bonus_seconds_used) =
+ * 60` survives it; the take does not. Between segments the moderator's Start
+ * and Give prep are the pair that collide, on the row that is next.
  *
  * The panel this replaces could not do it: one `segmentBusyRef` covered
  * start, end and repeat together. Splitting the bookkeeping per control was
@@ -119,11 +173,11 @@ function useSegmentLock() {
  * during render and no effect: a press is spent for exactly the take it ended,
  * and a new take is a new press.
  *
- * 🔴 The primary action and Repeat get one of these each. They can be live at
- * the same time against different segments, so a single shared busy flag would
- * disable the wrong control.
+ * 🔴 The primary action, Repeat, Give prep and Pause get one of these each.
+ * They can be live at the same time against different segments, so a single
+ * shared busy flag would disable the wrong control.
  */
-function usePress(debateId: string, owner: Presser, lock: ReturnType<typeof useSegmentLock>) {
+function usePress(owner: Presser, lock: ReturnType<typeof useSegmentLock>) {
   // The ref is the same double-click guard the moderator panel this replaces
   // carried — set synchronously, it closes the window `disabled` leaves open
   // until React re-renders.
@@ -141,7 +195,7 @@ function usePress(debateId: string, owner: Presser, lock: ReturnType<typeof useS
    * `completed`, failed `canEndSegment` and 403'd into a red "Not authorized
    * to end this segment" beside a segment that had ended perfectly.
    */
-  async function press(segmentId: string, key: string, action: 'start' | 'end' | 'repeat') {
+  async function press(segmentId: string, key: string, request: SlotRequest) {
     // Both read once, by the caller, at the moment of the press: the id the
     // call goes to and the take it is remembered against. Everything below
     // uses these, never the props, so a segment that moves while the request
@@ -155,10 +209,10 @@ function usePress(debateId: string, owner: Presser, lock: ReturnType<typeof useS
     setPressedOn(key);
     setFailure(null);
     try {
-      const res = await authFetch(`/api/debates/${debateId}/segments/${segmentId}`, {
+      const res = await authFetch(request.path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(request.body),
       });
       // Deliberately leaves the press spent: the take is over, and the only
       // correct next state for this control on *this* take is gone.
@@ -193,27 +247,40 @@ function usePress(debateId: string, owner: Presser, lock: ReturnType<typeof useS
   };
 }
 
-export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
+export function AdvanceSlot({ debateId, action, repeat, grantPrep, pause }: AdvanceSlotProps) {
   const lock = useSegmentLock();
-  const primary = usePress(debateId, 'primary', lock);
-  const retake = usePress(debateId, 'retake', lock);
+  const primary = usePress('primary', lock);
+  const retake = usePress('retake', lock);
+  const grant = usePress('grant', lock);
+  const hold = usePress('pause', lock);
 
-  // Each control's key is its own target's, straight off the decision. Neither
-  // is derived here and neither is borrowed from the other — see
-  // `takeKeyFor` in `lib/debate/advance-slot.ts` for why that matters.
+  // Each control's key is its own target's, straight off the decision. None is
+  // derived here and none is borrowed from another — see `takeKeyFor`,
+  // `prepKeyFor` and `pauseKeyFor` in `lib/debate/advance-slot.ts` for why
+  // that matters, and for what each is built from.
   const actionKey = action?.takeKey ?? null;
   const repeatKey = repeat?.takeKey ?? null;
+  const grantKey = grantPrep?.takeKey ?? null;
+  const pauseKey = pause?.takeKey ?? null;
 
   const actionBusy = primary.busyOn(actionKey);
   const repeatBusy = retake.busyOn(repeatKey);
+  const grantBusy = grant.busyOn(grantKey);
+  const pauseBusy = hold.busyOn(pauseKey);
   // 🔴 Disabled is wider than busy, and only on the same segment. A control
-  // the *other* one has a call in flight against is unavailable, but nothing
-  // of its own is in flight — so it is disabled while keeping its own label
-  // and `aria-busy`. Saying "Repeating…" because an End is in flight would be
-  // a lie about what is happening to the take.
+  // another one has a call in flight against is unavailable, but nothing of
+  // its own is in flight — so it is disabled while keeping its own label and
+  // `aria-busy`. Saying "Repeating…" because an End is in flight would be a
+  // lie about what is happening to the take.
   const actionDisabled = actionBusy || lock.blocks('primary', action?.segmentId ?? null);
   const repeatDisabled = repeatBusy || lock.blocks('retake', repeat?.segmentId ?? null);
-  const error = primary.errorOn(actionKey) ?? retake.errorOn(repeatKey);
+  const grantDisabled = grantBusy || lock.blocks('grant', grantPrep?.segmentId ?? null);
+  const pauseDisabled = pauseBusy || lock.blocks('pause', pause?.segmentId ?? null);
+  const error =
+    primary.errorOn(actionKey) ??
+    retake.errorOn(repeatKey) ??
+    grant.errorOn(grantKey) ??
+    hold.errorOn(pauseKey);
 
   return (
     // 🔴 Reserved, not collapsed. The rail sits beside this slot, and a slot
@@ -232,7 +299,9 @@ export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
             type="button"
             data-control="advance"
             data-action={action.kind}
-            onClick={() => void primary.press(action.segmentId, actionKey!, action.kind)}
+            onClick={() =>
+              void primary.press(action.segmentId, actionKey!, requestFor(debateId, action))
+            }
             disabled={actionDisabled}
             aria-busy={actionBusy}
             className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
@@ -246,12 +315,57 @@ export function AdvanceSlot({ debateId, action, repeat }: AdvanceSlotProps) {
           <button
             type="button"
             data-control="repeat"
-            onClick={() => void retake.press(repeat.segmentId, repeatKey!, 'repeat')}
+            onClick={() =>
+              void retake.press(repeat.segmentId, repeatKey!, {
+                path: `/api/debates/${debateId}/segments/${repeat.segmentId}`,
+                body: { action: 'repeat' },
+              })
+            }
             disabled={repeatDisabled}
             aria-busy={repeatBusy}
-            className="rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+            className={QUIET}
           >
             {repeatBusy ? REPEATING : repeat.label}
+          </button>
+        )}
+        {/* The moderator starting somebody else's prep for them. Quiet beside
+            Repeat, because it is a repair rather than the way forward: the
+            ordinary case is the owner pressing Take prep on their own screen. */}
+        {grantPrep && (
+          <button
+            type="button"
+            data-control="grant-prep"
+            onClick={() =>
+              void grant.press(grantPrep.segmentId, grantKey!, {
+                path: `/api/debates/${debateId}/prep`,
+                body: { action: 'start' },
+              })
+            }
+            disabled={grantDisabled}
+            aria-busy={grantBusy}
+            className={QUIET}
+          >
+            {grantBusy ? GRANTING : grantPrep.label}
+          </button>
+        )}
+        {/* Quiet for a different reason: a pause is unbounded and charges
+            nobody, so it must not read as a step the debate takes. */}
+        {pause && (
+          <button
+            type="button"
+            data-control="pause"
+            data-action={pause.kind}
+            onClick={() =>
+              void hold.press(pause.segmentId, pauseKey!, {
+                path: `/api/debates/${debateId}/pause`,
+                body: { action: pause.kind },
+              })
+            }
+            disabled={pauseDisabled}
+            aria-busy={pauseBusy}
+            className={QUIET}
+          >
+            {pauseBusy ? pause.busyLabel : pause.label}
           </button>
         )}
       </div>
