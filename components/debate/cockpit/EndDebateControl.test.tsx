@@ -51,6 +51,31 @@ afterEach(() => {
 });
 
 describe('EndDebateControl', () => {
+  it('pins each label to its outcome', () => {
+    const el = render(true);
+    expect(finishBtn(el)!.textContent).toBe('Finish debate');
+    expect(cancelBtn(el)!.textContent).toBe('Cancel debate');
+  });
+
+  it.each(['completed', 'cancelled'] as const)(
+    'reads a debate already %s in the store as ended and refuses presses',
+    async status => {
+      useDebateStore.setState({
+        debate: { id: 'd1', status, livekit_room_name: 'room-1' },
+      });
+      const el = render(true);
+      expect(finishBtn(el)!.disabled).toBe(true);
+      expect(cancelBtn(el)!.disabled).toBe(true);
+      expect(el.querySelector('[role="status"]')?.textContent).toMatch(
+        status === 'completed' ? /^Debate ended\./ : /^Debate cancelled\./,
+      );
+      await press(finishBtn(el));
+      await press(cancelBtn(el));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(authFetch).not.toHaveBeenCalled();
+    },
+  );
+
   it('renders nothing for a non-moderator', () => {
     const el = render(false);
     expect(el.innerHTML).toBe('');
