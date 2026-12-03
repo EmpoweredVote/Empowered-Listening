@@ -114,18 +114,14 @@ function railHtml() {
 }
 
 /* --- the clock --------------------------------------------------------- */
-/* 🔴 Still the old prep model: a prep that paused the running segment. Prep
-   now runs between segments, on an upcoming row, and `paused` means the
-   moderator pressed Pause. The clock and its banner belong to the prep-clock
-   task; what the slot below stages — the widest the rail row gets — does not
-   depend on which of the two this is. */
+/* Prep runs between segments, on an upcoming row, so there is no segment
+   clock to show: the prep clock is the big readout, one countdown of pool +
+   bonus, with whose prep it is beside it. Neutral label, as everywhere here. */
 function clockHtml() {
   if (inPrep) {
     return `
-      <span data-segment-clock class="font-mono text-xs tabular-nums text-slate-500"
-            title="Negative Constructive is paused with 4:51 left">Negative Constructive 4:51</span>
-      <span class="text-xs uppercase tracking-wide text-sky-300">Prep</span>
-      <span data-prep-clock class="font-mono text-4xl tabular-nums text-sky-300">3:12</span>`;
+      <span class="text-xs uppercase tracking-wide text-sky-300">Prep · Affirmative speaker</span>
+      <span data-prep-clock class="font-mono text-4xl tabular-nums text-sky-300">4:12</span>`;
   }
   return `
     <span class="text-xs uppercase tracking-wide text-slate-400">Negative Constructive</span>

@@ -23,6 +23,19 @@ const CLOCK_TONE: Record<SegmentTimerState, string> = {
   expired: 'text-red-400',
 };
 
+/**
+ * The prep clock is sky while it is spending the prep pool, and takes the
+ * page's red the moment it starts spending bonus — the same red as an overrun,
+ * because it means the same thing. There is no amber step: prep has no
+ * warning band, only "free" and "costing you".
+ */
+const PREP_TONE: Record<SegmentTimerState, string> = {
+  normal: 'text-sky-300',
+  warning: 'text-sky-300',
+  red_mode: 'text-red-400',
+  expired: 'text-red-400',
+};
+
 function formatMMSS(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
   const m = Math.floor(total / 60);
@@ -44,17 +57,27 @@ export interface CockpitHeaderProps {
    */
   clockMs: number | null;
   /**
-   * Milliseconds left of the four minutes of prep, or null when prep is not
-   * running.
+   * Milliseconds left of the owner's whole prep budget — the prep pool and
+   * then the bonus pool, as one countdown — or null when prep is not running.
    *
-   * 🔴 While prep runs this is the clock that is moving, so it takes the big
-   * readout and the segment clock drops to a muted line beside it. Nothing
-   * ends prep on the server — the moderator does — so this is the only thing
-   * on any surface telling them how much of it is left. Without it the frozen
-   * segment clock was the whole story, and a stopped clock in the plain tone
-   * reads as a broken one.
+   * 🔴 One number, not two clocks and not one that restarts when the pool
+   * runs out: it is the same total the rail's *Take prep* button offers, so
+   * the button and the clock agree. While prep runs it is the only thing
+   * moving, so it takes the big readout. Nothing ends prep on the server but
+   * the moderator (or the budget's own expiry), so this is the only thing on
+   * any surface telling them how much is left.
    */
   prepMs: number | null;
+  /** Whose prep it is, by display name. Null if the seat cannot be found. */
+  prepOwner: string | null;
+  /**
+   * The moderator pressed Pause.
+   *
+   * 🔴 A pause is unbounded and charges nobody, so nothing but the page stops
+   * a moderator forgetting one while the egress bills. A stopped clock on its
+   * own reads as a broken clock; this says it is stopped on purpose.
+   */
+  paused: boolean;
   timerState: SegmentTimerState;
   /**
    * What the rail's advance control offers, decided by `advanceSlot` in
@@ -78,6 +101,8 @@ export function CockpitHeader({
   segmentLabel,
   clockMs,
   prepMs,
+  prepOwner,
+  paused,
   timerState,
   advance,
 }: CockpitHeaderProps) {
@@ -95,24 +120,27 @@ export function CockpitHeader({
               talk over everything else a screen reader has to say. */}
           {inPrep ? (
             <>
-              {/* The segment clock, frozen where the buzzer stopped it. Small
-                  and muted, so a stopped clock does not read as the page's
-                  headline — but still on screen, because it is what the
-                  speaker comes back to. */}
-              <span
-                data-segment-clock
-                className="font-mono text-xs tabular-nums text-slate-500"
-                title={`${segmentLabel ?? 'The segment'} is paused with ${clock} left`}
-              >
-                {segmentLabel ?? 'Segment'} {clock}
+              <span className="text-xs uppercase tracking-wide text-sky-300">
+                {prepOwner ? `Prep · ${prepOwner}` : 'Prep'}
               </span>
-              <span className="text-xs uppercase tracking-wide text-sky-300">Prep</span>
-              <span data-prep-clock className="font-mono text-4xl tabular-nums text-sky-300">
+              <span
+                data-prep-clock
+                className={`font-mono text-4xl tabular-nums ${PREP_TONE[timerState]}`}
+              >
                 {formatMMSS(prepMs)}
               </span>
             </>
           ) : (
             <>
+              {paused && (
+                <span
+                  data-paused
+                  role="status"
+                  className="rounded bg-amber-400 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-950"
+                >
+                  Paused
+                </span>
+              )}
               <span className="text-xs uppercase tracking-wide text-slate-400">
                 {segmentLabel ?? 'Not started'}
               </span>

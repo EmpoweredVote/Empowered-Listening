@@ -8,7 +8,7 @@ import type { SlotDecision } from '@/lib/debate/advance-slot';
 import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate/cockpit-focus';
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
-import { segmentTimerState, type SegmentTimerState } from '@/lib/debate/timer-state';
+import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
 import { useDebateStore } from '@/store/debateStore';
 
 /**
@@ -223,16 +223,32 @@ export function CockpitShell({
   // above covers every change to the data, and this tick covers the clock.
   const nowMs = serverNow();
   const remainingMs = useDebateStore.getState().computeRemainingMs();
-  // 🔴 **Stale, and knowingly left for the prep-clock task.** This still reads
-  // the old model, in which prep `paused` the running segment. Prep now runs
-  // on an `upcoming` row (`status === 'upcoming' && prep_started_at !== null`)
-  // and `paused` means the moderator pressed Pause, so as written this turns a
-  // pause into a prep readout of `0:00`. The replacement is one countdown of
-  // pool + bonus remaining, which is the next task's `prepTimerState` work —
-  // the rail's controls are this one's and do not read it.
-  const prepMs = segmentStatus === 'paused' ? useDebateStore.getState().computePrepRemainingMs() : null;
   const totalMs = (activeSegment?.allocated_seconds ?? 0) * 1000;
-  const timerState = segmentTimerState({ remainingMs, totalMs, segmentStatus });
+
+  // 🔴 Prep is running when an `upcoming` row has `prep_started_at` set.
+  // `paused` means only that the moderator pressed Pause, and
+  // `prep_speaker_id` names whose prep it is without deciding that one is
+  // running. The pools stay whole for the whole of a prep — nothing is
+  // debited until it ends — so what is left is the budget less the time since
+  // it began. Each pool is floored on its own, as `prepCharge` and the rail's
+  // button do, so the clock and the button agree about what "empty" means.
+  const prepSegment =
+    Object.values(segments).find(s => s.status === 'upcoming' && s.prep_started_at !== null) ?? null;
+  const prepSeat = prepSegment?.prep_speaker_id ? (speakers[prepSegment.prep_speaker_id] ?? null) : null;
+  const prepInput: PrepTimerInput | null =
+    prepSegment && prepSeat
+      ? {
+          elapsedMs: Math.max(0, nowMs - Date.parse(prepSegment.prep_started_at!)),
+          poolMs: Math.max(0, prepSeat.prep_time_seconds) * 1000,
+          bonusMs: Math.max(0, prepSeat.bonus_time_seconds) * 1000,
+        }
+      : null;
+  const prepMs = prepInput ? Math.max(0, prepInput.poolMs + prepInput.bonusMs - prepInput.elapsedMs) : null;
+
+  // The one rule for how urgent the page is. Red from a prep that has begun
+  // spending bonus comes in here, as its own reason — not by widening what a
+  // segment reads as, which would paint every prep red.
+  const timerState = pageTimerState({ remainingMs, totalMs, segmentStatus }, prepInput);
 
   // Signed, so the header can count up past the deadline. `computeRemainingMs`
   // clamps at zero (it also drives the countdown everywhere else), and the
@@ -301,6 +317,8 @@ export function CockpitShell({
         segmentLabel={segmentLabel}
         clockMs={clockMs}
         prepMs={prepMs}
+        prepOwner={prepSeat?.display_name ?? null}
+        paused={segmentStatus === 'paused'}
         timerState={timerState}
         advance={{
           debateId,

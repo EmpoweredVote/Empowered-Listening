@@ -45,8 +45,11 @@ function seedSegment(args: {
   status?: DebateSegmentRow['status'];
   speakerId?: string | null;
   id?: string;
-  /** Prep's deadline, relative to now. Only meaningful with status 'paused'. */
-  prepEndsInMs?: number;
+  /**
+   * How long ago prep began, which seeds `prep_started_at`. Prep runs on an
+   * `upcoming` row, so pass `status: 'upcoming'` with it.
+   */
+  prepStartedAgoMs?: number;
   /**
    * `debate_segments.prep_speaker_id`. Defaults to the seat that is *not*
    * holding the floor, because that is the normal case: the moderator offers
@@ -54,7 +57,7 @@ function seedSegment(args: {
    * belongs to the other debater. Seeding it equal to `speaker_id` makes the
    * fixture unable to detect the confusion this column exists to end.
    *
-   * Settable on its own, with no `prepEndsInMs`, to seed the stale owner that
+   * Settable on its own, with no `prepStartedAgoMs`, to seed the stale owner that
    * `start_segment`, `repeat_segment` and `end_segment` all leave behind.
    */
   prepSpeakerId?: string | null;
@@ -74,22 +77,20 @@ function seedSegment(args: {
     actual_end: null,
     status: args.status ?? 'active',
     end_time: new Date(Date.now() + args.endsInMs).toISOString(),
-    prep_time_end_time:
-      args.prepEndsInMs === undefined ? null : new Date(Date.now() + args.prepEndsInMs).toISOString(),
+    prep_time_end_time: null,
     paused_remaining_seconds: args.pausedRemainingSeconds ?? null,
     // The server records whose prep is running (migration 20261203000622).
     // The default is the opposite seat to the floor-holder — see above.
     prep_speaker_id:
       args.prepSpeakerId !== undefined
         ? args.prepSpeakerId
-        : args.prepEndsInMs === undefined
+        : args.prepStartedAgoMs === undefined
           ? null
           : speakerId === AFFIRMATIVE.id
             ? NEGATIVE.id
             : AFFIRMATIVE.id,
-    // Between-segment prep, which this fixture's segments never are: these
-    // seed a running prep on an `upcoming` row, not a paused `active` one.
-    prep_started_at: null,
+    prep_started_at:
+      args.prepStartedAgoMs === undefined ? null : new Date(Date.now() - args.prepStartedAgoMs).toISOString(),
     prep_pool_seconds_used: 0,
     prep_bonus_seconds_used: 0,
   };
@@ -426,12 +427,65 @@ describe('CockpitShell', () => {
   });
 
   /**
-   * Prep has no server-side expiry — the moderator ends it — so the header is
-   * the only place on any surface that says how much of it is left. Before
-   * this the speaker saw the segment name above a stopped segment clock in
-   * the plain tone, which reads as a clock that has broken.
+   * Prep runs on an `upcoming` row with `prep_started_at` set, and its
+   * owner's pool and bonus stay whole until it ends. The header counts the
+   * two down as one number.
    */
-  it('counts prep down in the header, with the segment clock frozen beside it', () => {
+  function seedPrep(args: { startedAgoMs: number; prepPool?: number; bonus?: number }) {
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 600,
+      endsInMs: 0,
+      status: 'upcoming',
+      speakerId: NEGATIVE.id,
+      prepSpeakerId: AFFIRMATIVE.id,
+      prepStartedAgoMs: args.startedAgoMs,
+    });
+    useDebateStore.setState({
+      speakers: {
+        [AFFIRMATIVE.id]: {
+          ...AFFIRMATIVE,
+          prep_time_seconds: args.prepPool ?? 240,
+          bonus_time_seconds: args.bonus ?? 60,
+        },
+        [NEGATIVE.id]: NEGATIVE,
+      },
+    });
+  }
+
+  it('counts prep down as one number, pool and bonus together', () => {
+    // 240 + 60 = 300s, 60s gone, and a half second of headroom for the floor.
+    seedPrep({ startedAgoMs: 59_500 });
+    const el = render('negative');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('4:00');
+    expect(el.textContent).toContain('Ada');
+    // Inside the pool, nothing is costing anyone: no red.
+    expect(timerState(el)).toBe('normal');
+    expect(el.querySelector('[data-expired-pulse]')).toBeNull();
+    expect(el.querySelector('[data-prep-clock]')!.className).not.toContain('text-red');
+  });
+
+  it('turns the whole page red, for everyone, once prep reaches the bonus', () => {
+    // 250s in: ten seconds into the bonus. The clock keeps counting down from
+    // the same total, 50s left, and does not restart.
+    seedPrep({ startedAgoMs: 249_500 });
+    for (const role of ['affirmative', 'negative', 'moderator'] as const) {
+      const el = render(role);
+      expect(timerState(el)).toBe('expired');
+      expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:50');
+      expect(el.querySelector('[data-prep-clock]')!.className).toContain('text-red-400');
+      const pulse = el.querySelector('[data-expired-pulse]');
+      expect(pulse).not.toBeNull();
+      expect(pulse!.className).toContain('motion-safe:');
+      act(() => root?.unmount());
+      container?.remove();
+      container = null;
+      root = null;
+    }
+  });
+
+  it('a moderator pause is a pause, not prep at 0:00, and says so', () => {
     seedSegment({
       segmentType: 'negative_constructive',
       sequenceOrder: 3,
@@ -439,20 +493,13 @@ describe('CockpitShell', () => {
       endsInMs: -1_000,
       status: 'paused',
       speakerId: NEGATIVE.id,
-      // Half a second of headroom, as above.
-      prepEndsInMs: 125_500,
       pausedRemainingSeconds: 312,
     });
     const el = render('affirmative');
-
-    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('2:05');
-    // The frozen segment clock stays on screen, muted, showing what it was
-    // stopped at — not the deadline that has since gone past.
-    const frozen = el.querySelector('[data-segment-clock]')!;
-    expect(frozen.textContent).toContain('5:12');
-    expect(frozen.className).not.toContain('text-3xl');
-    // Prep is not an overrun: the frame must not go red while the clock is
-    // deliberately stopped.
+    expect(el.querySelector('[data-prep-clock]')).toBeNull();
+    expect(el.querySelector('[data-paused]')?.textContent).toMatch(/paused/i);
+    expect(el.querySelector('[data-segment-clock]')?.textContent).toBe('5:12');
+    // And a pause does not light the frame.
     expect(timerState(el)).toBe('normal');
   });
 

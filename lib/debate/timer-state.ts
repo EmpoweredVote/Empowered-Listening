@@ -44,3 +44,55 @@ export function segmentTimerState({ remainingMs, totalMs, segmentStatus }: Segme
   if (share <= WARNING_SHARE) return 'warning';
   return 'normal';
 }
+
+/**
+ * A running prep, as the page reads it.
+ *
+ * Prep spends the owner's 4-minute pool and then, with no stop in between,
+ * their 60-second bonus pool. The pools stay whole on the server for the
+ * duration of a prep (nothing is debited until it ends), so `elapsedMs` is
+ * simply time since `prep_started_at` and the budget is `poolMs + bonusMs`.
+ */
+export interface PrepTimerInput {
+  elapsedMs: number;
+  poolMs: number;
+  bonusMs: number;
+}
+
+/**
+ * 🔴 The second, separate reason a page goes red: *prep is spending bonus*.
+ *
+ * It is not a widened `segmentTimerState`. A prep-time segment reads `normal`
+ * on purpose (see above), and making it read `expired` would paint the page red
+ * through every prep, when nothing has run out. Red here means the pool is
+ * gone and prep has started costing the debater something real — the same
+ * signal, with the same meaning, as a speaker running over.
+ *
+ * `expired` rather than a state of its own, because the frame, the pulse and
+ * the clock tone all already key on it and the four-state visual has to look
+ * identical on every surface. The boundary is exclusive: at exactly the pool,
+ * nothing has been spent from bonus yet.
+ */
+export function prepTimerState({ elapsedMs, poolMs }: PrepTimerInput): SegmentTimerState {
+  return elapsedMs > poolMs ? 'expired' : 'normal';
+}
+
+const URGENCY: Record<SegmentTimerState, number> = {
+  normal: 0,
+  warning: 1,
+  red_mode: 2,
+  expired: 3,
+};
+
+/**
+ * 🔴 How urgent is this page: the one function every surface calls. It takes
+ * the more urgent of the segment clock and the prep clock, so neither can
+ * quiet the other, and no surface decides for itself. `prep` is null when no
+ * prep is running.
+ */
+export function pageTimerState(segment: SegmentTimerInput, prep: PrepTimerInput | null): SegmentTimerState {
+  const fromSegment = segmentTimerState(segment);
+  if (!prep) return fromSegment;
+  const fromPrep = prepTimerState(prep);
+  return URGENCY[fromPrep] > URGENCY[fromSegment] ? fromPrep : fromSegment;
+}
