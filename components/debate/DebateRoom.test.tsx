@@ -161,7 +161,7 @@ function seed(args: {
   segments?: DebateSegmentRow[];
 }) {
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1' },
+    debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1', between_segments: 'prep' },
     segments: Object.fromEntries((args.segments ?? []).map(s => [s.id, s])),
     speakers: Object.fromEntries(STORE_SPEAKERS.map(s => [s.id, s])),
     snapshotError: null,

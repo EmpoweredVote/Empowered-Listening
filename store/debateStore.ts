@@ -1,7 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
-import type { LDSegmentType } from '@/lib/debate/segments';
+import type { BetweenSegments, LDSegmentType } from '@/lib/debate/segments';
 import { serverNow } from '@/lib/debate/clock';
 
 export interface DebateSegmentRow {
@@ -53,6 +53,7 @@ export interface DebateRow {
   id: string;
   status: 'scheduled' | 'live' | 'completed' | 'cancelled';
   livekit_room_name: string | null;
+  between_segments: BetweenSegments;
 }
 
 interface DebateStoreState {

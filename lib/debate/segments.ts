@@ -93,3 +93,11 @@ export function getSegmentBySequence(sequenceOrder: number): LDSegment {
   }
   return s;
 }
+
+/**
+ * What happens in the gap between one segment and the next, chosen when the
+ * debate is created. `none`: the next segment starts the moment the last ends.
+ * `moderator`: the gap is as long as the moderator takes. `prep`: the next
+ * speaker may claim prep from their own pool.
+ */
+export type BetweenSegments = 'none' | 'moderator' | 'prep';

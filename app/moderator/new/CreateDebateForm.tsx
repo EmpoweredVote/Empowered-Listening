@@ -5,12 +5,20 @@ import { useRouter } from 'next/navigation';
 import { useSession } from '@/components/auth/SessionProvider';
 import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
 import { authFetch } from '@/lib/auth/client-session';
+import type { BetweenSegments } from '@/lib/debate/segments';
 
 interface FormState {
   topic: string;
   affirmativeName: string;
   negativeName: string;
+  betweenSegments: BetweenSegments;
 }
+
+const GAP_OPTIONS: { value: BetweenSegments; label: string }[] = [
+  { value: 'none', label: 'No downtime — the next segment starts the moment the last one ends' },
+  { value: 'moderator', label: "Moderator's call — the gap is as long as the moderator takes" },
+  { value: 'prep', label: 'Prep time — the next speaker may claim prep from their own pool' },
+];
 
 type SubmitState = 'loading-account' | 'account-unavailable' | 'ready' | 'submitting' | 'error';
 
@@ -18,7 +26,7 @@ export function CreateDebateForm() {
   const router = useRouter();
   const [submitState, setSubmitState] = useState<SubmitState>('loading-account');
   const [moderatorDisplayName, setModeratorDisplayName] = useState('Moderator');
-  const [state, setState] = useState<FormState>({ topic: '', affirmativeName: '', negativeName: '' });
+  const [state, setState] = useState<FormState>({ topic: '', affirmativeName: '', negativeName: '', betweenSegments: 'prep' });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { token, loading } = useSession();
   const signedIn = !!token;
@@ -103,6 +111,21 @@ export function CreateDebateForm() {
           className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ev-muted-blue"
         />
       </label>
+
+      <fieldset className="space-y-2">
+        <legend className="block text-sm font-medium text-slate-700">Between segments</legend>
+        {GAP_OPTIONS.map(o => (
+          <label key={o.value} className="flex items-start gap-2 text-sm text-slate-700">
+            <input
+              type="radio" name="betweenSegments" value={o.value}
+              checked={state.betweenSegments === o.value}
+              onChange={() => setState(s => ({ ...s, betweenSegments: o.value }))}
+              className="mt-0.5"
+            />
+            <span>{o.label}</span>
+          </label>
+        ))}
+      </fieldset>
 
       {(submitState === 'error') && errorMsg && (
         <p className="text-sm text-red-600">Error: {errorMsg}</p>

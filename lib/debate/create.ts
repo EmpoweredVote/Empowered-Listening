@@ -1,7 +1,7 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { getPool } from '@/lib/db/pool';
-import { LD_SEGMENTS } from '@/lib/debate/segments';
+import { LD_SEGMENTS, type BetweenSegments } from '@/lib/debate/segments';
 
 export interface CreateDebateInput {
   topic: string;
@@ -10,6 +10,8 @@ export interface CreateDebateInput {
   affirmativeName: string;
   negativeName: string;
   scheduledStart?: Date;
+  /** Omitted: the column's default ('prep') applies. */
+  betweenSegments?: BetweenSegments;
 }
 
 export interface CreateDebateResult {
@@ -30,11 +32,14 @@ export async function createDebate(input: CreateDebateInput): Promise<CreateDeba
   try {
     await client.query('BEGIN');
 
+    // The column is only named when the caller chose a value, so an omitted
+    // setting takes the column's default rather than one restated here.
+    const gap = input.betweenSegments !== undefined;
     await client.query(
       `INSERT INTO listening.debates
-         (id, title, topic, format, pillar, scheduled_start, status, livekit_room_name, created_by)
-       VALUES ($1, $2, $3, 'lincoln_douglas', 'connect', $4, 'scheduled', $5, $6)`,
-      [debateId, input.topic, input.topic, start, roomName, input.moderatorUserId],
+         (id, title, topic, format, pillar, scheduled_start, status, livekit_room_name, created_by${gap ? ', between_segments' : ''})
+       VALUES ($1, $2, $3, 'lincoln_douglas', 'connect', $4, 'scheduled', $5, $6${gap ? ', $7' : ''})`,
+      [debateId, input.topic, input.topic, start, roomName, input.moderatorUserId, ...(gap ? [input.betweenSegments] : [])],
     );
 
     const affId = randomUUID();

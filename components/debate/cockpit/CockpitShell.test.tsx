@@ -89,7 +89,7 @@ function seedSegment(args: {
             : AFFIRMATIVE.id,
   };
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1' },
+    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep' },
     segments: { [segment.id]: segment },
     speakers: { [AFFIRMATIVE.id]: AFFIRMATIVE, [NEGATIVE.id]: NEGATIVE },
     snapshotError: null,
@@ -98,7 +98,7 @@ function seedSegment(args: {
 
 function seedNoSegment() {
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1' },
+    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep' },
     segments: {},
     speakers: { [AFFIRMATIVE.id]: AFFIRMATIVE, [NEGATIVE.id]: NEGATIVE },
     snapshotError: null,
