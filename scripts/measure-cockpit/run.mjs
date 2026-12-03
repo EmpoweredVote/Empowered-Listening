@@ -78,64 +78,187 @@ if (shotDir) mkdirSync(shotDir, { recursive: true });
 
 /**
  * 🔴 **The fixture is a hand-copy, so the rig can measure a page that no longer
- * exists.** Delete `style={{ height: '100dvh' }}` from `DebateRoom.tsx` and
- * every run here stays green, self-test included — the fixture carries its own
- * copy of the fix. That is the same shape as the defect this rig exists to
- * catch: a green result about a page nobody ships.
+ * exists.** Delete `style={{ height: '100dvh' }}` from `DebateRoom.tsx` and,
+ * without this check, every run here stays green, self-test included — the
+ * fixture carries its own copy of the fix. That is the same shape as the defect
+ * this rig exists to catch: a green result about a page nobody ships.
  *
  * So before measuring anything, read the real sources and check that the
- * load-bearing declarations the fixture assumes are still there. Each of these
- * is a *token*, not a line: a guard that breaks when someone reformats a
- * className is worse than no guard, because the next person deletes it.
+ * load-bearing declarations the fixture assumes are still there.
+ *
+ * 🔴 **Each token is pinned by a count, and matched against the code with the
+ * comments stripped out.** Presence alone guards nothing where a class is used
+ * more than once: `shrink-0` appears on both the footer and a zone's header
+ * row, so deleting it from the footer — exactly the "fixed chrome" this list
+ * claims to protect — left a presence check perfectly happy. Comment-stripping
+ * closes the other half: `aspect-video`, `max-h-full` and
+ * `@livekit/components-styles` all appear in the doc comments that explain
+ * them, so a presence check passed on prose after the code had gone.
+ *
+ * Counts are also the *least* brittle thing available. They do not care about
+ * line wrapping, about Prettier, or about the order of classes inside a
+ * `className` — all three of which a longer "distinctive fragment" would break
+ * on. A guard that trips on formatting gets deleted by the first person it
+ * annoys, and then we are back to measuring our own fixture.
+ *
+ * A count that is *wrong in either direction* fails. Adding a legitimate new
+ * `shrink-0` is a real event for this rig: it means the page gained a piece of
+ * fixed chrome, which is exactly the kind of change the fixture has to follow.
+ * `--tokens` prints the current counts, so updating this list is mechanical
+ * once the fixture has been brought across.
  *
  * This is not a substitute for re-copying the fixture when a layout class
- * changes — it catches the removals that would make the fixture a lie about
- * page height, not every cosmetic drift.
+ * changes. What it does cover is the set below: the declarations that decide
+ * **page height** (the inline room height, the shell's full-height column, the
+ * reserved rows, the capped stage) and the two that decide whether a line can
+ * *grow* a row rather than sit in reserved space (`truncate`, `min-w-[9rem]`).
+ * A change that only moves something sideways, or restyles it, passes here and
+ * still needs the fixture updating by hand.
  */
 const SOURCE_INVARIANTS = [
   {
     file: 'components/debate/DebateRoom.tsx',
-    tokens: [/height:\s*['"]100dvh['"]/, /@livekit\/components-styles/],
+    tokens: [
+      { re: /height:\s*['"]100dvh['"]/g, count: 1, is: 'the inline height on the room element' },
+      // The import, not the word: it is also named in the comment above it,
+      // which is why the match is anchored to an import statement.
+      { re: /^\s*import\s+['"]@livekit\/components-styles['"];?\s*$/gm, count: 1, is: "the LiveKit stylesheet import" },
+    ],
     why:
-      'The room element\'s inline height is the PR #155 fix — the one declaration no stylesheet can reach. ' +
-      'The fixture hard-codes it, so without it here the rig would clear a page that grows with the transcript.',
+      "The room element's inline height is the PR #155 fix — the one declaration no stylesheet can reach. " +
+      'The fixture hard-codes it, so without it here the rig would clear a page that grows with the transcript. ' +
+      'The import is what puts the LiveKit sheet in the served order the fixture reproduces.',
   },
   {
     file: 'components/debate/cockpit/CockpitShell.tsx',
-    tokens: [/\bh-full\b/, /\bmin-h-0\b/, /\bflex-col\b/, /\bflex-1\b/, /\bshrink-0\b/],
+    tokens: [
+      { re: /\bh-full\b/g, count: 1, is: "the frame's full height" },
+      { re: /\bflex-col\b/g, count: 3, is: "the frame, each zone, and a folded zone's rail" },
+      { re: /\bmin-h-0\b/g, count: 3, is: 'the frame, the middle grid and each zone body' },
+      { re: /\bflex-1\b/g, count: 3, is: "the middle grid, a folded zone's rail and an open zone's body" },
+      { re: /\bshrink-0\b/g, count: 2, is: "the footer and a zone's header row" },
+    ],
     why:
       'The shell is a full-height column: `h-full min-h-0 flex-col`, a `flex-1` middle that may shrink, ' +
-      'and `shrink-0` chrome above and below it. Lose any of them and the page stops being exactly one viewport tall.',
+      'and `shrink-0` chrome. Lose any one and the page stops being exactly one viewport tall — which is the ' +
+      'one thing every number here is about.',
+  },
+  {
+    file: 'components/debate/cockpit/CockpitHeader.tsx',
+    tokens: [
+      { re: /\bshrink-0\b/g, count: 2, is: 'the header itself, and the clock group beside the topic' },
+      { re: /\bmin-w-0\b/g, count: 1, is: 'the rail giving up width before the slot does' },
+    ],
+    why:
+      'The header is `shrink-0` chrome above the stage: it takes its own height and the stage absorbs the ' +
+      'difference. If it could shrink instead, the measured stage heights would mean nothing. `min-w-0` on the ' +
+      'rail is why the rail boxes narrow at 1024 and the slot does not.',
   },
   {
     file: 'components/debate/cockpit/SegmentRail.tsx',
-    tokens: [/\bh-4\b/],
-    why: 'Every rail box reserves the height of its elapsed line, filled or not, so a completing segment does not grow the header.',
+    tokens: [{ re: /\bh-4\b/g, count: 1, is: 'the reserved elapsed line under every box' }],
+    why:
+      'Every rail box reserves the height of its elapsed line, filled or not, so a segment completing ' +
+      'mid-debate does not add a line and shove the whole header down.',
   },
   {
     file: 'components/debate/cockpit/AdvanceSlot.tsx',
-    tokens: [/min-w-\[9rem\]/, /\bshrink-0\b/],
-    why: 'The slot reserves its own width beside the rail. The measured rail-box widths assume it.',
+    tokens: [
+      { re: /min-w-\[9rem\]/g, count: 1, is: "the slot's reserved width" },
+      { re: /\bshrink-0\b/g, count: 1, is: 'the slot refusing to give width back to the rail' },
+    ],
+    why:
+      'The slot reserves its own width beside the rail rather than collapsing, which is what every measured ' +
+      'rail-box width assumes.',
+  },
+  {
+    file: 'components/debate/cockpit/BonusPools.tsx',
+    tokens: [{ re: /\bflex-1\b/g, count: 1, is: 'the two pools sharing the row evenly' }],
+    why:
+      'The pools row is two equal columns under the rail. Its height is what the `errors` state measures ' +
+      "the draining line against, and the stage absorbs whatever this row's height is.",
   },
   {
     file: 'components/debate/cockpit/PrepControls.tsx',
-    tokens: [/\bh-7\b/],
-    why: 'The prep row is a fixed height, so its buttons and its failure line cost the header nothing.',
+    tokens: [{ re: /\bh-7\b/g, count: 1, is: "the prep row's fixed height" }],
+    why:
+      'The prep row is a fixed height, so its buttons, its owner label and its failure line all sit in space ' +
+      'that was already reserved and cost the header nothing. The measured 15px the `errors` state adds is ' +
+      'the slot\'s failure line alone, on this assumption.',
   },
   {
     file: 'components/debate/cockpit/EndDebateControl.tsx',
-    tokens: [/\btruncate\b/],
-    why: 'The status line is truncated, not wrapped, so a long server reason cannot grow the footer.',
+    tokens: [{ re: /\btruncate\b/g, count: 1, is: 'the status line clipping rather than wrapping' }],
+    why:
+      'The status line is truncated, not wrapped, so a long server reason cannot add a line to the footer. ' +
+      'The measured footer heights (43px and 33px) hold only while that is true.',
   },
   {
     file: 'components/debate/cockpit/CockpitStage.tsx',
-    tokens: [/minmax\(0,/, /aspect-video/, /max-h-full/],
-    why: 'Every stage row is a fraction of the zone and every tile is capped against it, which is why the stage never overflows.',
+    tokens: [
+      { re: /minmax\(0,/g, count: 5, is: "every stage row and column as a fraction of the zone" },
+      { re: /\baspect-video\b/g, count: 1, is: 'the tile box' },
+      { re: /\bmax-h-full\b/g, count: 1, is: 'the tile capped against its cell' },
+    ],
+    why:
+      'Every row is a `minmax(0, …)` fraction of the box this component was given and every tile is capped ' +
+      'against its cell, which is the whole reason no arrangement of seats can overflow the stage. The ' +
+      '"stage overflows: false" column is this rule, measured.',
   },
 ];
 
 /** Every file the fixture is a copy of — also the staleness check's input. */
 const FIXTURE_SOURCES = SOURCE_INVARIANTS.map(i => i.file);
+
+/**
+ * The code with its comments removed.
+ *
+ * 🔴 Without this, a token matches the prose that explains it. These files are
+ * heavily commented on purpose, and three of the tokens below are named in
+ * their own doc comments — so a class could be deleted from the JSX and still
+ * "found" in the paragraph mourning it.
+ *
+ * Block comments go first, which covers the JSX comment form as well, then
+ * a double slash to end of line, skipped when it falls inside a string or
+ * template literal.
+ */
+function stripComments(source) {
+  const noBlocks = source.replace(/\/\*[\s\S]*?\*\//g, '');
+  return noBlocks
+    .split('\n')
+    .map(line => {
+      let quote = null;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (quote) {
+          if (c === '\\') i++;
+          else if (c === quote) quote = null;
+        } else if (c === "'" || c === '"' || c === '`') {
+          quote = c;
+        } else if (c === '/' && line[i + 1] === '/') {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+function countIn(text, re) {
+  return (text.match(re) ?? []).length;
+}
+
+/** `--tokens`: what the counts are right now, for updating the list above. */
+function reportTokens() {
+  for (const { file, tokens } of SOURCE_INVARIANTS) {
+    console.log(file);
+    const text = stripComments(readFileSync(join(REPO, file), 'utf8'));
+    for (const t of tokens) {
+      const n = countIn(text, t.re);
+      console.log(`  ${String(t.re).padEnd(46)} ${n}${n === t.count ? '' : `  (list says ${t.count})`}  — ${t.is}`);
+    }
+  }
+}
 
 function checkSourceInvariants() {
   const broken = [];
@@ -145,16 +268,31 @@ function checkSourceInvariants() {
       broken.push(`${file} — gone. The fixture is a copy of it.`);
       continue;
     }
-    const text = readFileSync(path, 'utf8');
-    const missing = tokens.filter(t => !t.test(text)).map(t => String(t));
-    if (missing.length) broken.push(`${file} — no longer contains ${missing.join(', ')}\n    ${why}`);
+    const text = stripComments(readFileSync(path, 'utf8'));
+    const wrong = tokens
+      .map(t => ({ t, found: countIn(text, t.re) }))
+      .filter(x => x.found !== x.t.count);
+    if (wrong.length) {
+      broken.push(
+        `${file}\n` +
+          wrong
+            .map(
+              x =>
+                `    ${String(x.t.re)} — found ${x.found}, expected ${x.t.count} (${x.t.is})`,
+            )
+            .join('\n') +
+          `\n    ${why}`,
+      );
+    }
   }
   if (broken.length) {
     throw new Error(
       'The fixture no longer matches the app:\n\n  ' +
         broken.join('\n\n  ') +
         '\n\nEvery number this rig prints is about `fixture.html`, not about the page. ' +
-        'Either the change is wrong, or the fixture and this list have to follow it — in the same commit.',
+        'Either the change is wrong, or the fixture and this list have to follow it — in the same commit. ' +
+        '`--tokens` prints the counts as they are now.\n' +
+        'Counts are matched against the code with comments stripped, so a class named only in a comment does not count.',
     );
   }
 }
@@ -228,6 +366,11 @@ function compiledStylesheets() {
 
 // 🔴 Both guards run before anything is staged or launched: a number printed
 // against a fixture that has drifted from the app is worse than no number.
+if (flag('tokens')) {
+  reportTokens();
+  process.exit(0);
+}
+
 checkSourceInvariants();
 
 const sheets = compiledStylesheets();

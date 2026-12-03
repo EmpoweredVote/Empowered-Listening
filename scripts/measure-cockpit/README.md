@@ -67,23 +67,49 @@ here stays green, self-test included, because the fixture carries its own copy o
 is the same shape as the defect the rig exists to catch.
 
 So `run.mjs` reads the real sources and checks that the load-bearing declarations the fixture
-assumes are still there. Each is a **token**, not a line, so reformatting a `className` cannot
-break it:
+assumes are still there.
 
-| file | tokens | why |
+🔴 **Each token is pinned by a count, and matched against the code with the comments stripped
+out.** Presence alone guards nothing:
+
+- `shrink-0` is on the footer *and* on a zone's header row, so deleting it from the footer —
+  exactly the fixed chrome the list claims to protect — left a presence check happy.
+- `aspect-video`, `max-h-full` and `@livekit/components-styles` are each named in the doc
+  comment that explains them, so a presence check passed on the prose after the code had gone.
+
+Counts are also the **least brittle** thing available: they do not care about line wrapping,
+about Prettier, or about the order of classes inside a `className`, all three of which a longer
+"distinctive fragment" would break on. (Verified: rewrapping the footer onto three lines and
+reversing its class order leaves every count unchanged.) A guard that trips on formatting gets
+deleted by the first person it annoys, and then we are back to measuring our own fixture.
+
+A count wrong in **either** direction fails. Gaining a `shrink-0` is a real event here — the
+page grew a piece of fixed chrome, which is exactly what the fixture has to follow.
+
+| file | token × count | what it pins |
 |---|---|---|
-| `DebateRoom.tsx` | `height: '100dvh'`, `@livekit/components-styles` | the PR #155 fix, and the import that makes the ordering matter |
-| `CockpitShell.tsx` | `h-full`, `min-h-0`, `flex-col`, `flex-1`, `shrink-0` | the full-height column with shrinkable middle and fixed chrome |
-| `SegmentRail.tsx` | `h-4` | the reserved elapsed line |
-| `AdvanceSlot.tsx` | `min-w-[9rem]`, `shrink-0` | the slot's reserved width, which the rail-box numbers assume |
-| `PrepControls.tsx` | `h-7` | the reserved prep row |
-| `EndDebateControl.tsx` | `truncate` | the status line cannot wrap and grow the footer |
-| `CockpitStage.tsx` | `minmax(0,`, `aspect-video`, `max-h-full` | rows are fractions of the zone, tiles capped against it |
+| `DebateRoom.tsx` | `height: '100dvh'` ×1, `import '@livekit/components-styles'` ×1 | the PR #155 fix; the import that puts the LiveKit sheet in the order the fixture reproduces |
+| `CockpitShell.tsx` | `h-full` ×1, `flex-col` ×3, `min-h-0` ×3, `flex-1` ×3, `shrink-0` ×2 | the full-height column, its shrinkable middle, and the footer + zone header as fixed chrome |
+| `CockpitHeader.tsx` | `shrink-0` ×2, `min-w-0` ×1 | the header taking its own height from the stage; the rail narrowing before the slot does |
+| `SegmentRail.tsx` | `h-4` ×1 | the reserved elapsed line under every box |
+| `AdvanceSlot.tsx` | `min-w-[9rem]` ×1, `shrink-0` ×1 | the slot's reserved width, which every rail-box number assumes |
+| `BonusPools.tsx` | `flex-1` ×1 | the two pools sharing the row evenly |
+| `PrepControls.tsx` | `h-7` ×1 | the reserved prep row — why its failure line costs the header nothing |
+| `EndDebateControl.tsx` | `truncate` ×1 | the status line clipping rather than adding a line to the footer |
+| `CockpitStage.tsx` | `minmax(0,` ×5, `aspect-video` ×1, `max-h-full` ×1 | rows as fractions of the zone, tiles capped against their cells |
 
-It fails with the file, the missing token and why it mattered. **It is not a substitute for
-re-copying the fixture when a layout class changes** — it catches removals that would make the
-fixture a lie about page height, not every cosmetic drift. If a change is deliberate, the
-fixture and that table follow it in the same commit.
+`node scripts/measure-cockpit/run.mjs --tokens` prints the counts as they are now, so updating
+this list after a deliberate change is mechanical — once the fixture itself has been brought
+across.
+
+**What this does and does not cover.** It covers the declarations that decide **page height**
+(the inline room height, the shell's full-height column, the header as fixed chrome, the
+reserved rail and prep rows, the capped stage) and the two that decide whether a line can *grow*
+a row rather than sit in reserved space (`truncate` on the end status, `min-w-[9rem]` on the
+slot). Remove any of those and this guard fails before a number is printed. It is **not** a
+substitute for re-copying the fixture: a change that only moves something sideways, restyles it,
+or adds content inside an already-reserved box passes here and still needs the fixture updating
+by hand.
 
 ### 2. The build is newer than the sources
 
@@ -91,11 +117,15 @@ fixture and that table follow it in the same commit.
 after the last build has no rule for it in the sheet, so the fixture renders that one thing
 unstyled and the measurement is silently wrong.
 
-`run.mjs` compares the compiled Tailwind chunk's mtime against the newest mtime among the files
-in the table above, and refuses to run when the build is older — naming each stale file and
-both timestamps. **To clear it: `npm run build`.** Note that `git checkout` of one of those
-files is enough to trip it, which is correct: the sheet really was compiled from something
-else.
+`run.mjs` compares the compiled Tailwind chunk's mtime against the newest mtime among **all nine
+files in the table above**, and refuses to run when the build is older — naming each stale file
+and both timestamps. **To clear it: `npm run build`.** Note that `git checkout` of one of those
+files is enough to trip it, which is correct: the sheet really was compiled from something else.
+
+**Known limit:** mtime can pass when it should not — a `cp -p` restore keeps the old timestamp,
+and an edit made while the build is running lands before the sheet is written. A content hash of
+the nine sources, recorded at build time and compared here, would be the fully correct check.
+Graded minor, and left for whoever needs it.
 
 ## What the fixture is
 
