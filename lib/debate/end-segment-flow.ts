@@ -1,11 +1,18 @@
 import 'server-only';
 import { getPool } from '@/lib/db/pool';
-import { endSegment, startSegment } from '@/lib/debate/transitions';
+import { endSegment, startSegment, startPrep } from '@/lib/debate/transitions';
 import { applySegmentMicPermissions } from '@/lib/debate/mic-control';
-import { scheduleSegmentExpiry } from '@/lib/debate/expiry-registry';
+import {
+  scheduleSegmentExpiry,
+  schedulePrepForceEnd,
+  cancelPrepForceEnd,
+} from '@/lib/debate/expiry-registry';
 import { teardownDebateMedia } from '@/lib/debate/teardown';
 import { notifyDebateChanged } from '@/lib/debate/notify';
+import { gapPlan } from '@/lib/debate/gap-plan';
 import type { SegmentRow } from '@/lib/debate/transitions';
+import type { BetweenSegments } from '@/lib/debate/segments';
+import type { DebateSegmentRow, DebateSpeakerRow } from '@/store/debateStore';
 
 /**
  * Everything that has to happen when a segment ends.
@@ -41,8 +48,8 @@ export async function performSegmentEnd(args: {
   // end_segment flips the debate to 'completed' when this was the last
   // segment. That is the only case where the debate's media should be
   // released — a debate between segments is still running.
-  const { rows: statusRows } = await pool.query<{ status: string; between_segments?: string | null }>(
-    `SELECT status, between_segments FROM listening.debates WHERE id = $1`,
+  const { rows: statusRows } = await pool.query<{ status: string }>(
+    `SELECT status FROM listening.debates WHERE id = $1`,
     [debateId],
   );
 
@@ -61,123 +68,202 @@ export async function performSegmentEnd(args: {
   // arrived first they would re-read a state that is still changing.
   await notifyDebateChanged(debateId, 'segment-end');
 
-  // 🔴 `=== 'live'`, not `!== 'completed'`. A `cancelled` debate keeps its
-  // `upcoming` rows, and `start_segment` sets `status = 'live'`
-  // unconditionally — so an end arriving after the abandon watcher cancelled
-  // the debate would resurrect it with no egress, no worker and nobody in the
-  // room. `listening.start_prep` refuses on exactly this reasoning; it was
-  // carried to prep and not to here.
-  if (statusRows[0]?.status === 'live' && statusRows[0]?.between_segments === 'none') {
-    await advanceToNextSegment(debateId, segment.sequence_order);
-  }
+  // 🔴 The gap decides itself, and the decision is `gapPlan`'s. The status
+  // test that used to live here — `=== 'live'`, never `!== 'completed'`,
+  // because a cancelled debate keeps its `upcoming` rows and `start_segment`
+  // would resurrect it — moved there with it, so there is one copy.
+  await runGap(debateId, segment.sequence_order);
 
   return segment;
 }
 
 /**
- * Start the next segment on the server, for a debate set to *No downtime*.
+ * Start the gap after a segment, for a debate that runs itself.
  *
- * 🔴 A convenience, never the only way forward. The moderator's Start button
- * is available under every setting, so a miss here costs a press, not a
- * debate — which is why this never throws, never retries and has no boot
+ * 🔴 **A convenience, never the only way forward.** The moderator's Start is
+ * available under every setting, so a miss here costs a press, not a debate —
+ * which is why nothing below throws, nothing retries and there is no boot
  * recovery. Timers live in one process's memory, `shouldRunSegmentExpiry`
- * keeps them off in dev, and `expireSegment` gives up after four attempts;
- * a debate left between segments after a deploy simply waits for the gavel.
+ * keeps them off in dev, and `expireSegment` gives up after four attempts; a
+ * debate left between segments after a deploy simply waits for the gavel.
  *
  * Acts as the moderator for the reason `expireSegment` does: the SQL
- * authorises its caller and the server has no user of its own. Segment 1 is
- * never reached from here — there is no segment to end before it.
+ * authorises its caller and the server has no user of its own. Both RPCs
+ * accept the moderator — `listening.start_prep` by design, because a seat
+ * created with `user_id NULL` would otherwise mean nobody could start that
+ * prep at all.
  *
- * Two guards make a repeat harmless. A client End and the expiry timer can
- * both arrive at `performSegmentEnd`; the second must not start N+2 over a
- * running N+1, so nothing starts while another segment is active or paused.
- * And a segment with a prep running belongs to the person prepping.
+ * What it does *not* do is decide. `gapPlan` does that, and is pure.
  */
-async function advanceToNextSegment(debateId: string, endedOrder: number): Promise<void> {
-  interface NextSegment {
-    id: string;
-    allocated_seconds: number;
-    prep_started_at: string | null;
-    moderator_user_id: string | null;
+async function runGap(debateId: string, endedOrder: number): Promise<void> {
+  interface DebateRow {
+    status: 'scheduled' | 'live' | 'completed' | 'cancelled';
+    between_segments: BetweenSegments;
     livekit_room_name: string | null;
   }
 
-  let next: NextSegment | undefined;
+  let debate: DebateRow | undefined;
+  let segments: DebateSegmentRow[] = [];
+  let speakers: DebateSpeakerRow[] = [];
+
   try {
     const pool = getPool();
-    const { rows } = await pool.query<NextSegment>(
-      // 🔴 `sequence_order > $2` is what stops the server ever beginning a
-      // debate. This runs only after a segment has ended, and it looks
-      // strictly past that segment — so the lowest row it can return is
-      // segment 2, and segment 1 is always a person's decision.
-      `SELECT s.id, s.allocated_seconds, s.prep_started_at,
-              (SELECT ds.user_id FROM listening.debate_speakers ds
-                WHERE ds.debate_id = s.debate_id AND ds.role = 'moderator'
-                LIMIT 1) AS moderator_user_id,
-              (SELECT d.livekit_room_name FROM listening.debates d
-                WHERE d.id = s.debate_id) AS livekit_room_name
-         FROM listening.debate_segments s
-        WHERE s.debate_id = $1
-          AND s.status = 'upcoming'
-          AND s.sequence_order > $2
-          AND NOT EXISTS (
-            SELECT 1 FROM listening.debate_segments o
-             WHERE o.debate_id = s.debate_id AND o.status IN ('active', 'paused')
-          )
-        ORDER BY s.sequence_order
-        LIMIT 1`,
-      [debateId, endedOrder],
-    );
-    next = rows[0];
+    const [debateRes, segmentRes, speakerRes] = await Promise.all([
+      pool.query<DebateRow>(
+        `SELECT status, between_segments, livekit_room_name
+           FROM listening.debates WHERE id = $1`,
+        [debateId],
+      ),
+      pool.query<DebateSegmentRow>(
+        `SELECT id, segment_type, sequence_order, status, allocated_seconds, prep_started_at
+           FROM listening.debate_segments WHERE debate_id = $1`,
+        [debateId],
+      ),
+      // 🔴 The pools come down with the seats, and this is the read `gapPlan`
+      // needs. `revokeSpeakerMics` has its own, narrower one: it wants LiveKit
+      // identities and only the two debating roles.
+      pool.query<DebateSpeakerRow>(
+        `SELECT id, user_id, role, prep_time_seconds, bonus_time_seconds
+           FROM listening.debate_speakers WHERE debate_id = $1`,
+        [debateId],
+      ),
+    ]);
+    debate = debateRes.rows[0];
+    segments = segmentRes.rows;
+    speakers = speakerRes.rows;
   } catch (err) {
-    console.error('[advance] could not read the next segment of debate %s — the moderator can start it:', debateId, err);
+    console.error(
+      '[gap] could not read debate %s — the moderator can start the next segment:',
+      debateId, err,
+    );
     return;
   }
 
-  if (!next || next.prep_started_at) return;
+  if (!debate) return;
 
-  if (!next.moderator_user_id) {
-    console.error('[advance] no moderator on debate %s — the moderator must start the next segment', debateId);
+  const plan = gapPlan({
+    betweenSegments: debate.between_segments,
+    debateStatus: debate.status,
+    segments,
+    speakers,
+    endedSequenceOrder: endedOrder,
+  });
+
+  if (plan.kind === 'wait') return;
+
+  // Both branches act as the moderator, so the absence of one stops both.
+  const moderatorUserId = speakers.find(s => s.role === 'moderator')?.user_id ?? null;
+  if (!moderatorUserId) {
+    console.error(
+      '[gap] no moderator on debate %s — the moderator must start the next segment',
+      debateId,
+    );
+    return;
+  }
+
+  if (plan.kind === 'prep') {
+    try {
+      await startPrep({
+        debateId,
+        segmentId: plan.segmentId,
+        speakerId: plan.speakerId,
+        callerUserId: moderatorUserId,
+      });
+    } catch (err) {
+      console.error(
+        '[gap] could not start the prep before segment %s of debate %s — the moderator can start the segment:',
+        plan.segmentId, debateId, err,
+      );
+      return;
+    }
+
+    // 🔴 Armed only after the RPC has written `prep_time_end_time`. A failure
+    // here must not undo a prep that is already running: the timer only makes
+    // the stop timely, the charge is `listening.charge_prep`'s by whichever
+    // path ends the prep, and reporting a running prep as one that failed
+    // would leave a clock draining behind a page that was never told.
+    try {
+      await schedulePrepForceEnd(debateId, plan.segmentId);
+    } catch (err) {
+      console.error(
+        '[gap] prep before segment %s of debate %s is running, but arming its force-end failed:',
+        plan.segmentId, debateId, err,
+      );
+    }
+
+    await notifyDebateChanged(debateId, 'prep-start').catch(err =>
+      console.error('[gap] could not tell the clients a prep started on debate %s:', debateId, err),
+    );
     return;
   }
 
   try {
     await startSegment({
       debateId,
-      segmentId: next.id,
-      moderatorUserId: next.moderator_user_id,
-      durationSeconds: next.allocated_seconds,
+      segmentId: plan.segmentId,
+      moderatorUserId,
+      durationSeconds: plan.durationSeconds,
     });
   } catch (err) {
-    console.error('[advance] could not start the next segment of debate %s — the moderator can start it:', debateId, err);
+    console.error(
+      '[gap] could not start the next segment of debate %s — the moderator can start it:',
+      debateId, err,
+    );
     return;
   }
 
-  console.info('[advance] started segment %s of debate %s', next.id, debateId);
+  console.info('[gap] started segment %s of debate %s', plan.segmentId, debateId);
 
-  // 🔴 Past this line the segment is running, and a failure is no longer a
-  // failure to start. Logged as one, it sent whoever read it to the wrong
-  // repair — and under `none` this log is the only record, because nobody is
-  // watching. So each step names itself, and none of them aborts the rest:
-  // they are independent, and the one that must not be skipped is the last.
-  const room = next.livekit_room_name;
-  const segmentId = next.id;
-  const afterStart = async (step: string, run: () => Promise<unknown>) => {
+  await afterServerSegmentStart({
+    debateId,
+    segmentId: plan.segmentId,
+    roomName: debate.livekit_room_name,
+  });
+}
+
+/**
+ * Everything that must follow a segment the **server** started.
+ *
+ * 🔴 Past the start a failure is no longer a failure to start. Logged as one,
+ * it sent whoever read it to the wrong repair — and under `none`, or during an
+ * automatic prep, this log is the only record, because nobody is watching. So
+ * each step names itself, and none of them aborts the rest: they are
+ * independent, and the one that must not be skipped is the last.
+ *
+ * 🔴 **The segments route's own version of this is deliberately not shared.**
+ * It bootstraps Mux and the LiveKit egress on first-segment start, and segment
+ * 1 is always a human press — no server-driven path ever needs that, and
+ * folding the route in here would drag egress creation into a function that
+ * must never create one.
+ */
+export async function afterServerSegmentStart(args: {
+  debateId: string;
+  segmentId: string;
+  roomName: string | null;
+}): Promise<void> {
+  const { debateId, segmentId, roomName } = args;
+
+  const step = async (name: string, run: () => Promise<unknown>) => {
     try {
       await run();
     } catch (err) {
       console.error(
-        '[advance] segment %s of debate %s started, but %s failed:',
-        segmentId, debateId, step, err,
+        '[gap] segment %s of debate %s started, but %s failed:',
+        segmentId, debateId, name, err,
       );
     }
   };
 
-  await afterStart('applying the mic permissions', () => applySegmentMicPermissions(debateId, segmentId));
+  // `start_segment` charged and cleared whatever prep was running on this row,
+  // so anything still watching it has nothing left to watch. Cancelled after
+  // the start, never before: a start that failed leaves the prep running, and
+  // the force-end is the only thing that will ever stop it.
+  await step('cancelling the prep force-end', async () => cancelPrepForceEnd(segmentId));
+  await step('applying the mic permissions', () => applySegmentMicPermissions(debateId, segmentId));
   // start_segment writes a new end_time: the deadline has to be re-armed.
-  await afterStart('arming the expiry timer', () => scheduleSegmentExpiry(debateId, segmentId));
-  await afterStart('starting the transcription worker', () => bootstrapTranscription(debateId, room));
-  await afterStart('telling the connected clients', () => notifyDebateChanged(debateId, 'segment-start'));
+  await step('arming the expiry timer', () => scheduleSegmentExpiry(debateId, segmentId));
+  await step('starting the transcription worker', () => bootstrapTranscription(debateId, roomName));
+  await step('telling the connected clients', () => notifyDebateChanged(debateId, 'segment-start'));
 }
 
 /**

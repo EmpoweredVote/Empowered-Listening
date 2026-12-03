@@ -8,6 +8,9 @@ const setMicPermission = vi.fn();
 const startSegment = vi.fn();
 const applySegmentMicPermissions = vi.fn();
 const scheduleSegmentExpiry = vi.fn();
+const startPrep = vi.fn();
+const schedulePrepForceEnd = vi.fn();
+const cancelPrepForceEnd = vi.fn();
 const newWorker = vi.fn();
 const workerStart = vi.fn();
 
@@ -26,12 +29,15 @@ vi.mock('@/lib/db/pool', () => ({
 vi.mock('@/lib/debate/transitions', () => ({
   endSegment: (args: unknown) => endSegment(args),
   startSegment: (args: unknown) => startSegment(args),
+  startPrep: (args: unknown) => startPrep(args),
 }));
 vi.mock('@/lib/debate/mic-control', () => ({
   applySegmentMicPermissions: (d: string, s: string) => applySegmentMicPermissions(d, s),
 }));
 vi.mock('@/lib/debate/expiry-registry', () => ({
   scheduleSegmentExpiry: (d: string, s: string) => scheduleSegmentExpiry(d, s),
+  schedulePrepForceEnd: (d: string, s: string) => schedulePrepForceEnd(d, s),
+  cancelPrepForceEnd: (s: string) => cancelPrepForceEnd(s),
 }));
 vi.mock('@/lib/debate/teardown', () => ({
   teardownDebateMedia: (id: string) => teardownDebateMedia(id),
@@ -64,23 +70,42 @@ const ROOM = `ld-${DEBATE}`;
 const AFF = `${DEBATE}:aff:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`;
 const NEG = `${DEBATE}:neg:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`;
 const NEXT = '22222222-2222-4222-8222-222222222222';
+const MOD_SEAT = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const AFF_SEAT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const NEG_SEAT = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const AFF_USER = '44444444-4444-4444-8444-444444444444';
+const NEG_USER = '55555555-5555-4555-8555-555555555555';
 const SEGMENT_ROW = { id: SEGMENT, status: 'completed', sequence_order: 2 };
 
 /**
- * The three queries performSegmentEnd issues, in order: the debate's status,
- * then the two speakers, then the room name.
+ * Answers every query performSegmentEnd issues, by SQL text: the debate's
+ * status, the two speakers, the room name, and the three the gap decision
+ * reads.
+ *
+ * 🔴 The gap is held at `moderator` here so that these tests see the teardown,
+ * the mics and the notify and nothing else. What the gap does with the other
+ * two settings is the business of the two describes below.
  */
 function answerQueries(debateStatus: string, opts: { room?: string | null } = {}) {
   const room = opts.room === undefined ? ROOM : opts.room;
-  query
-    .mockResolvedValueOnce({ rows: [{ status: debateStatus }] })
-    .mockResolvedValueOnce({
-      rows: [
-        { role: 'affirmative', livekit_identity: AFF },
-        { role: 'negative', livekit_identity: NEG },
-      ],
-    })
-    .mockResolvedValueOnce({ rows: [{ livekit_room_name: room }] });
+  query.mockImplementation(async (sql: string) => {
+    if (/between_segments/.test(sql)) {
+      return { rows: [{ status: debateStatus, between_segments: 'moderator', livekit_room_name: room }] };
+    }
+    if (/FROM listening\.debate_segments/.test(sql)) return { rows: [] };
+    if (/prep_time_seconds/.test(sql)) return { rows: [] };
+    if (/FROM listening\.debate_speakers/.test(sql)) {
+      return {
+        rows: [
+          { role: 'affirmative', livekit_identity: AFF },
+          { role: 'negative', livekit_identity: NEG },
+        ],
+      };
+    }
+    if (/livekit_room_name/.test(sql)) return { rows: [{ livekit_room_name: room }] };
+    if (/FROM listening\.debates/.test(sql)) return { rows: [{ status: debateStatus }] };
+    throw new Error(`unexpected query: ${sql}`);
+  });
 }
 
 beforeEach(() => {
@@ -90,6 +115,9 @@ beforeEach(() => {
   notifyDebateChanged.mockReset().mockResolvedValue(undefined);
   setMicPermission.mockReset().mockResolvedValue(undefined);
   startSegment.mockReset().mockResolvedValue({ id: NEXT });
+  startPrep.mockReset().mockResolvedValue({ id: NEXT });
+  schedulePrepForceEnd.mockReset().mockResolvedValue(undefined);
+  cancelPrepForceEnd.mockReset();
   applySegmentMicPermissions.mockReset().mockResolvedValue(undefined);
   scheduleSegmentExpiry.mockReset().mockResolvedValue(undefined);
   newWorker.mockReset();
@@ -199,37 +227,88 @@ describe('performSegmentEnd', () => {
 });
 
 /**
- * Answers by SQL text rather than by order, because the advance adds a query
- * whose position relative to the others is not what these tests are about.
+ * Answers by SQL text rather than by order, because the gap decision adds
+ * queries whose position relative to the others is not what these tests are
+ * about.
+ *
+ * 🔴 The two `debate_speakers` reads are told apart by `prep_time_seconds`:
+ * `gapPlan`'s needs the pools, and `revokeSpeakerMics`' needs the LiveKit
+ * identities. A matcher that caught both would feed the mic revoke a row shape
+ * it does not understand.
  */
 function answerAdvance(opts: {
   debateStatus?: string;
   betweenSegments: string | null;
+  /** The upcoming segment after the one that ended, or null for none at all. */
   next?: Record<string, unknown> | null;
+  /** Overrides the seats `gapPlan` reads. */
+  seats?: Record<string, unknown>[];
+  room?: string | null;
 }) {
-  const next = opts.next === undefined
-    ? {
-        id: NEXT,
-        allocated_seconds: 240,
-        prep_started_at: null,
-        moderator_user_id: MODERATOR,
-        livekit_room_name: ROOM,
-      }
-    : opts.next;
+  const next =
+    opts.next === undefined
+      ? {
+          id: NEXT,
+          segment_type: 'negative_constructive',
+          sequence_order: 3,
+          status: 'upcoming',
+          allocated_seconds: 240,
+          prep_started_at: null,
+        }
+      : opts.next;
+
+  // The segment that ended is seq 2 (CX by neg), so the coming window before
+  // seq 3 (NC) belongs to the negative — the ordinary case.
+  const ended = {
+    id: SEGMENT,
+    segment_type: 'cross_examination_by_neg',
+    sequence_order: 2,
+    status: 'completed',
+    allocated_seconds: 180,
+    prep_started_at: null,
+  };
+
+  const seats = opts.seats ?? [
+    { id: MOD_SEAT, user_id: MODERATOR, role: 'moderator', prep_time_seconds: 0, bonus_time_seconds: 0 },
+    { id: AFF_SEAT, user_id: AFF_USER, role: 'affirmative', prep_time_seconds: 240, bonus_time_seconds: 60 },
+    { id: NEG_SEAT, user_id: NEG_USER, role: 'negative', prep_time_seconds: 240, bonus_time_seconds: 60 },
+  ];
+
+  const room = opts.room === undefined ? ROOM : opts.room;
+
   query.mockImplementation(async (sql: string) => {
     if (/between_segments/.test(sql)) {
-      return { rows: [{ status: opts.debateStatus ?? 'live', between_segments: opts.betweenSegments }] };
+      return {
+        rows: [{
+          status: opts.debateStatus ?? 'live',
+          between_segments: opts.betweenSegments,
+          livekit_room_name: room,
+        }],
+      };
     }
-    // Before the speakers check: the advance query reads the moderator from
-    // debate_speakers in a subselect.
-    if (/FROM listening\.debate_segments/.test(sql)) return { rows: next ? [next] : [] };
-    if (/FROM listening\.debate_speakers/.test(sql)) return { rows: [] };
-    if (/livekit_room_name/.test(sql)) return { rows: [{ livekit_room_name: ROOM }] };
+    if (/FROM listening\.debate_segments/.test(sql)) {
+      return { rows: next ? [ended, next] : [ended] };
+    }
+    if (/prep_time_seconds/.test(sql)) return { rows: seats };
+    if (/FROM listening\.debate_speakers/.test(sql)) {
+      return {
+        rows: [
+          { role: 'affirmative', livekit_identity: AFF },
+          { role: 'negative', livekit_identity: NEG },
+        ],
+      };
+    }
+    if (/livekit_room_name/.test(sql)) return { rows: [{ livekit_room_name: room }] };
+    // performSegmentEnd's own status read, which no longer carries the setting.
+    if (/FROM listening\.debates/.test(sql)) {
+      return { rows: [{ status: opts.debateStatus ?? 'live' }] };
+    }
     throw new Error(`unexpected query: ${sql}`);
   });
 }
 
-const run = () => performSegmentEnd({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
+const run = () =>
+  performSegmentEnd({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
 
 describe('performSegmentEnd under No downtime', () => {
   it('a debate set to none starts the next segment when one ends', async () => {
@@ -238,7 +317,10 @@ describe('performSegmentEnd under No downtime', () => {
     await run();
 
     expect(startSegment).toHaveBeenCalledWith({
-      debateId: DEBATE, segmentId: NEXT, moderatorUserId: MODERATOR, durationSeconds: 240,
+      debateId: DEBATE,
+      segmentId: NEXT,
+      moderatorUserId: MODERATOR,
+      durationSeconds: 240,
     });
     expect(applySegmentMicPermissions).toHaveBeenCalledWith(DEBATE, NEXT);
     expect(scheduleSegmentExpiry).toHaveBeenCalledWith(DEBATE, NEXT);
@@ -269,24 +351,16 @@ describe('performSegmentEnd under No downtime', () => {
     expect(activeWorkers.get(DEBATE)).toEqual({ already: true });
   });
 
-  it('starts the segment even when the worker cannot be built', async () => {
-    // Transcription is not the debate. A worker that refuses to start must
-    // cost the sitting a transcript, not the segment.
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    answerAdvance({
-      betweenSegments: 'none',
-      next: {
-        id: NEXT, allocated_seconds: 240, prep_started_at: null,
-        moderator_user_id: MODERATOR, livekit_room_name: null,
-      },
-    });
+  it('starts the segment even when there is no room to transcribe', async () => {
+    // Transcription is not the debate. A worker that cannot be built must cost
+    // the sitting a transcript, not the segment.
+    answerAdvance({ betweenSegments: 'none', room: null });
 
     await run();
 
     expect(startSegment).toHaveBeenCalledTimes(1);
     expect(newWorker).not.toHaveBeenCalled();
     expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'segment-start');
-    err.mockRestore();
   });
 
   it('does not bring a cancelled debate back to life', async () => {
@@ -308,35 +382,24 @@ describe('performSegmentEnd under No downtime', () => {
     // lowest sequence_order an end can carry is 1, so nothing here can select
     // segment 1 — which is what stops the server beginning a debate nobody
     // started.
-    const TABLE = [
-      { id: 'seg-1', sequence_order: 1, allocated_seconds: 360, prep_started_at: null, moderator_user_id: MODERATOR, livekit_room_name: ROOM },
-      { id: NEXT, sequence_order: 3, allocated_seconds: 240, prep_started_at: null, moderator_user_id: MODERATOR, livekit_room_name: ROOM },
-    ];
-    query.mockImplementation(async (sql: string, params: unknown[]) => {
-      if (/between_segments/.test(sql)) {
-        return { rows: [{ status: 'live', between_segments: 'none' }] };
-      }
-      if (/FROM listening\.debate_segments/.test(sql)) {
-        const after = params[1] as number;
-        return { rows: TABLE.filter(s => s.sequence_order > after) };
-      }
-      if (/FROM listening\.debate_speakers/.test(sql)) return { rows: [] };
-      if (/livekit_room_name/.test(sql)) return { rows: [{ livekit_room_name: ROOM }] };
-      throw new Error(`unexpected query: ${sql}`);
+    answerAdvance({
+      betweenSegments: 'none',
+      next: {
+        id: 'seg-1',
+        segment_type: 'affirmative_constructive',
+        sequence_order: 1,
+        status: 'upcoming',
+        allocated_seconds: 360,
+        prep_started_at: null,
+      },
     });
 
     await run();
 
-    const advance = query.mock.calls.find(
-      c => /FROM listening\.debate_segments/.test(String(c[0])) && /prep_started_at/.test(String(c[0])),
-    )!;
-    expect(String(advance[0])).toMatch(/sequence_order > \$2/);
-    expect(advance[1]).toEqual([DEBATE, SEGMENT_ROW.sequence_order]);
-    expect(startSegment).toHaveBeenCalledWith(expect.objectContaining({ segmentId: NEXT }));
-    expect(startSegment).not.toHaveBeenCalledWith(expect.objectContaining({ segmentId: 'seg-1' }));
+    expect(startSegment).not.toHaveBeenCalled();
   });
 
-  it.each(['moderator', 'prep', null])('a debate set to %s does not', async setting => {
+  it.each(['moderator', null])('a debate set to %s does not', async (setting) => {
     answerAdvance({ betweenSegments: setting });
 
     await run();
@@ -365,7 +428,14 @@ describe('performSegmentEnd under No downtime', () => {
   it('leaves a segment whose prep is running to the people in it', async () => {
     answerAdvance({
       betweenSegments: 'none',
-      next: { id: NEXT, allocated_seconds: 240, prep_started_at: '2026-12-03T10:00:00Z', moderator_user_id: MODERATOR },
+      next: {
+        id: NEXT,
+        segment_type: 'negative_constructive',
+        sequence_order: 3,
+        status: 'upcoming',
+        allocated_seconds: 240,
+        prep_started_at: '2026-12-03T10:00:00Z',
+      },
     });
 
     await run();
@@ -377,7 +447,9 @@ describe('performSegmentEnd under No downtime', () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});
     answerAdvance({
       betweenSegments: 'none',
-      next: { id: NEXT, allocated_seconds: 240, prep_started_at: null, moderator_user_id: null },
+      seats: [
+        { id: NEG_SEAT, user_id: NEG_USER, role: 'negative', prep_time_seconds: 240, bonus_time_seconds: 60 },
+      ],
     });
 
     await run();
@@ -387,20 +459,24 @@ describe('performSegmentEnd under No downtime', () => {
     err.mockRestore();
   });
 
-  it('only looks at segments of this debate, and never while another is running', async () => {
+  it('never starts anything while another segment is running', async () => {
     // Guards the double end: a client End and the expiry timer can both reach
     // here, and the second must not start segment N+2 over a running N+1.
-    answerAdvance({ betweenSegments: 'none' });
+    answerAdvance({
+      betweenSegments: 'none',
+      next: {
+        id: NEXT,
+        segment_type: 'negative_constructive',
+        sequence_order: 3,
+        status: 'active',
+        allocated_seconds: 240,
+        prep_started_at: null,
+      },
+    });
 
     await run();
 
-    const sql = query.mock.calls
-      .map(c => String(c[0]))
-      .find(q => /FROM listening\.debate_segments/.test(q) && /prep_started_at/.test(q));
-    expect(sql).toMatch(/debate_id = \$1/);
-    expect(sql).toMatch(/NOT EXISTS/);
-    expect(sql).toMatch(/'active'/);
-    expect(sql).toMatch(/LIMIT 1/);
+    expect(startSegment).not.toHaveBeenCalled();
   });
 
   it('a failed auto-advance leaves the end intact, reports it, and does not retry', async () => {
@@ -443,11 +519,11 @@ describe('performSegmentEnd under No downtime', () => {
     expect(startSegment).toHaveBeenCalledTimes(1);
     // Joined, because the step is a `%s` argument rather than part of the
     // format string — the reader sees one line either way.
-    const messages = err.mock.calls.map(c => c.map(String).join(' '));
-    expect(messages.some(m => /could not start the next segment/.test(m))).toBe(false);
-    expect(
-      messages.some(m => /started, but/.test(m) && /arming the expiry timer/.test(m)),
-    ).toBe(true);
+    const messages = err.mock.calls.map((c) => c.map(String).join(' '));
+    expect(messages.some((m) => /could not start the next segment/.test(m))).toBe(false);
+    expect(messages.some((m) => /started, but/.test(m) && /arming the expiry timer/.test(m))).toBe(
+      true,
+    );
     err.mockRestore();
   });
 
@@ -464,6 +540,145 @@ describe('performSegmentEnd under No downtime', () => {
     expect(scheduleSegmentExpiry).toHaveBeenCalledWith(DEBATE, NEXT);
     expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'segment-start');
     err.mockRestore();
+  });
+});
+
+describe('performSegmentEnd under Prep', () => {
+  /** The seats for a negative who has nothing left to spend. */
+  const EMPTY_NEGATIVE = [
+    { id: MOD_SEAT, user_id: MODERATOR, role: 'moderator', prep_time_seconds: 0, bonus_time_seconds: 0 },
+    { id: NEG_SEAT, user_id: NEG_USER, role: 'negative', prep_time_seconds: 0, bonus_time_seconds: 0 },
+  ];
+
+  it('starts the coming window prep when a segment ends', async () => {
+    answerAdvance({ betweenSegments: 'prep' });
+
+    await run();
+
+    expect(startPrep).toHaveBeenCalledWith({
+      debateId: DEBATE,
+      segmentId: NEXT,
+      speakerId: NEG_SEAT,
+      callerUserId: MODERATOR,
+    });
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('arms the prep force-end after startPrep returns, never before', async () => {
+    // A force-end armed before the RPC has written prep_time_end_time reads a
+    // null floor and arms nothing, leaving a clock that never stops.
+    answerAdvance({ betweenSegments: 'prep' });
+
+    await run();
+
+    expect(schedulePrepForceEnd).toHaveBeenCalledWith(DEBATE, NEXT);
+    expect(schedulePrepForceEnd.mock.invocationCallOrder[0]).toBeGreaterThan(
+      startPrep.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('tells the connected clients a prep has started', async () => {
+    answerAdvance({ betweenSegments: 'prep' });
+
+    await run();
+
+    expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'prep-start');
+  });
+
+  it('starts the next segment instead when both the owner pools are empty', async () => {
+    answerAdvance({ betweenSegments: 'prep', seats: EMPTY_NEGATIVE });
+
+    await run();
+
+    expect(startPrep).not.toHaveBeenCalled();
+    expect(startSegment).toHaveBeenCalledWith({
+      debateId: DEBATE,
+      segmentId: NEXT,
+      moderatorUserId: MODERATOR,
+      durationSeconds: 240,
+    });
+    expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'segment-start');
+  });
+
+  it('runs the whole after-start sequence on that cascaded segment', async () => {
+    answerAdvance({ betweenSegments: 'prep', seats: EMPTY_NEGATIVE });
+
+    await run();
+
+    expect(applySegmentMicPermissions).toHaveBeenCalledWith(DEBATE, NEXT);
+    expect(scheduleSegmentExpiry).toHaveBeenCalledWith(DEBATE, NEXT);
+    expect(newWorker).toHaveBeenCalledWith(DEBATE, ROOM);
+  });
+
+  it('starts prep for a seat nobody has claimed', async () => {
+    // A claimed seat says a row was filled in, never that a person is behind
+    // it. Skipping the prep would punish a debater who merely dropped.
+    answerAdvance({
+      betweenSegments: 'prep',
+      seats: [
+        { id: MOD_SEAT, user_id: MODERATOR, role: 'moderator', prep_time_seconds: 0, bonus_time_seconds: 0 },
+        { id: NEG_SEAT, user_id: null, role: 'negative', prep_time_seconds: 240, bonus_time_seconds: 60 },
+      ],
+    });
+
+    await run();
+
+    expect(startPrep).toHaveBeenCalledWith(
+      expect.objectContaining({ speakerId: NEG_SEAT, callerUserId: MODERATOR }),
+    );
+  });
+
+  it('logs and returns when the debate has no moderator user_id', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({
+      betweenSegments: 'prep',
+      seats: [
+        { id: NEG_SEAT, user_id: NEG_USER, role: 'negative', prep_time_seconds: 240, bonus_time_seconds: 60 },
+      ],
+    });
+
+    await expect(run()).resolves.toBe(SEGMENT_ROW);
+
+    expect(startPrep).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('does not throw when startPrep is refused by the RPC', async () => {
+    // The segment has already ended and the clients have already been told. A
+    // refusal here costs the gap its clock, not the debate: the moderator's
+    // Start is available under every setting.
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({ betweenSegments: 'prep' });
+    startPrep.mockRejectedValue(new Error('Cannot take prep: that segment is not the next one'));
+
+    await expect(run()).resolves.toBe(SEGMENT_ROW);
+
+    expect(schedulePrepForceEnd).not.toHaveBeenCalled();
+    expect(err).toHaveBeenCalled();
+    err.mockRestore();
+  });
+
+  it('keeps the prep running when arming its force-end fails', async () => {
+    // The timer only makes the stop timely; the charge is the SQL's. A prep
+    // that is running must not be reported as one that is not.
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    answerAdvance({ betweenSegments: 'prep' });
+    schedulePrepForceEnd.mockRejectedValue(new Error('timer refused'));
+
+    await expect(run()).resolves.toBe(SEGMENT_ROW);
+
+    expect(notifyDebateChanged).toHaveBeenLastCalledWith(DEBATE, 'prep-start');
+    err.mockRestore();
+  });
+
+  it('does not start a prep on a cancelled debate', async () => {
+    answerAdvance({ debateStatus: 'cancelled', betweenSegments: 'prep' });
+
+    await run();
+
+    expect(startPrep).not.toHaveBeenCalled();
+    expect(startSegment).not.toHaveBeenCalled();
   });
 });
 
