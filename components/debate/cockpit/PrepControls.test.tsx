@@ -182,6 +182,29 @@ describe('PrepControls', () => {
     expect(state!.textContent).not.toContain('Ada');
     expect(state!.textContent).not.toContain('Grace');
     expect(buttons(el).map(b => b.getAttribute('data-prep-action'))).toEqual(['end', 'end']);
+    // Pressable is the whole point: nothing ends prep server-side, so an end
+    // that renders but cannot be pressed strands the debate in prep.
+    expect(buttons(el).every(b => !b.disabled)).toBe(true);
+  });
+
+  /**
+   * 🔴 Owner-less is "no button here can claim it", not "the column is null".
+   * `start_prep_time` writes whatever `p_speaker_id` the moderator sends, so a
+   * running prep can name a seat that is not a debater — the moderator's own,
+   * say. Matched on `null` alone, that prep fell into neither branch: no
+   * notice, both buttons start-and-disabled, and the header's prep clock
+   * counting down with no control anywhere that could stop it.
+   */
+  it('treats a prep owned by neither debater as an owner-less prep', () => {
+    const el = render({
+      segmentActive: false,
+      prepRunning: true,
+      prepSpeakerId: 'spk-moderator',
+    });
+    expect(el.querySelector('[data-prep-state="unattributed"]')).not.toBeNull();
+    expect(el.querySelector('[data-prep-state="owned"]')).toBeNull();
+    expect(buttons(el).map(b => b.getAttribute('data-prep-action'))).toEqual(['end', 'end']);
+    expect(buttons(el).every(b => !b.disabled)).toBe(true);
   });
 
   /**

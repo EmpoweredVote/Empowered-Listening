@@ -110,7 +110,13 @@ export function PrepControls({
   // and "prep whose owner was never recorded"; the two are told apart by
   // `prepRunning`.
   const owner = prepRunning ? prepSpeakerId : null;
-  const unattributed = prepRunning && prepSpeakerId === null;
+  // 🔴 Owner-less means "no button here can claim it", not "the column is
+  // null". `start_prep_time` takes whatever `p_speaker_id` a moderator sends,
+  // so a running prep can name a seat that is not a debater — a moderator's
+  // own seat id, say. Matching only on `null` left that prep with no notice
+  // and no end button anywhere, while the header's prep clock counted down;
+  // nothing ends prep server-side, so that is a debate stranded in prep.
+  const unattributed = prepRunning && !pools.some(p => p.speakerId === prepSpeakerId);
 
   return (
     // 🔴 Reserved, not collapsed. Prep is startable only while a segment is
