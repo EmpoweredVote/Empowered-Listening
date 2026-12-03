@@ -30,10 +30,10 @@ function segment(over: Partial<DebateSegmentRow>): DebateSegmentRow {
 let container: HTMLDivElement;
 let root: Root;
 
-function load(segments: DebateSegmentRow[]) {
+function load(segments: DebateSegmentRow[], debateStatus: 'live' | 'completed' = 'live') {
   useDebateStore.getState().reset();
   useDebateStore.getState().setInitialSnapshot({
-    debate: { id: 'd', status: 'live', livekit_room_name: null, between_segments: 'prep' } as never,
+    debate: { id: 'd', status: debateStatus, livekit_room_name: null, between_segments: 'prep' } as never,
     segments,
     speakers: [speaker('aff', 'affirmative', 'Ada', 240, 60), speaker('neg', 'negative', 'Ben', 100, 30)],
   });
@@ -99,5 +99,44 @@ describe('SegmentTimeline prep announcement', () => {
     expect(el.querySelector('[data-prep-status]')).toBeNull();
     expect(el.textContent).not.toContain('Prep');
     expect(el.querySelector('[data-paused-status]')?.textContent).toContain('Paused');
+  });
+});
+
+describe('SegmentTimeline status row outside a segment', () => {
+  /**
+   * A live debate spends the gap between segments with nothing active and no
+   * prep claimed — unbounded under "Moderator's call". It must not say the
+   * debate is over.
+   */
+  it('does not say "Debate complete" in the gap between segments', () => {
+    const el = load([
+      segment({ id: 's0', sequence_order: 1, status: 'completed' }),
+      segment({ id: 's1', sequence_order: 2, status: 'upcoming' }),
+    ]);
+    expect(el.textContent).not.toContain('Debate complete');
+    expect(el.querySelector('[data-between-status]')).not.toBeNull();
+  });
+
+  /**
+   * A live debate before its first segment starts is reachable: the snapshot
+   * route admits status 'live'. Every segment is upcoming.
+   */
+  it('does not say "Debate complete" for a live debate that has not started', () => {
+    const el = load([
+      segment({ id: 's0', sequence_order: 1, status: 'upcoming' }),
+      segment({ id: 's1', sequence_order: 2, status: 'upcoming' }),
+    ]);
+    expect(el.textContent).not.toContain('Debate complete');
+  });
+
+  it('says "Debate complete" once every segment is completed', () => {
+    const el = load(
+      [
+        segment({ id: 's0', sequence_order: 1, status: 'completed' }),
+        segment({ id: 's1', sequence_order: 2, status: 'completed' }),
+      ],
+      'completed',
+    );
+    expect(el.textContent).toContain('Debate complete');
   });
 });

@@ -42,6 +42,7 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
     ),
   );
   const speakers = useDebateStore(s => s.speakers);
+  const debateStatus = useDebateStore(s => s.debate?.status ?? null);
 
   // 1-Hz tick drives progress fill on the active segment.  "now" lives in state
   // so render stays pure (no clock read in render).  serverNow() so the fill
@@ -205,8 +206,12 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
           <span className="text-amber-400" data-prep-status>{prepNote}</span>
         ) : segments.length === 0 ? (
           <span>Waiting for debate to begin...</span>
-        ) : (
+        ) : debateStatus === 'completed' || segments.every(s => s.status === 'completed') ? (
           <span>Debate complete</span>
+        ) : (
+          // Nothing active and no prep claimed, but the debate is not over: the
+          // gap between segments, or a live debate before its first one.
+          <span data-between-status>Waiting for the next segment to begin...</span>
         )}
       </div>
     </div>
