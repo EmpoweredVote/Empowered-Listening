@@ -1,0 +1,267 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+
+const query = vi.fn();
+
+// Arrow-wrapped: a vi.mock factory is hoisted above `query`'s declaration.
+vi.mock('@/lib/db/pool', () => ({
+  pool: { query: (...args: unknown[]) => query(...args) },
+  getPool: () => ({ query: (...args: unknown[]) => query(...args) }),
+}));
+
+import { pauseSegment, resumeSegment } from './transitions';
+
+// ---------------------------------------------------------------------------
+// The pause migration, read from source.
+//
+// Pause is moderator-only and costs nobody anything, and both halves of that
+// are plpgsql: the app connects as `postgres` through `getPool()` and bypasses
+// RLS, so a rule that is only in TypeScript is not a rule. These assertions
+// read the SQL that will be applied, the way `prep-sql.test.ts` does. They pin
+// what the *file* says, not what the database does; `pg_proc.proacl` and
+// `prosrc` read back after the apply are the other half.
+//
+// 🔴 Two locations, on purpose. Applying to the shared instance is the
+// controller's call, and a migration's filename follows the version the apply
+// assigns (CLAUDE.md), so the SQL is staged outside `supabase/migrations/`
+// until then. The applied tree is searched first and staging is the fallback.
+// ---------------------------------------------------------------------------
+
+const REPO = path.resolve(__dirname, '../..');
+const SOURCES = [
+  path.join(REPO, 'supabase/migrations'),
+  path.join(REPO, '.superpowers/sdd/2026-12-03-between-segment-prep'),
+];
+
+function definitionOf(fn: string): RegExp {
+  return new RegExp(`CREATE\\s+(OR\\s+REPLACE\\s+)?FUNCTION\\s+listening\\.${fn}\\s*\\(`, 'i');
+}
+
+/** The newest file, applied tree first and then staging, that defines `fn`. */
+function sourceDefining(fn: string): { file: string; sql: string } {
+  for (const dir of SOURCES) {
+    if (!existsSync(dir)) continue;
+    const defining = readdirSync(dir)
+      .filter((f) => f.endsWith('.sql'))
+      .sort()
+      .filter((f) => definitionOf(fn).test(readFileSync(path.join(dir, f), 'utf8')));
+    if (defining.length > 0) {
+      const file = path.join(dir, defining[defining.length - 1]);
+      return { file, sql: readFileSync(file, 'utf8') };
+    }
+  }
+  throw new Error(`No SQL source defines listening.${fn}. Looked in:\n  ${SOURCES.join('\n  ')}`);
+}
+
+/** The migration under test, found by the function only it creates. */
+function pauseMigrationSource(): { file: string; sql: string } {
+  return sourceDefining('pause_segment');
+}
+
+function pauseMigration(): string {
+  return pauseMigrationSource().sql;
+}
+
+/**
+ * Whether `fn` exists in the applied tree *outside* the migration under test.
+ *
+ * 🔴 Excluded by the path the migration was read from. Once the controller
+ * applies and commits this file into `supabase/migrations/`, a scan that
+ * includes it finds its own definitions, every function reads as already
+ * applied, `created` collapses to empty and the revoke guard goes green by
+ * having nothing left to check. The non-empty assertion below is what makes
+ * that visible.
+ */
+function alreadyApplied(fn: string): boolean {
+  const self = pauseMigrationSource().file;
+  const dir = path.join(REPO, 'supabase/migrations');
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .map((f) => path.join(dir, f))
+    .filter((f) => f !== self)
+    .some((f) => definitionOf(fn).test(readFileSync(f, 'utf8')));
+}
+
+function bodyOf(sql: string, fn: string): string {
+  const start = new RegExp(`CREATE\\s+(OR\\s+REPLACE\\s+)?FUNCTION\\s+listening\\.${fn}\\s*\\(`, 'gi');
+  const starts = [...sql.matchAll(start)];
+  if (starts.length === 0) throw new Error(`This SQL does not define listening.${fn}`);
+  const after = sql.slice(starts[starts.length - 1].index);
+  const end = after.indexOf('$$;');
+  if (end === -1) throw new Error(`Could not find the end of listening.${fn}`);
+  return after.slice(0, end);
+}
+
+/** SQL with `--` comments removed, so a comment that names a rule is not mistaken for code. */
+function code(sql: string): string {
+  return sql.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
+}
+
+describe('the pause migration', () => {
+  describe.each(['pause_segment', 'resume_segment'])('%s', (fn) => {
+    /**
+     * The moderator's alone. Matched on the seat's role AND the caller's
+     * user_id within this debate; a NULL caller matches nothing because `=`
+     * against NULL is NULL, not true.
+     */
+    it('authorises the moderator and nobody else', () => {
+      const body = code(bodyOf(pauseMigration(), fn));
+      expect(body).toMatch(/ds\.role\s*=\s*'moderator'/i);
+      expect(body).toMatch(/ds\.user_id\s*=\s*p_caller_user_id/i);
+      expect(body).toMatch(/ds\.debate_id\s*=\s*p_debate_id/i);
+      expect(body).not.toMatch(/prep_speaker_id|ds\.id\s*=/i);
+      const guard = /IF\s+NOT\s+EXISTS\s*\(/i.exec(body);
+      expect(guard, `${fn} has no authorisation guard`).not.toBeNull();
+      expect(body.slice(guard!.index, guard!.index + 600)).toMatch(/RAISE\s+EXCEPTION\s+'Not authorized/i);
+    });
+
+    /**
+     * 🔴 Pause costs nobody. The whole reason it is a separate act from prep
+     * is that a debater who loses ninety seconds to somebody else's dead
+     * microphone must not pay for it out of their own pool.
+     */
+    it('charges nobody: no overrun charge, no pool, no counter', () => {
+      const body = code(bodyOf(pauseMigration(), fn));
+      expect(body).not.toMatch(/charge_segment_overrun|charge_prep/i);
+      expect(body).not.toMatch(/UPDATE\s+listening\.debate_speakers/i);
+      expect(body).not.toMatch(/\bbonus_time_seconds\b/i);
+      expect(body).not.toMatch(/\bprep_time_seconds\b/i);
+      expect(body).not.toMatch(/_seconds_used\b/i);
+    });
+
+    it('runs with an empty search_path as a SECURITY DEFINER', () => {
+      const body = bodyOf(pauseMigration(), fn);
+      expect(body).toMatch(/SECURITY\s+DEFINER/i);
+      expect(body).toMatch(/SET\s+search_path\s*=\s*''/i);
+    });
+  });
+
+  describe('pause_segment', () => {
+    it('only pauses a running segment, and refuses anything else', () => {
+      const body = code(bodyOf(pauseMigration(), 'pause_segment'));
+      const guard = /IF\s+[^;]*v_segment\.status\s*(<>|!=)\s*'active'[^;]*THEN\s+RAISE\s+EXCEPTION/i.exec(body);
+      expect(guard, 'pause_segment does not refuse a segment that is not active').not.toBeNull();
+    });
+
+    it('snapshots end_time - NOW(), nulls end_time and sets paused', () => {
+      const body = code(bodyOf(pauseMigration(), 'pause_segment'));
+      expect(body).toMatch(/paused_remaining_seconds\s*=\s*v_remaining/i);
+      expect(body).toMatch(/v_remaining\s*:=[^;]*end_time\s*-\s*NOW\(\)/i);
+      expect(body).toMatch(/end_time\s*=\s*NULL/i);
+      expect(body).toMatch(/status\s*=\s*'paused'/i);
+    });
+
+    /**
+     * The snapshot is signed on purpose. A segment already in its speaker's
+     * bonus time is paused with a negative remainder, so resume puts end_time
+     * back in the past by the overrun already spent and the eventual
+     * charge_segment_overrun charges exactly that and not a second of the
+     * pause. Clamping at zero would forgive the overrun instead.
+     */
+    it('does not clamp the snapshot at zero', () => {
+      const body = code(bodyOf(pauseMigration(), 'pause_segment'));
+      expect(body).not.toMatch(/v_remaining\s*:=\s*GREATEST/i);
+    });
+
+    /** A pause is unbounded: no cap, no timer, no auto-resume. */
+    it('sets no deadline of its own', () => {
+      const body = code(bodyOf(pauseMigration(), 'pause_segment'));
+      expect(body).not.toMatch(/prep_time_end_time|pg_sleep/i);
+    });
+  });
+
+  describe('resume_segment', () => {
+    it('only resumes a paused segment that has a snapshot', () => {
+      const body = code(bodyOf(pauseMigration(), 'resume_segment'));
+      expect(body).toMatch(/v_segment\.status\s*(<>|!=)\s*'paused'/i);
+      expect(body).toMatch(/v_segment\.paused_remaining_seconds\s+IS\s+NULL/i);
+      expect(body).toMatch(/RAISE\s+EXCEPTION/i);
+    });
+
+    it('restores end_time from the snapshot, clears it and returns to active', () => {
+      const body = code(bodyOf(pauseMigration(), 'resume_segment'));
+      expect(body).toMatch(/end_time\s*=\s*NOW\(\)\s*\+\s*\(\s*v_segment\.paused_remaining_seconds\s*\|\|\s*' seconds'\s*\)::interval/i);
+      expect(body).toMatch(/paused_remaining_seconds\s*=\s*NULL/i);
+      expect(body).toMatch(/status\s*=\s*'active'/i);
+    });
+  });
+
+  describe('permissions', () => {
+    it('revokes pause_segment and resume_segment from PUBLIC, anon, authenticated and service_role', () => {
+      const sql = pauseMigration();
+
+      // Not "every CREATE FUNCTION": `CREATE OR REPLACE` on a function that does
+      // not already exist creates it, default PUBLIC grant and all. Take every
+      // definition and subtract the genuine replacements, which is a fact about
+      // the applied tree rather than about how the statement is spelled.
+      const defined = [...sql.matchAll(
+        /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+listening\.([a-z_]+)\s*\(/gi,
+      )].map((m) => m[1]);
+      const created = defined.filter((fn) => !alreadyApplied(fn));
+
+      // Without this the guard can pass by having nothing left to check.
+      expect(created.length, 'the migration creates no new function').toBeGreaterThan(0);
+      expect([...created].sort()).toEqual(['pause_segment', 'resume_segment']);
+      expect([...defined].sort()).toEqual(['pause_segment', 'resume_segment']);
+
+      for (const fn of created) {
+        const revokes = [...sql.matchAll(
+          new RegExp(`REVOKE\\s+(ALL|EXECUTE)[^;]*\\blistening\\.${fn}\\s*\\([^;]*;`, 'gi'),
+        )].map((m) => m[0]);
+        expect(revokes.length, `listening.${fn} is never revoked`).toBeGreaterThan(0);
+        const revoked = revokes.join(' ');
+        for (const grantee of ['PUBLIC', 'anon', 'authenticated', 'service_role']) {
+          expect(revoked, `listening.${fn} is not revoked from ${grantee}`)
+            .toMatch(new RegExp(`\\b${grantee}\\b`));
+        }
+      }
+    });
+
+    it('grants nothing back', () => {
+      const grants = pauseMigration().split('\n').filter((l) => /^\s*GRANT\s/i.test(l));
+      expect(grants).toEqual([]);
+    });
+  });
+
+  describe('what it leaves alone', () => {
+    it('does not redefine any charge function', () => {
+      expect(code(pauseMigration())).not.toMatch(/FUNCTION\s+listening\.charge_/i);
+    });
+  });
+});
+
+describe('the wrappers that reach it', () => {
+  const DEBATE = 'd008dcf0-4430-4537-a901-94d8719c0673';
+  const SEGMENT = '11111111-1111-4111-8111-111111111111';
+  const MOD = '33333333-3333-4333-8333-333333333333';
+
+  beforeEach(() => {
+    query.mockReset();
+    query.mockResolvedValue({ rows: [{ id: SEGMENT, status: 'paused' }] });
+  });
+
+  it('pauseSegment sends the debate, the segment and the caller', async () => {
+    const row = await pauseSegment({ debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MOD });
+    expect(row).toEqual({ id: SEGMENT, status: 'paused' });
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(/listening\.pause_segment\(\$1, \$2, \$3\)/);
+    expect(params).toEqual([DEBATE, SEGMENT, MOD]);
+  });
+
+  it('resumeSegment sends the debate, the segment and the caller', async () => {
+    await resumeSegment({ debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MOD });
+    const [sql, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toMatch(/listening\.resume_segment\(\$1, \$2, \$3\)/);
+    expect(params).toEqual([DEBATE, SEGMENT, MOD]);
+  });
+
+  it('neither wrapper writes a speaker pool of its own', async () => {
+    await pauseSegment({ debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MOD });
+    await resumeSegment({ debateId: DEBATE, segmentId: SEGMENT, moderatorUserId: MOD });
+    for (const [sql] of query.mock.calls as [string, unknown[]][]) {
+      expect(sql).not.toMatch(/UPDATE\s+listening\.debate_speakers/i);
+    }
+  });
+});

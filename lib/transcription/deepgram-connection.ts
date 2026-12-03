@@ -119,7 +119,7 @@ export class DeepgramLiveConnection {
            (debate_id, segment_id, speaker_id, spoken_at, debate_time_mmss, text, confidence_score)
          VALUES ($1,
            (SELECT id FROM listening.debate_segments
-            WHERE debate_id = $1 AND status IN ('active', 'paused') LIMIT 1),
+            WHERE debate_id = $1 AND status = 'active' LIMIT 1),
            $2, $3, $4, $5, $6)`,
         [this.debateId, this.speakerId, spokenAt, debateTimeMmss, text, confidence],
       );

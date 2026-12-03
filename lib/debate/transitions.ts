@@ -100,6 +100,44 @@ export async function endPrep(args: {
   return rows[0];
 }
 
+/**
+ * Stop a running segment's clock because something outside the debate broke
+ * it — a barking dog, a dead microphone. **Pause costs nobody anything**: it
+ * charges no pool, no bonus and no counter, which is the whole reason it is a
+ * separate act from prep (prep is thinking time and is charged to the seat
+ * that takes it).
+ *
+ * `paused` means exactly this and nothing else. The RPC snapshots the time left
+ * into `paused_remaining_seconds` and clears `end_time`; it is moderator-only,
+ * enforced in the SQL because `getPool()` bypasses RLS. There is no cap and no
+ * auto-resume: a dead microphone takes as long as it takes.
+ */
+export async function pauseSegment(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.pause_segment($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('pause_segment returned no rows');
+  return rows[0];
+}
+
+/**
+ * Restart a paused segment's clock from where it stopped. The RPC writes a new
+ * `end_time`, so the caller must re-arm the segment's expiry timer.
+ */
+export async function resumeSegment(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.resume_segment($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('resume_segment returned no rows');
+  return rows[0];
+}
+
 // `consumeBonusTime` used to live here, wrapping listening.consume_bonus_time.
 // It was never called by anything, which is exactly why the bonus pool never
 // depleted. Spending the pool is now part of listening.end_segment (migration
