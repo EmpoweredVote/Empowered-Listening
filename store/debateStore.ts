@@ -18,6 +18,13 @@ export interface DebateSegmentRow {
   end_time: string | null;                   // from 02-01 migration
   prep_time_end_time: string | null;         // from 02-01 migration
   paused_remaining_seconds: number | null;   // from 02-01 migration
+  /**
+   * The seat whose prep clock is running, or null when no prep is. Written by
+   * `listening.start_prep_time` and cleared by `end_prep_time` (migration
+   * 20261203000622), so it survives a moderator's reload — which the React
+   * state it replaces did not.
+   */
+  prep_speaker_id: string | null;
 }
 
 export interface DebateSpeakerRow {

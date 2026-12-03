@@ -50,11 +50,12 @@ function seedSegment(args: {
   /** What the segment clock was frozen at when prep began. */
   pausedRemainingSeconds?: number | null;
 }) {
+  const speakerId = args.speakerId === undefined ? AFFIRMATIVE.id : args.speakerId;
   const segment: DebateSegmentRow = {
     id: args.id ?? 'seg-1',
     debate_id: 'deb-1',
     segment_type: args.segmentType,
-    speaker_id: args.speakerId === undefined ? AFFIRMATIVE.id : args.speakerId,
+    speaker_id: speakerId,
     sequence_order: args.sequenceOrder,
     allocated_seconds: args.allocatedSeconds,
     bonus_seconds_used: 0,
@@ -65,6 +66,9 @@ function seedSegment(args: {
     prep_time_end_time:
       args.prepEndsInMs === undefined ? null : new Date(Date.now() + args.prepEndsInMs).toISOString(),
     paused_remaining_seconds: args.pausedRemainingSeconds ?? null,
+    // The server records whose prep is running (migration 20261203000622);
+    // a segment that is not in prep names nobody.
+    prep_speaker_id: args.prepEndsInMs === undefined ? null : speakerId,
   };
   useDebateStore.setState({
     debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1' },

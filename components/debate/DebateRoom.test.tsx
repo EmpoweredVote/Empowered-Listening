@@ -127,6 +127,7 @@ function completedSegment(): DebateSegmentRow {
     end_time: new Date(Date.now() - 120_000).toISOString(),
     prep_time_end_time: null,
     paused_remaining_seconds: null,
+    prep_speaker_id: null,
   };
 }
 
