@@ -495,8 +495,33 @@ describe('POST segments — releasing the prep force-end timer', () => {
 
     const res = await POST(request('start'), ctx());
 
-    expect(res.status).toBe(500);
+    // 403, not 500: an authorisation refusal is the server working. What this
+    // test is about is the timer below, which must survive either.
+    expect(res.status).toBe(403);
     expect(cancelPrepForceEnd).not.toHaveBeenCalled();
+  });
+
+  it('refuses a segment that is not upcoming as a conflict, not a fault', async () => {
+    // listening.start_segment's own guard, which exists because the completion
+    // loop would otherwise bank the row it is about to restart. A press landing
+    // a beat after the row moved is ordinary, and must not tell the moderator
+    // the server broke.
+    poolRespondsWithPrep([]);
+    startSegment.mockRejectedValue(new Error('Cannot start that segment: it is active'));
+
+    const res = await POST(request('start'), ctx());
+
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'Cannot start that segment: it is active' });
+  });
+
+  it('refuses ending a segment that has not started as a conflict', async () => {
+    poolRespondsWithPrep([]);
+    performSegmentEnd.mockRejectedValue(new Error('Cannot end that segment: it has not started'));
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(409);
   });
 
   it('cancels every timer a repeat stops, on whatever segment it was armed', async () => {
@@ -516,7 +541,7 @@ describe('POST segments — releasing the prep force-end timer', () => {
 
     const res = await POST(request('repeat'), ctx());
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(403);
     expect(cancelPrepForceEnd).not.toHaveBeenCalled();
   });
 

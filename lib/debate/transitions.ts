@@ -11,6 +11,22 @@ export interface SegmentRow {
   prep_started_at: string | null;
   prep_pool_seconds_used: number;
   prep_bonus_seconds_used: number;
+  /**
+   * Seconds this take of this segment added to its speaker's bonus pool: half
+   * of the time left on the clock when it completed, floored.
+   *
+   * 🔴 Accumulates, never assigned, and `listening.repeat_segment` reduces it
+   * by exactly what it could claw back out of the pool — not to zero. What
+   * could not be recovered is a benefit the debater already spent, and the
+   * invariant's right-hand side has to keep carrying it:
+   *
+   *     bonus_time_seconds + SUM(bonus_seconds_used) + SUM(prep_bonus_seconds_used)
+   *         = 60 + SUM(banked_seconds)
+   *
+   * Zero for a cross-examination, which carries no speaker and so has no pool
+   * relationship in either direction.
+   */
+  banked_seconds: number;
 }
 
 export async function startSegment(args: {
