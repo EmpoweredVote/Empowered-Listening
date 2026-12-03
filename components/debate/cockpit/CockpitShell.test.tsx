@@ -502,6 +502,22 @@ describe('CockpitShell', () => {
     expect(el.querySelector('[data-prep-label]')!.className).toContain('text-red-400');
   });
 
+  /**
+   * 🔴 The label guard, not the rule. `prepStanding` answers `bonus` the
+   * instant the prep pool is spent, whatever the balance, and it is right to
+   * — that is where the next second would come from, and three surfaces
+   * depend on the answer. But announcing `Bonus · Ada 0:00` names a pool at
+   * the moment it does not exist, on a readout that used to say `Prep`. The
+   * red stays: the prep has outrun its pool, which is a real thing to say.
+   */
+  it('does not announce a bonus pool that is not there', () => {
+    seedPrep({ startedAgoMs: 250_000, bonus: 0 });
+    const el = render('negative');
+    expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Prep · Ada');
+    expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('0:00');
+    expect(timerState(el)).toBe('expired');
+  });
+
   it('turns the whole page red, for everyone, once prep reaches the bonus', () => {
     // 250s in: ten seconds into the 60s bonus pool, so 50s of *that* pool is
     // left. The clock restarted at the pivot and is counting the second pool.

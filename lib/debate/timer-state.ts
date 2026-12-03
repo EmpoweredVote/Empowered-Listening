@@ -51,7 +51,16 @@ export function segmentTimerState({ remainingMs, totalMs, segmentStatus }: Segme
  * Prep spends the owner's 4-minute pool and then, with no stop in between,
  * their 60-second bonus pool. The pools stay whole on the server for the
  * duration of a prep (nothing is debited until it ends), so `elapsedMs` is
- * simply time since `prep_started_at` and the budget is `poolMs + bonusMs`.
+ * simply time since `prep_started_at`.
+ *
+ * 🔴 **`poolMs + bonusMs` is how long a prep can *last*, never a number any
+ * surface shows.** It is the floor the server's expiry works to; what the
+ * clocks display is the opposite rule — one pool at a time, the prep pool
+ * counting down to zero and then the bonus pool counting down in red, which
+ * is `prepStanding` in `lib/debate/prep-charge.ts`. Both pools are on this
+ * shape because `CockpitShell` builds it once and feeds it to both rules;
+ * `prepTimerState` itself reads only `elapsedMs` and `poolMs`, since the
+ * boundary *between* the pools is the whole of what it needs.
  */
 export interface PrepTimerInput {
   elapsedMs: number;

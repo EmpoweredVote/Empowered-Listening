@@ -5,7 +5,7 @@ import { useDebateStore } from '@/store/debateStore';
 import { useShallow } from 'zustand/react/shallow';
 import { LD_SEGMENTS, getSegmentBySequence, type LDSegmentType } from '@/lib/debate/segments';
 import { serverNow } from '@/lib/debate/clock';
-import { prepStanding } from '@/lib/debate/prep-charge';
+import { prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
 
 // Map segment type to abbreviation from the canonical LD_SEGMENTS list
 const SEGMENT_ABBREV: Record<LDSegmentType, string> = Object.fromEntries(
@@ -85,11 +85,19 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
     // clock goes red. Chris's call, 2026-12-03.
     const elapsedS = Math.max(0, (now - new Date(prepSegment.prep_started_at as string).getTime()) / 1000);
     const standing = prepStanding(elapsedS, owner?.prep_time_seconds ?? 0, owner?.bonus_time_seconds ?? 0);
-    const leftS = Math.max(0, Math.ceil(standing.remaining));
+    // 🔴 **Floored, like every other clock on every other surface.** This
+    // ceiled once, which put it a whole second ahead of the cockpit at the
+    // pivot: half a second into the bonus pool the debater read `0:59` and
+    // the audience read `1:00`. An observer is supposed to read what the
+    // debater reads, and that includes rounding the same way.
+    const leftS = Math.max(0, Math.floor(standing.remaining));
     const side = owner ? owner.role.charAt(0).toUpperCase() + owner.role.slice(1) : '';
     const who = owner ? `${owner.display_name} (${side})` : 'A debater';
     // A seat that cannot be read has no pools to pivot between; call it prep.
-    const pool = owner && standing.spending === 'bonus' ? 'bonus' : 'prep';
+    // `prepPoolNamed` is the same guard the cockpit's label uses, and it is
+    // on the word rather than on `prepStanding`.
+    const pool =
+      owner && prepPoolNamed(standing, owner.bonus_time_seconds) === 'bonus' ? 'bonus' : 'prep';
     prepNote = `${who} is using ${pool} time · ${Math.floor(leftS / 60)}:${String(leftS % 60).padStart(2, '0')} left`;
   }
 

@@ -9,7 +9,7 @@ import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
-import { prepStanding } from '@/lib/debate/prep-charge';
+import { prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
 import { useDebateStore } from '@/store/debateStore';
 
 /**
@@ -331,7 +331,14 @@ export function CockpitShell({
         segmentLabel={segmentLabel}
         clockMs={clockMs}
         prepMs={prepMs}
-        prepSpending={standing?.spending ?? null}
+        // 🔴 The word, not the standing. `prepStanding` is right to say
+        // `bonus` the instant the pool is spent — that is where the next
+        // second comes from — but a debater with no bonus left must not be
+        // told `Bonus · <name> 0:00`, a pool named at the moment it does not
+        // exist. `prepPoolNamed` guards the label and leaves the rule alone;
+        // the observer timeline uses the same guard. The red is untouched:
+        // the prep has outrun its pool, which is a real thing to say.
+        prepSpending={standing && prepInput ? prepPoolNamed(standing, prepInput.bonusMs) : null}
         prepOwner={prepSeat?.display_name ?? null}
         paused={segmentStatus === 'paused'}
         timerState={timerState}

@@ -93,3 +93,23 @@ export function prepStanding(elapsed: number, pool: number, bonus: number): Prep
   if (spent < havePool) return { spending: 'pool', remaining: havePool - spent };
   return { spending: 'bonus', remaining: Math.max(0, haveBonus - (spent - havePool)) };
 }
+
+/**
+ * Which pool a surface should *name*, given where the prep stands and the
+ * bonus pool it would pivot into.
+ *
+ * 🔴 **The guard is on the word, never on `prepStanding`.** That function is
+ * right to answer `bonus` the instant the prep pool is spent — that *is*
+ * where the next second comes from, and the rail, the cockpit clock and the
+ * observer timeline all depend on that answer. But a debater who has no bonus
+ * left would then be told `Bonus · Ada 0:00`: a pool announced at the moment
+ * it does not exist, on a surface that used to read `Prep`. The server's
+ * expiry ends such a prep on the same tick, so it is a flash rather than a
+ * state anyone sits in — and still worth not saying.
+ *
+ * One copy, for the same reason `prepStanding` is one copy: more than one
+ * surface says this word out loud, and they have to say the same one.
+ */
+export function prepPoolNamed(standing: PrepStanding, bonus: number): PrepPool {
+  return standing.spending === 'bonus' && Math.max(0, bonus) > 0 ? 'bonus' : 'pool';
+}

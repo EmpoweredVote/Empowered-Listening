@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { prepCharge, prepStanding } from './prep-charge';
+import { prepCharge, prepPoolNamed, prepStanding } from './prep-charge';
 
 /**
  * `prepCharge` is the contract `listening.charge_prep` implements. These cases
@@ -125,5 +125,31 @@ describe('prepStanding', () => {
       spending: 'bonus',
       remaining: 60_000,
     });
+  });
+});
+
+/**
+ * The word a surface says, which is not always the pool `prepStanding` names.
+ */
+describe('prepPoolNamed', () => {
+  it('says what the standing says whenever there is a bonus pool to pivot into', () => {
+    expect(prepPoolNamed({ spending: 'pool', remaining: 90 }, 60)).toBe('pool');
+    expect(prepPoolNamed({ spending: 'bonus', remaining: 40 }, 60)).toBe('bonus');
+  });
+
+  /**
+   * 🔴 A debater with a spent pool and no bonus left would otherwise be told
+   * `Bonus · Ada 0:00` — a pool announced at the moment it does not exist,
+   * where the surface used to read `Prep`. `prepStanding` is still right to
+   * say `bonus`: that *is* where the next second would come from, and three
+   * surfaces depend on that answer. The guard is on the word only.
+   */
+  it('keeps saying prep when there is no bonus pool to pivot into', () => {
+    expect(prepPoolNamed({ spending: 'bonus', remaining: 0 }, 0)).toBe('pool');
+  });
+
+  /** A negative balance is an empty one, the same clamp as everywhere here. */
+  it('treats a negative bonus as no bonus', () => {
+    expect(prepPoolNamed({ spending: 'bonus', remaining: 0 }, -5)).toBe('pool');
   });
 });
