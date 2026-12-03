@@ -88,7 +88,10 @@ function afterCX(input: {
   speakers?: DebateSpeakerRow[];
 }) {
   return gapPlan({
-    betweenSegments: input.betweenSegments ?? 'prep',
+    // `in`, not `??`: `null` and `undefined` are both settings this function
+    // must answer for — an unreadable debate row gives one or the other — so
+    // the default may only apply when the key is genuinely absent.
+    betweenSegments: 'betweenSegments' in input ? (input.betweenSegments as BetweenSegments) : 'prep',
     // `===  undefined`, not `??`: `null` is a status this function must answer
     // for — it is what the caller passes when the debate row could not be read
     // — and `??` would quietly replace it with the default.
@@ -151,6 +154,17 @@ describe('gapPlan', () => {
 
   it('waits under between_segments = "moderator"', () => {
     expect(afterCX({ betweenSegments: 'moderator' })).toEqual({ kind: 'wait' });
+  });
+
+  // 🔴 The column is NOT NULL with a CHECK, but the caller reads it off a row
+  // that may not be there, and the old `performSegmentEnd` tested
+  // `=== 'none'` for exactly this reason: an unreadable setting must leave the
+  // debate where it is, never advance it. Only the two settings that name an
+  // outcome produce one.
+  it.each([null, undefined, '', 'nonsense'])('waits when the setting is %s', (setting) => {
+    expect(afterCX({ betweenSegments: setting as unknown as BetweenSegments })).toEqual({
+      kind: 'wait',
+    });
   });
 
   // Review Focus 1 — a missing seat must not strand the debate

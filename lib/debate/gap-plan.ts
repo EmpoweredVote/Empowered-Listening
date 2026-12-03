@@ -60,7 +60,13 @@ export function gapPlan(input: GapPlanInput): GapPlan {
   const { betweenSegments, debateStatus, segments, speakers, endedSequenceOrder } = input;
 
   if (debateStatus !== 'live') return WAIT;
-  if (betweenSegments === 'moderator') return WAIT;
+
+  // 🔴 An allow-list, not a deny-list. `moderator` waits by design, and so
+  // does anything this function does not recognise: the caller reads the
+  // setting off a debate row that may not be there, and the branch this
+  // replaces tested `=== 'none'` for exactly that reason. A `!== 'prep'`
+  // fall-through would turn an unreadable setting into an auto-advance.
+  if (betweenSegments !== 'prep' && betweenSegments !== 'none') return WAIT;
 
   // Nothing starts over a running clock. A client End and the expiry timer can
   // both reach the caller, and the second must not start N+2 over a running
@@ -81,7 +87,7 @@ export function gapPlan(input: GapPlanInput): GapPlan {
     durationSeconds: next.allocated_seconds,
   };
 
-  if (betweenSegments !== 'prep') return start;
+  if (betweenSegments === 'none') return start;
 
   // 🔴 `prepWindow` answers null for a window with no owner *seat* as well as
   // for a segment with no prep window at all — the Affirmative Constructive,
