@@ -98,7 +98,7 @@ const asAff = { userId: AFF.user_id, viewerRole: 'affirmative' as const, isModer
 const asNeg = { userId: NEG.user_id, viewerRole: 'negative' as const, isModerator: false };
 
 /** Every slot of the decision empty — a real result, not an absence of one. */
-const NOTHING = { action: null, repeat: null, grantPrep: null, pause: null };
+const NOTHING = { action: null, repeat: null, pause: null };
 
 describe('advanceSlot', () => {
   it('offers the moderator the first segment before kickoff', () => {
@@ -382,114 +382,50 @@ describe('advanceSlot', () => {
  * The counters only ever grow, which is what keeps the key from recurring.
  */
 describe('advanceSlot prep', () => {
-  /** Between segments, nobody has claimed the window yet. */
+  /** Between segments. Under automatic prep, the server starts this one. */
   const between = segs({ 1: 'completed' });
   /** The same gap, with the negative's prep running on the upcoming row. */
   const prepping = patch(between, 'seg-2', {
     prep_started_at: '2026-12-02T10:30:00Z',
     prep_speaker_id: NEG.id,
   });
-  const IDLE_KEY = 'seg-2#prep#0:0#idle';
 
-  it('offers the window owner Take prep between segments', () => {
-    expect(advanceSlot(input({ ...asNeg, segments: between })).action).toEqual({
-      kind: 'take_prep',
-      segmentId: 'seg-2',
-      takeKey: IDLE_KEY,
-      // 🔴 The prep pool alone: 240, not 240 + 60. The two pools are never
-      // summed for display — the clock counts the pool down to zero, pivots,
-      // and counts the bonus down in red — so the button names what the press
-      // will start spending and how much of *that* pool is left.
-      label: 'Take prep 4:00',
-      busyLabel: 'Starting prep…',
-      spending: 'pool',
-    });
+  /**
+   * 🔴 **Prep is no longer claimed, so there is nothing to offer.** Chris,
+   * 2026-12-03: the prep just begins when the last segment ends. `Take prep`
+   * existed only because a debater had to ask for the gap, and a button that
+   * starts a clock the server has already started is a second way to spend the
+   * same pool.
+   */
+  it('offers the window owner nothing before their prep starts', () => {
+    expect(advanceSlot(input({ ...asNeg, segments: between })).action).toBeNull();
   });
 
-  /** What is left of the pool being spent, never the two added together. */
-  it('shows the owner what is left of the pool the press will spend', () => {
-    const spent = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: 95, bonus_time_seconds: 60 } : s,
-    );
-    const r = advanceSlot(input({ ...asNeg, segments: between, speakers: spent }));
-    expect(r.action?.label).toBe('Take prep 1:35');
-    expect(r.action?.spending).toBe('pool');
+  it('offers the window owner nothing however full their pools are', () => {
+    for (const pools of [
+      { prep_time_seconds: 240, bonus_time_seconds: 60 },
+      { prep_time_seconds: 95, bonus_time_seconds: 60 },
+      { prep_time_seconds: 0, bonus_time_seconds: 18 },
+      { prep_time_seconds: 0, bonus_time_seconds: 0 },
+    ]) {
+      const seats = speakers.map((s) => (s.id === NEG.id ? { ...s, ...pools } : s));
+      expect(
+        advanceSlot(input({ ...asNeg, segments: between, speakers: seats })).action,
+      ).toBeNull();
+    }
   });
 
   /**
-   * 🔴 **A debater with nothing left is offered nothing, and so is the
-   * moderator on their behalf.**
-   *
-   * `listening.start_prep` refuses an owner whose prep pool *and* bonus pool
-   * are both empty, with a message matching none of the prep route's 409
-   * patterns — so the press comes back 500 and the raw server text lands in
-   * the red line under the rail, in a live debate. §9: when both pools are
-   * empty the debate goes back to waiting for the moderator's Start.
+   * 🔴 **And nothing for the moderator to grant.** `Give prep to <name>`
+   * existed for one case: a seat created with `user_id NULL`, or a debater who
+   * had dropped, meaning nobody on any screen could start that prep. Automatic
+   * prep starts it without anybody, which *is* that repair.
    */
-  it('offers no prep once both of the owning seat pools are spent', () => {
-    const empty = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 0 } : s,
-    );
-    expect(
-      advanceSlot(input({ ...asNeg, segments: between, speakers: empty })).action,
-    ).toBeNull();
-    expect(advanceSlot(input({ segments: between, speakers: empty })).grantPrep).toBeNull();
-    // The moderator's own way forward is untouched.
-    expect(advanceSlot(input({ segments: between, speakers: empty })).action?.kind).toBe('start');
-  });
-
-  /**
-   * The other direction, and the one the old pool-only test got wrong: an
-   * empty prep pool is not an empty budget. Prep rolls straight through into
-   * the 60-second bonus pool — with the red treatment, so the cost is never
-   * silent — and `start_prep` allows it, so the control stays and says how
-   * much of it is left.
-   */
-  it('still offers prep on bonus time alone, and says how much', () => {
-    const onBonus = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 18 } : s,
-    );
-    const r = advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus }));
-    expect(r.action).toMatchObject({
-      kind: 'take_prep',
-      label: 'Take prep 0:18',
-      // 🔴 The pivot, before the press rather than after it: an empty pool
-      // means the very first second is bonus, so the button carries the cost
-      // instead of the clock breaking the news once it is too late.
-      spending: 'bonus',
-    });
-    expect(advanceSlot(input({ segments: between, speakers: onBonus })).grantPrep?.label).toBe(
-      'Give prep to Nina',
-    );
-  });
-
-  /**
-   * 🔴 The budget test gates *claiming* a prep, never *ending* one. A prep
-   * that outran both pools — the force-end timer is in-memory, gated and
-   * single-instance, so a prep can outlive a deploy — must still be endable
-   * from the page, or the debate is stranded with no way on but Repeat.
-   */
-  it("keeps I'm ready on a prep that has outrun both pools", () => {
-    const empty = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 0 } : s,
-    );
-    expect(
-      advanceSlot(input({ ...asNeg, segments: prepping, speakers: empty })).action?.kind,
-    ).toBe('ready');
-  });
-
-  /** A negative pool is an empty pool, never credit — the rule `prepCharge` keeps. */
-  it('treats a negative pool as empty rather than as credit against the other', () => {
-    const skewed = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: -30, bonus_time_seconds: 0 } : s,
-    );
-    expect(advanceSlot(input({ ...asNeg, segments: between, speakers: skewed })).action).toBeNull();
-    const onBonus = speakers.map(s =>
-      s.id === NEG.id ? { ...s, prep_time_seconds: -30, bonus_time_seconds: 20 } : s,
-    );
-    const skewedOnBonus = advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus }));
-    expect(skewedOnBonus.action?.label).toBe('Take prep 0:20');
-    expect(skewedOnBonus.action?.spending).toBe('bonus');
+  it('offers the moderator no grant, claimed seat or not', () => {
+    const unclaimed = speakers.map((s) => (s.id === NEG.id ? { ...s, user_id: null } : s));
+    expect(advanceSlot(input({ segments: between })).grantPrep).toBeUndefined();
+    expect(advanceSlot(input({ segments: between, speakers: unclaimed })).grantPrep).toBeUndefined();
+    expect(advanceSlot(input({ segments: prepping })).grantPrep).toBeUndefined();
   });
 
   /**
@@ -509,115 +445,83 @@ describe('advanceSlot prep', () => {
     });
   });
 
+  /**
+   * 🔴 The budget test is gone with the claim, and this is why it never
+   * guarded the end: a prep that outran both pools — the force-end timer is
+   * in-memory, gated and single-instance, so a prep can outlive a deploy —
+   * must still be endable from the page, or the debate is stranded with no way
+   * on but Repeat.
+   */
+  it("keeps I'm ready on a prep that has outrun both pools", () => {
+    const empty = speakers.map((s) =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 0 } : s,
+    );
+    expect(advanceSlot(input({ ...asNeg, segments: prepping, speakers: empty })).action?.kind).toBe(
+      'ready',
+    );
+  });
+
   it('offers a debater who is not the owner nothing', () => {
     expect(advanceSlot(input({ ...asAff, segments: between })).action).toBeNull();
-    expect(advanceSlot(input({ ...asAff, segments: between })).grantPrep).toBeNull();
     expect(advanceSlot(input({ ...asAff, segments: prepping })).action).toBeNull();
+  });
+
+  /**
+   * Seats are created with `user_id NULL` and claimed later, so the coming
+   * window can belong to nobody. An anonymous viewer must not inherit it —
+   * null never matches null.
+   */
+  it("does not hand an anonymous viewer somebody else's I'm ready", () => {
+    const unclaimed = speakers.map((s) => (s.id === NEG.id ? { ...s, user_id: null } : s));
+    const anonymous = { userId: null, viewerRole: 'negative' as const, isModerator: false };
+    expect(
+      advanceSlot(input({ ...anonymous, segments: prepping, speakers: unclaimed })).action,
+    ).toBeNull();
   });
 
   /**
    * The gavel does not move. The moderator's Start is available throughout,
    * and pressing it while prep runs ends the prep and starts the segment —
    * one call, the same one.
+   *
+   * 🔴 This matters more under automatic prep than it did under claimed prep.
+   * Every gap from AC onward now has a clock running, so a Start that could
+   * not cut prep would be a Start that never worked at all between segments.
    */
   it('keeps the moderator Start while a prep runs', () => {
-    const r = advanceSlot(input({ segments: prepping }));
-    expect(r.action).toEqual({
+    expect(advanceSlot(input({ segments: prepping })).action).toEqual({
       kind: 'start',
       segmentId: 'seg-2',
       takeKey: 'seg-2#null',
       label: 'Start CX',
       busyLabel: 'Starting…',
     });
-    // Nothing to grant: the owner has taken theirs.
-    expect(r.grantPrep).toBeNull();
   });
 
-  it('offers the moderator Give prep when the owner has not taken theirs', () => {
-    expect(advanceSlot(input({ segments: between })).grantPrep).toEqual({
-      segmentId: 'seg-2',
-      takeKey: IDLE_KEY,
-      label: 'Give prep to Nina',
-    });
+  it('keeps the moderator Start before a prep has started', () => {
+    expect(advanceSlot(input({ segments: between })).action?.kind).toBe('start');
   });
 
-  /**
-   * Review Focus 3: a debate set to `moderator` or `none` has no prep on any
-   * path, which starts with no control on any screen.
-   */
+  /** A debate set to `moderator` or `none` has no prep on any path. */
   it('offers no prep control when the setting is moderator or none', () => {
     for (const betweenSegments of ['moderator', 'none'] as const) {
       const asMod = advanceSlot(input({ betweenSegments, segments: between }));
-      expect(asMod.grantPrep).toBeNull();
       expect(asMod.action?.kind).toBe('start');
       expect(advanceSlot(input({ ...asNeg, betweenSegments, segments: between })).action).toBeNull();
-      expect(advanceSlot(input({ ...asNeg, betweenSegments, segments: prepping })).action).toBeNull();
+      expect(
+        advanceSlot(input({ ...asNeg, betweenSegments, segments: prepping })).action,
+      ).toBeNull();
     }
-  });
-
-  /**
-   * Review Focus 2. Seats are created with `user_id NULL` and claimed later,
-   * so the coming window can belong to nobody. An anonymous viewer must not
-   * inherit it — null never matches null — and the moderator's grant is then
-   * the only thing that can start that prep, which is why it exists.
-   */
-  it('offers the unclaimed owning seat nothing, and the moderator Give prep anyway', () => {
-    const unclaimed = speakers.map(s => (s.id === NEG.id ? { ...s, user_id: null } : s));
-    const anonymous = { userId: null, viewerRole: 'negative' as const, isModerator: false };
-    expect(
-      advanceSlot(input({ ...anonymous, segments: between, speakers: unclaimed })).action,
-    ).toBeNull();
-    expect(
-      advanceSlot(input({ ...asAff, segments: between, speakers: unclaimed })).action,
-    ).toBeNull();
-    expect(advanceSlot(input({ segments: between, speakers: unclaimed })).grantPrep).toEqual({
-      segmentId: 'seg-2',
-      takeKey: IDLE_KEY,
-      label: 'Give prep to Nina',
-    });
-  });
-
-  /**
-   * 🔴 **The take key must not recur**, and this is the cycle that would make
-   * it: a prep is force-ended by the server, which clears `prep_started_at`
-   * and returns the gap to the state it began in. Keyed on that column alone
-   * the key would read `…#idle` again — a value the state machine has already
-   * spent — and *Take prep* would be dead with no way back in the page. The
-   * counters are what make the third key new.
-   */
-  it('gives Take prep a new key after a prep is force-ended', () => {
-    const before = advanceSlot(input({ ...asNeg, segments: between })).action;
-    const during = advanceSlot(input({ ...asNeg, segments: prepping })).action;
-    // The force-end charges what it cost and clears the start.
-    const forceEnded = patch(between, 'seg-2', { prep_pool_seconds_used: 45 });
-    const after = advanceSlot(input({ ...asNeg, segments: forceEnded })).action;
-
-    expect(before?.kind).toBe('take_prep');
-    expect(during?.kind).toBe('ready');
-    expect(after?.kind).toBe('take_prep');
-    expect(during?.takeKey).not.toBe(before?.takeKey);
-    expect(after?.takeKey).not.toBe(before?.takeKey);
-
-    // The spill counter moves it too, for a prep that ran past the pool.
-    const spilled = patch(between, 'seg-2', {
-      prep_pool_seconds_used: 45,
-      prep_bonus_seconds_used: 12,
-    });
-    expect(advanceSlot(input({ ...asNeg, segments: spilled })).action?.takeKey).not.toBe(
-      after?.takeKey,
-    );
   });
 
   it('offers no prep while a segment is running', () => {
     const running = segs({ 1: 'completed', 2: 'active' });
     expect(advanceSlot(input({ ...asNeg, segments: running })).action?.kind).toBe('end');
-    expect(advanceSlot(input({ segments: running })).grantPrep).toBeNull();
   });
 
   it('offers no prep before the affirmative constructive, which nobody owns', () => {
     expect(advanceSlot(input({ ...asNeg, segments: segs() })).action).toBeNull();
     expect(advanceSlot(input({ ...asAff, segments: segs() })).action).toBeNull();
-    expect(advanceSlot(input({ segments: segs() })).grantPrep).toBeNull();
   });
 
   /**
@@ -628,9 +532,49 @@ describe('advanceSlot prep', () => {
    * makes this a state the page genuinely renders.
    */
   it('offers no prep on a cancelled debate that still has upcoming segments', () => {
-    const dead = { debateStatus: 'cancelled' as const, segments: between };
+    const dead = { debateStatus: 'cancelled' as const, segments: prepping };
     expect(advanceSlot(input({ ...asNeg, ...dead })).action).toBeNull();
-    expect(advanceSlot(input(dead)).grantPrep).toBeNull();
+  });
+
+  /**
+   * 🔴 **The take key must not recur**, and this is the cycle that would make
+   * it: a prep ends, which clears `prep_started_at` and returns the gap to the
+   * state it began in. Keyed on that column alone the key would read `…#idle`
+   * again — a value the state machine has already spent — and `I'm ready`
+   * would be dead with no way back in the page if a second prep ever ran on
+   * the same row. The counters are what make the later key new.
+   */
+  it("gives I'm ready a new key for each prep on the same segment", () => {
+    const first = advanceSlot(input({ ...asNeg, segments: prepping })).action;
+    // The prep ends: charged, cleared, and started again later on the same row.
+    const second = advanceSlot(
+      input({
+        ...asNeg,
+        segments: patch(between, 'seg-2', {
+          prep_pool_seconds_used: 45,
+          prep_started_at: '2026-12-02T10:40:00Z',
+          prep_speaker_id: NEG.id,
+        }),
+      }),
+    ).action;
+
+    expect(first?.kind).toBe('ready');
+    expect(second?.kind).toBe('ready');
+    expect(second?.takeKey).not.toBe(first?.takeKey);
+
+    // The spill counter moves it too, for a prep that ran past the pool.
+    const spilled = advanceSlot(
+      input({
+        ...asNeg,
+        segments: patch(between, 'seg-2', {
+          prep_pool_seconds_used: 45,
+          prep_bonus_seconds_used: 12,
+          prep_started_at: '2026-12-02T10:40:00Z',
+          prep_speaker_id: NEG.id,
+        }),
+      }),
+    ).action;
+    expect(spilled?.takeKey).not.toBe(second?.takeKey);
   });
 });
 
