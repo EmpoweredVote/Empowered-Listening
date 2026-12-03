@@ -47,14 +47,26 @@ function seedSegment(args: {
   id?: string;
   /** Prep's deadline, relative to now. Only meaningful with status 'paused'. */
   prepEndsInMs?: number;
+  /**
+   * `debate_segments.prep_speaker_id`. Defaults to the seat that is *not*
+   * holding the floor, because that is the normal case: the moderator offers
+   * a prep button per debater whatever segment is running, so prep usually
+   * belongs to the other debater. Seeding it equal to `speaker_id` makes the
+   * fixture unable to detect the confusion this column exists to end.
+   *
+   * Settable on its own, with no `prepEndsInMs`, to seed the stale owner that
+   * `start_segment`, `repeat_segment` and `end_segment` all leave behind.
+   */
+  prepSpeakerId?: string | null;
   /** What the segment clock was frozen at when prep began. */
   pausedRemainingSeconds?: number | null;
 }) {
+  const speakerId = args.speakerId === undefined ? AFFIRMATIVE.id : args.speakerId;
   const segment: DebateSegmentRow = {
     id: args.id ?? 'seg-1',
     debate_id: 'deb-1',
     segment_type: args.segmentType,
-    speaker_id: args.speakerId === undefined ? AFFIRMATIVE.id : args.speakerId,
+    speaker_id: speakerId,
     sequence_order: args.sequenceOrder,
     allocated_seconds: args.allocatedSeconds,
     bonus_seconds_used: 0,
@@ -65,6 +77,16 @@ function seedSegment(args: {
     prep_time_end_time:
       args.prepEndsInMs === undefined ? null : new Date(Date.now() + args.prepEndsInMs).toISOString(),
     paused_remaining_seconds: args.pausedRemainingSeconds ?? null,
+    // The server records whose prep is running (migration 20261203000622).
+    // The default is the opposite seat to the floor-holder — see above.
+    prep_speaker_id:
+      args.prepSpeakerId !== undefined
+        ? args.prepSpeakerId
+        : args.prepEndsInMs === undefined
+          ? null
+          : speakerId === AFFIRMATIVE.id
+            ? NEGATIVE.id
+            : AFFIRMATIVE.id,
   };
   useDebateStore.setState({
     debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1' },
@@ -83,14 +105,24 @@ function seedNoSegment() {
   });
 }
 
-function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmative') {
+/**
+ * `isModerator` is a separate argument on purpose: it is a strict seat match
+ * and `viewerRole` falls back to `'moderator'` when a seat cannot be read, so
+ * the two genuinely come apart and the shell must pass the one it is given.
+ */
+function render(
+  viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmative',
+  isModerator: boolean = viewerRole === 'moderator',
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
     root!.render(
       <CockpitShell
+        debateId="deb-1"
         viewerRole={viewerRole}
+        isModerator={isModerator}
         mySpeakerId={viewerRole === 'affirmative' ? AFFIRMATIVE.id : NEGATIVE.id}
         topic="Resolved: municipal broadband"
         stage={<div data-testid="stage">stage</div>}
@@ -102,8 +134,10 @@ function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmat
             <textarea data-testid="aside-field" defaultValue="half-typed" />
           </div>
         }
-        asideLabel="Notes"
-        controls={<button type="button">End segment</button>}
+        // The decision is `DebateRoom`'s — the shell only threads it to the
+        // header — so the empty one is what this file renders throughout.
+        slot={{ action: null, repeat: null }}
+        controls={<button type="button">End debate</button>}
       />,
     ),
   );
@@ -432,6 +466,94 @@ describe('CockpitShell', () => {
     const el = render('affirmative');
     expect(el.querySelector('[data-prep-clock]')).toBeNull();
     expect(el.querySelector('[data-segment-clock]')?.textContent).toContain('5:00');
+  });
+
+  /**
+   * 🔴 **The reader rule, at the one place it is derived.**
+   *
+   * Prep is running when the segment is `paused` with a `prep_time_end_time`.
+   * `prep_speaker_id` names *which seat*; it never decides *that* prep is
+   * running. The column is not self-clearing — `listening.start_segment`,
+   * `repeat_segment` and `end_segment` each take a segment out of prep and
+   * leave the owner behind — so a segment running perfectly normally carries a
+   * stale owner, and `prepRunning: prep_speaker_id != null` would put a
+   * phantom prep and an "End prep" button beside a live clock, with the other
+   * debater's start disabled for a prep nobody is taking.
+   *
+   * `PrepControls` takes the rule as a prop and its own tests pin that side.
+   * This is the half that derives it, and it is the half a mutation reaches.
+   */
+  it('reads a stale prep owner on a running segment as no prep at all', () => {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      endsInMs: 300_500,
+      // The segment is running; the column still names the seat that prepped
+      // before it started. The negative, not the floor-holder.
+      prepSpeakerId: NEGATIVE.id,
+    });
+    const el = render('moderator');
+
+    expect(el.querySelector('[data-prep-clock]')).toBeNull();
+    expect(el.querySelector('[data-prep-state]')).toBeNull();
+    const btns = Array.from(el.querySelectorAll<HTMLButtonElement>('button[data-prep-button]'));
+    expect(btns.map(b => b.getAttribute('data-prep-action'))).toEqual(['start', 'start']);
+    expect(btns.every(b => !b.disabled)).toBe(true);
+  });
+
+  /**
+   * The same rule from the other side, so a constant `false` is caught too: a
+   * `paused` segment with a `prep_time_end_time` *is* prep, and the seat it
+   * names is the one with the end control.
+   */
+  it('names the prepping seat while a segment is paused for prep', () => {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      endsInMs: -1_000,
+      status: 'paused',
+      // The affirmative holds the floor and the negative is the one prepping,
+      // which is the normal case — see the fixture's note.
+      prepEndsInMs: 125_500,
+      pausedRemainingSeconds: 200,
+    });
+    const el = render('moderator');
+
+    expect(el.querySelector('[data-prep-state]')?.textContent).toContain('Grace');
+    const neg = el.querySelector<HTMLButtonElement>(`button[data-prep-button="${NEGATIVE.id}"]`)!;
+    const aff = el.querySelector<HTMLButtonElement>(`button[data-prep-button="${AFFIRMATIVE.id}"]`)!;
+    expect(neg.getAttribute('data-prep-action')).toBe('end');
+    expect(neg.disabled).toBe(false);
+    expect(aff.getAttribute('data-prep-action')).toBe('start');
+    expect(aff.disabled).toBe(true);
+  });
+
+  /**
+   * 🔴 The prep buttons are participation, and `isModerator` is a strict seat
+   * match. `viewerRole` falls back to `'moderator'` when a seat cannot be
+   * read, so deriving the buttons from it would hand them to a viewer whose
+   * seat failed to resolve — the anti-goal Task 1 ruled on, one component out.
+   */
+  it('gates the prep buttons on the seat match, not on the viewerRole fallback', () => {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      endsInMs: 300_500,
+    });
+    // The fallback: labelled as the moderator, seated as nobody.
+    const unseated = render('moderator', false);
+    expect(unseated.querySelectorAll('button[data-prep-button]')).toHaveLength(0);
+    // And the state is still visible — observation is open, participation is gated.
+    expect(unseated.querySelector('[data-prep-controls]')).not.toBeNull();
+
+    act(() => root!.unmount());
+    container!.remove();
+
+    const seated = render('moderator', true);
+    expect(seated.querySelectorAll('button[data-prep-button]')).toHaveLength(2);
   });
 
   /** Review Focus 3: before the first segment starts there is nothing to fold. */

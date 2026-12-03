@@ -1,4 +1,6 @@
+import { AdvanceSlot, type AdvanceSlotProps } from './AdvanceSlot';
 import { BonusPools } from './BonusPools';
+import { PrepControls, type PrepControlsProps } from './PrepControls';
 import { SegmentRail } from './SegmentRail';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 import type { RailItem } from '@/lib/debate/segment-rail';
@@ -55,6 +57,25 @@ export interface CockpitHeaderProps {
    */
   prepMs: number | null;
   timerState: SegmentTimerState;
+  /**
+   * Everything the prep row needs beyond `pools`, which it shares with
+   * `BonusPools` so that a button and the pool it spends from are the same
+   * column of the same row. The moderator-only buttons live here, under the
+   * pools, rather than in a panel two clicks away from the clocks they move.
+   */
+  prep: Omit<PrepControlsProps, 'pools'>;
+  /**
+   * What the rail's advance control offers, decided by `advanceSlot` in
+   * `DebateRoom` — the only place that holds the viewer's identity, which the
+   * decision needs.
+   *
+   * 🔴 It sits at the right-hand end of the *rail* row, not beside the clock
+   * and not on the rail boxes themselves. The boxes are information and must
+   * stay unfocusable; the thing that moves the debate from one of them to the
+   * next belongs at the end of the row they make, where the debate is read
+   * left to right.
+   */
+  advance: AdvanceSlotProps;
 }
 
 export function CockpitHeader({
@@ -66,6 +87,8 @@ export function CockpitHeader({
   clockMs,
   prepMs,
   timerState,
+  prep,
+  advance,
 }: CockpitHeaderProps) {
   const overrun = clockMs !== null && clockMs < 0;
   const clock = clockMs === null ? '—' : overrun ? `+${formatMMSS(-clockMs)}` : formatMMSS(clockMs);
@@ -113,12 +136,19 @@ export function CockpitHeader({
         </div>
       </div>
 
-      <div className="mt-2">
-        <SegmentRail items={railItems} />
+      {/* The rail and, at its right-hand end, the one control that moves the
+          debate along it. `min-w-0` on the rail so the seven boxes give up
+          width before the slot does — the slot already reserves its own. */}
+      <div className="mt-2 flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <SegmentRail items={railItems} />
+        </div>
+        <AdvanceSlot {...advance} />
       </div>
 
       <div className="mt-2">
         <BonusPools pools={pools} mySpeakerId={mySpeakerId} />
+        <PrepControls pools={pools} {...prep} />
       </div>
     </header>
   );

@@ -18,6 +18,24 @@ export interface DebateSegmentRow {
   end_time: string | null;                   // from 02-01 migration
   prep_time_end_time: string | null;         // from 02-01 migration
   paused_remaining_seconds: number | null;   // from 02-01 migration
+  /**
+   * *Which seat* a prep clock belongs to. It never decides *that* prep is
+   * running.
+   *
+   * 🔴 **The reader rule is `status === 'paused' && prep_time_end_time !== null`.**
+   * Written by `listening.start_prep_time` and cleared by `end_prep_time`
+   * (migration 20261203000622), so it survives a moderator's reload — which
+   * the React state it replaces did not. But `start_segment`, `repeat_segment`
+   * and `end_segment` all take a segment *out* of prep without clearing the
+   * column, so a stale owner routinely sits on an `active` segment. A client
+   * that tested `prep_speaker_id != null` would render a phantom prep, with an
+   * "End prep" button beside a clock that is running.
+   *
+   * That staleness is a known gap, not a bug to patch here: clearing it in the
+   * other three RPCs is a production migration of its own. Read the pair above
+   * for whether prep is running, then read this for whose it is.
+   */
+  prep_speaker_id: string | null;
 }
 
 export interface DebateSpeakerRow {

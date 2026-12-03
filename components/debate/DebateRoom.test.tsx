@@ -127,6 +127,7 @@ function completedSegment(): DebateSegmentRow {
     end_time: new Date(Date.now() - 120_000).toISOString(),
     prep_time_end_time: null,
     paused_remaining_seconds: null,
+    prep_speaker_id: null,
   };
 }
 
@@ -141,6 +142,17 @@ function activeSegment(): DebateSegmentRow {
     actual_end: null,
     status: 'active',
     end_time: new Date(Date.now() + 200_000).toISOString(),
+  };
+}
+
+/** Segment 1, not yet run — what the moderator is offered `Start AC` against. */
+function upcomingSegment(): DebateSegmentRow {
+  return {
+    ...activeSegment(),
+    actual_start: null,
+    actual_end: null,
+    status: 'upcoming',
+    end_time: null,
   };
 }
 
@@ -256,7 +268,7 @@ describe('DebateRoom — the cockpit mounted', () => {
 
     // Review Focus 5. Nothing is endable and nothing looks as though it is:
     // the control is absent, not disabled.
-    expect(q(el, '[data-control="end-segment"]')).toBeNull();
+    expect(q(el, '[data-control="advance"]')).toBeNull();
 
     const stage = q(el, '[data-zone="stage"]');
     expect(stage!.querySelector('[data-waiting-room]')).toBeNull();
@@ -272,34 +284,111 @@ describe('DebateRoom — the cockpit mounted', () => {
   it('offers End to the seat whose segment is running, and not to the other one', () => {
     seed({ status: 'live', segments: [activeSegment()] });
     const mine = render({ speakerId: 'spk-aff' });
-    expect(q(mine, '[data-control="end-segment"]')).not.toBeNull();
+    const end = q(mine, '[data-control="advance"]');
+    expect(end).not.toBeNull();
+    expect(end!.getAttribute('data-action')).toBe('end');
+    expect(end!.textContent).toContain("I'm finished");
 
     act(() => root!.unmount());
     container!.remove();
 
-    // Same debate, same running segment, the other seat's account.
+    // Same debate, same running segment, the other seat's account. A debater
+    // who does not hold the floor is offered nothing: start is the
+    // moderator's, and this is not their segment to end.
     role.current = { ...role.current, userId: 'user-neg' };
     const theirs = render({ speakerId: 'spk-neg' });
-    expect(q(theirs, '[data-control="end-segment"]')).toBeNull();
+    expect(q(theirs, '[data-control="advance"]')).toBeNull();
     role.current = { ...role.current, userId: 'user-aff' };
   });
 
-  it("gives the moderator the run of show where a speaker's notes would be", () => {
+  /**
+   * The moderator's third zone was a tabbed panel — Run of show beside Notes —
+   * and the `N` shortcut therefore meant two different things depending on who
+   * was looking. The controls moved to the header and the footer, so the zone
+   * is the same notes panel for every seat and `N` means one thing.
+   */
+  it('gives the moderator a Notes panel and no tabs', () => {
     role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
     seed({ status: 'live', segments: [activeSegment()] });
     const el = render({ speakerId: 'spk-mod' });
 
-    const aside = q(el, '[data-zone-content="notes"]');
-    expect(aside!.querySelector('[data-run-of-show]')).not.toBeNull();
+    const aside = q(el, '[data-zone-content="notes"]')!;
+    expect(aside.querySelector('[aria-label="Add note"]')).not.toBeNull();
+    expect(aside.querySelector('[role="tablist"]')).toBeNull();
+    expect(aside.querySelector('[data-run-of-show]')).toBeNull();
+
     // The zone is labelled for what it holds, and so is the footer hint.
-    expect(q(el, '[data-zone="notes"]')!.getAttribute('aria-label')).toBe('Run of show');
-    expect(el.textContent).toContain('N run of show');
+    expect(q(el, '[data-zone="notes"]')!.getAttribute('aria-label')).toBe('Notes');
+    expect(el.textContent).toContain('N notes');
 
     // The moderator may end any active segment, so they get the control on
     // somebody else's speech — and it must not say "I'm finished" about it.
-    expect(q(el, '[data-control="end-segment"]')!.textContent).toContain('End segment');
-    expect(q(el, '[data-cockpit-controls]')!.textContent).not.toContain("I'm finished");
+    const advance = q(el, '[data-control="advance"]')!;
+    expect(advance.textContent).toContain('End segment');
+    expect(advance.textContent).not.toContain("I'm finished");
+
+    // 🔴 Repeat travels the same two components as the action and nothing
+    // else asserts it arrives: the shell's own test pins `repeat: null`
+    // throughout. A running segment is a repeatable one, and it is named for
+    // what it retakes.
+    const repeat = q(el, '[data-control="repeat"]');
+    expect(repeat).not.toBeNull();
+    expect(repeat!.textContent).toContain('Repeat AC');
     role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+  });
+
+  /**
+   * The advance control belongs at the right-hand end of the rail row, beside
+   * the seven segments it moves the debate through — not in the footer, where
+   * the speaker's End used to sit two feet of screen from the clock it stops.
+   */
+  it('puts the advance control in the header, not the footer', () => {
+    role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+    seed({ status: 'live', segments: [upcomingSegment()] });
+    const el = render({ speakerId: 'spk-mod' });
+
+    const header = el.querySelector('header')!;
+    const footer = el.querySelector('footer')!;
+    const slot = q(el, '[data-advance-slot]');
+    expect(slot).not.toBeNull();
+    expect(header.contains(slot!)).toBe(true);
+    expect(footer.querySelector('[data-advance-slot]')).toBeNull();
+
+    // Named for the segment it starts, off the canonical table.
+    const advance = q(el, '[data-control="advance"]')!;
+    expect(advance.getAttribute('data-action')).toBe('start');
+    expect(advance.textContent).toContain('Start AC');
+    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+  });
+
+  /**
+   * Ending a debate is what releases the egress, the Mux stream and the
+   * transcription worker, and it is the moderator's alone. `isModerator` is
+   * the strict seat match, so a viewer whose seat cannot be read — who falls
+   * back to the `moderator` *viewerRole* — is not offered it.
+   */
+  it('puts End debate in the footer for the moderator only', () => {
+    role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+    seed({ status: 'live', segments: [activeSegment()] });
+    const mod = render({ speakerId: 'spk-mod' });
+    const footer = mod.querySelector('footer')!;
+    expect(footer.querySelector('[data-end-debate]')).not.toBeNull();
+    expect(footer.querySelector('[data-end="cancelled"]')).not.toBeNull();
+
+    act(() => root!.unmount());
+    container!.remove();
+    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+
+    const speaker = render({ speakerId: 'spk-aff' });
+    expect(q(speaker, '[data-end-debate]')).toBeNull();
+
+    act(() => root!.unmount());
+    container!.remove();
+
+    // A seat that cannot be read: `viewerRole` falls back to 'moderator' and
+    // nothing recedes, but the debate is still not this person's to end.
+    const unknown = render({ speakerId: 'spk-nobody' });
+    expect(q(unknown, '[data-end-debate]')).toBeNull();
   });
 
   it('says a cancelled debate was cancelled, rather than waiting for participants', () => {

@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cockpit layout fixture</title>
+<!--
+  🔴 BOTH sheets, in the order Next serves them on /join/speaker/[debateId].
+  Tailwind first, @livekit/components-styles second — that ordering is the
+  whole of PR #155. `.lk-room-container { height: 100% }` is defined in the
+  LiveKit sheet and beats `h-screen`; a fixture carrying only Tailwind
+  reproduces nothing and would have cleared a page 13812px tall.
+
+  run.mjs stages these two files beside a copy of this fixture, lifted out of
+  .next/static/chunks in the order the build manifest lists them. Opening this
+  file straight from the repo gets you an unstyled page, on purpose — there is
+  no second, checked-in copy of the stylesheets to drift.
+-->
+<link rel="stylesheet" href="./tailwind.css">
+<link rel="stylesheet" href="./livekit.css">
+</head>
+<body class="bg-slate-950">
+
+<div id="root"></div>
+
+<!--
+  The measurements are written into #RESULT as JSON. run.mjs reads them back
+  out of --dump-dom; nothing here talks to the network or to a server.
+-->
+<pre id="RESULT" hidden></pre>
+
+<script>
+/* ------------------------------------------------------------------------ *
+ * The cockpit's DOM, by hand, matching what the components emit.
+ *
+ * Sources, and what each contributes:
+ *   components/debate/DebateRoom.tsx        the LiveKitRoom element + stage wrapper
+ *   components/debate/cockpit/CockpitShell.tsx   frame, three-column grid, footer
+ *   components/debate/cockpit/CockpitHeader.tsx  topic + clock, rail row, pools row
+ *   components/debate/cockpit/SegmentRail.tsx    the seven boxes
+ *   components/debate/cockpit/AdvanceSlot.tsx    the slot, Repeat, its error line
+ *   components/debate/cockpit/BonusPools.tsx     the two pools
+ *   components/debate/cockpit/PrepControls.tsx   the prep buttons, its error line
+ *   components/debate/cockpit/CockpitStage.tsx   featured tile over a row of two
+ *   components/debate/cockpit/EndDebateControl.tsx  the footer controls + status
+ *
+ * Copy classes from those files when they change. This is a hand-copy on
+ * purpose: rendering the real React tree would need a store, a LiveKit room,
+ * a token and a moderator role, and the states that stress the header most
+ * (prep running, Repeat beside the slot, an error beside both) are the
+ * hardest of all to stage.
+ * ------------------------------------------------------------------------ */
+
+const params = new URLSearchParams(location.search);
+/** moderator | prep | errors | ended | debater */
+const STATE = params.get('state') || 'moderator';
+const LINES = parseInt(params.get('lines') || '200', 10);
+/**
+ * Self-test: re-create the PR #155 defect by swapping the inline
+ * `height: 100dvh` for `h-screen`, which the LiveKit sheet overrides. A rig
+ * that cannot see this defect cannot clear the page either.
+ */
+const BROKEN = params.get('broken') === '1';
+
+const isModerator = STATE !== 'debater';
+const inPrep = STATE === 'prep';
+const withErrors = STATE === 'errors';
+const ended = STATE === 'ended';
+
+/* 🔴 Neutral labels throughout, never real-looking names, topics or quotes:
+   CLAUDE.md, 'Real data, current code'. Interface copy is fine, and the only
+   thing the layout cares about is that each string is long enough to make its
+   container truncate or wrap the way the real one does. */
+const TOPIC = 'Fixture topic line, long enough that the header has to truncate it';
+
+/* --- the rail ---------------------------------------------------------- */
+/* Abbreviations and allotments from lib/debate/segments.ts (LD_SEGMENTS). */
+const SEGMENTS = [
+  { abbr: 'AC',  name: 'Affirmative Constructive',  alloc: '6:00', side: 'affirmative' },
+  { abbr: 'CX',  name: 'Cross-Examination (Negative questions Affirmative)', alloc: '3:00', side: 'both' },
+  { abbr: 'NC',  name: 'Negative Constructive',     alloc: '7:00', side: 'negative' },
+  { abbr: 'CX',  name: 'Cross-Examination (Affirmative questions Negative)', alloc: '3:00', side: 'both' },
+  { abbr: '1AR', name: 'First Affirmative Rebuttal', alloc: '4:00', side: 'affirmative' },
+  { abbr: 'NR',  name: 'Negative Rebuttal',          alloc: '6:00', side: 'negative' },
+  { abbr: '2AR', name: 'Second Affirmative Rebuttal', alloc: '3:00', side: 'affirmative' },
+];
+/* Mid-debate: three done (one into bonus time), NC running, three upcoming. */
+const NOW_INDEX = 2;
+const ELAPSED = ['6:14', '3:00', null, null, null, null, null];
+const OVERRAN = [true, false, false, false, false, false, false];
+
+const NOW_TONE = {
+  affirmative: 'bg-blue-700 text-white',
+  negative: 'bg-violet-700 text-white',
+  both: 'bg-slate-600 text-white',
+};
+
+function railHtml() {
+  return SEGMENTS.map((s, i) => {
+    const phase = i < NOW_INDEX ? 'done' : i === NOW_INDEX ? 'now' : 'upcoming';
+    const elapsed = ELAPSED[i];
+    const label = [s.name, `${s.alloc} allotted`, elapsed && `ran ${elapsed}${OVERRAN[i] ? ', into bonus time' : ''}`]
+      .filter(Boolean).join(' — ');
+    const tone = phase === 'now'
+      ? `${NOW_TONE[s.side]} ring-2 ring-white`
+      : phase === 'done' ? 'bg-gray-800 text-gray-300' : 'bg-gray-900 text-gray-500';
+    return `
+      <li data-rail-box data-phase="${phase}"${phase === 'now' ? ' aria-current="step"' : ''}
+          aria-label="${label}" title="${label}"
+          class="flex-1 rounded px-3 py-2 text-center ${tone}">
+        <div data-rail-abbr class="text-sm font-semibold uppercase tracking-wide">${s.abbr}</div>
+        <div class="h-4 font-mono text-xs tabular-nums ${OVERRAN[i] ? 'font-bold text-red-300' : ''}">${elapsed ?? ' '}</div>
+      </li>`;
+  }).join('');
+}
+
+/* --- the clock --------------------------------------------------------- */
+function clockHtml() {
+  if (inPrep) {
+    return `
+      <span data-segment-clock class="font-mono text-xs tabular-nums text-slate-500"
+            title="Negative Constructive is paused with 4:51 left">Negative Constructive 4:51</span>
+      <span class="text-xs uppercase tracking-wide text-sky-300">Prep</span>
+      <span data-prep-clock class="font-mono text-4xl tabular-nums text-sky-300">3:12</span>`;
+  }
+  return `
+    <span class="text-xs uppercase tracking-wide text-slate-400">Negative Constructive</span>
+    <span data-segment-clock class="font-mono text-4xl tabular-nums text-slate-100">4:51</span>`;
+}
+
+/* --- the advance slot --------------------------------------------------- */
+/* Labels from lib/debate/advance-slot.ts: the moderator's end reads
+   "End segment", a debater's reads "I'm finished"; Repeat names its object. */
+function slotHtml() {
+  const primaryLabel = isModerator ? 'End segment' : "I'm finished";
+  const repeat = isModerator
+    ? `<button type="button" data-control="repeat"
+         class="rounded border border-slate-600 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-50">Repeat NC</button>`
+    : '';
+  const error = withErrors
+    ? `<p role="alert" data-slot-error class="text-xs font-medium text-red-400">Not authorized to end this segment</p>`
+    : '';
+  return `
+    <div data-advance-slot class="flex min-w-[9rem] shrink-0 flex-col items-end justify-center gap-1">
+      <div class="flex items-center gap-2">
+        <button type="button" data-control="advance" data-action="end"
+          class="rounded bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-50">${primaryLabel}</button>
+        ${repeat}
+      </div>
+      ${error}
+    </div>`;
+}
+
+/* --- the pools ---------------------------------------------------------- */
+const POOLS = [
+  { role: 'affirmative', name: 'Affirmative speaker', remaining: '1:00', percent: 100, mine: false },
+  { role: 'negative',    name: 'Negative speaker',    remaining: '0:41', percent: 68,  mine: true },
+];
+
+function poolsHtml() {
+  return POOLS.map((p, i) => {
+    /* The negative holds the floor, so its pool drains in the `errors` state —
+       the "using bonus time" line is the last ~14px the pools row can gain. */
+    const draining = withErrors && i === 1;
+    const tone = draining ? 'bg-red-800 text-white' : 'bg-gray-800 text-gray-100';
+    return `
+      <div data-pool-role="${p.role}"${p.mine ? ' data-mine="true"' : ''}${draining ? ' data-draining="true"' : ''}
+           class="flex-1 rounded px-3 py-2 ${tone} ${p.mine ? 'ring-2 ring-white' : ''}">
+        <div class="flex items-baseline justify-between gap-2">
+          <span class="truncate text-xs uppercase tracking-wide">${p.name}${p.mine ? '<span class="ml-1 font-semibold">(You)</span>' : ''}</span>
+          <span class="font-mono tabular-nums">${p.remaining}</span>
+        </div>
+        ${draining ? '<div class="text-[10px] uppercase tracking-wide">using bonus time</div>' : ''}
+        <div class="mt-1 h-1 w-full overflow-hidden rounded bg-white/20">
+          <div class="h-full bg-current" style="width: ${p.percent}%"></div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+/* --- the prep row ------------------------------------------------------- */
+function prepHtml() {
+  const seats = POOLS.map((p, i) => {
+    /* During prep it belongs to the negative: that seat's button flips to
+       "End prep" while the rail slot still reads "End segment". */
+    const owner = inPrep && i === 1;
+    const state = owner
+      ? `<span data-prep-state="owned" class="truncate text-[10px] uppercase tracking-wide text-sky-300">Prep · ${p.name}</span>`
+      : '';
+    const button = isModerator
+      ? `<button type="button" data-prep-button="${p.role}" data-prep-action="${owner ? 'end' : 'start'}"
+           aria-label="${owner ? 'End' : 'Start'} prep for ${p.name}"
+           ${!owner && inPrep ? 'disabled' : ''}
+           class="ml-auto shrink-0 rounded border border-slate-600 px-2 py-0.5 text-xs text-slate-200 hover:bg-slate-800 disabled:opacity-50">${owner ? 'End prep' : 'Start prep 4:00'}</button>`
+      : '';
+    return `<div data-prep-seat="${p.role}" class="flex min-w-0 flex-1 items-center gap-2">${state}${button}</div>`;
+  }).join('');
+  const error = withErrors
+    ? `<p role="alert" data-prep-error class="min-w-0 shrink truncate text-xs font-medium text-red-400">Prep can only start during an active segment</p>`
+    : '';
+  return `<div data-prep-controls class="mt-1 flex h-7 items-center gap-3">${seats}${error}</div>`;
+}
+
+/* --- the stage ---------------------------------------------------------- */
+/* Three seats, featured over a row of two — the tallest arrangement
+   CockpitStage produces (minmax(0,2fr) over minmax(0,1fr)). */
+function tileHtml(name, featured) {
+  return `
+    <div data-seat-id="${name}"${featured ? ' data-featured="true"' : ''} class="min-h-0 min-w-0">
+      <div class="relative m-auto aspect-video max-h-full max-w-full overflow-hidden rounded-lg">
+        <div class="relative h-full min-h-0 w-full overflow-hidden rounded-lg bg-slate-900">
+          <div class="flex h-full items-center justify-center text-sm text-slate-400">Waiting…</div>
+          <div class="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 text-sm text-white">${name}</div>
+          <div class="absolute bottom-2 right-2 flex items-center gap-1">
+            <button class="flex items-center rounded-full px-2 py-1.5 text-white bg-slate-700">Mic</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function stageHtml() {
+  return `
+    <section tabindex="0" data-zone="stage" aria-label="Video"
+      class="min-w-0 overflow-y-auto overflow-x-hidden bg-black focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+      <div class="grid h-full min-h-0 gap-2 p-2" style="grid-template-rows: minmax(0, 1fr)">
+        <div data-stage data-visible-count="3" data-featured-seat="Negative speaker" class="grid h-full min-h-0 gap-2"
+             style="grid-template-rows: minmax(0, 1fr)">
+          <div data-stage-rows class="grid min-h-0 gap-2" style="grid-template-rows: minmax(0, 2fr) minmax(0, 1fr)">
+            ${tileHtml('Negative speaker', true)}
+            <div class="grid min-h-0 gap-2" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+              ${tileHtml('Affirmative speaker', false)}
+              ${tileHtml('Moderator', false)}
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>`;
+}
+
+/* --- the two foldable zones --------------------------------------------- */
+function zoneHtml(name, label, body) {
+  return `
+    <section tabindex="0" data-zone="${name}" data-collapsed="false" aria-label="${label}"
+      class="flex min-w-0 flex-col overflow-hidden border-l border-slate-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 px-2 py-1">
+        <span class="truncate text-xs uppercase tracking-wide text-slate-400">${label}</span>
+        <button type="button" data-zone-toggle="${name}" aria-expanded="true" class="rounded px-1 text-slate-400">›</button>
+      </div>
+      <div data-zone-content="${name}" class="min-h-0 flex-1 overflow-hidden">${body}</div>
+    </section>`;
+}
+
+const transcriptBody = `
+  <div class="relative h-full flex flex-col">
+    <div class="shrink-0 flex justify-end border-b border-slate-800 px-3 py-1.5">
+      <button class="rounded-full px-2.5 py-1 text-xs bg-slate-900 text-slate-500">Hide moderator</button>
+    </div>
+    <div id="transcript-scroller" class="flex-1 overflow-y-auto min-h-0"></div>
+  </div>`;
+
+const notesBody = `
+  <div class="flex flex-col h-full bg-slate-950 text-slate-100">
+    <div class="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800">
+      <h2 class="text-sm font-semibold text-slate-200">Notes</h2>
+      <div class="flex items-center gap-1">
+        <button class="text-xs px-2 py-1 rounded bg-slate-700 text-slate-200">Export</button>
+      </div>
+    </div>
+    <div id="notes-scroller" class="flex-1 overflow-y-auto px-3 py-2 space-y-2 min-h-0"></div>
+    <div class="shrink-0">
+      <div class="px-3 py-3 border-t border-slate-800 text-sm text-slate-400 text-center">Notes open when a segment is running</div>
+    </div>
+  </div>`;
+
+/* --- the footer --------------------------------------------------------- */
+function endDebateHtml() {
+  if (!isModerator) return '';
+  const status = ended
+    ? `<p role="status" aria-live="polite" data-end-status class="min-w-0 truncate text-xs text-emerald-400">Debate ended. Video stream, recording and transcription released.</p>`
+    : '';
+  return `
+    <div data-end-debate class="flex items-center gap-2">
+      <button type="button" data-end="completed" ${ended ? 'disabled' : ''}
+        class="shrink-0 rounded bg-slate-700 px-3 py-1 text-xs text-white hover:bg-slate-600 disabled:opacity-50">Finish debate</button>
+      <button type="button" data-end="cancelled" ${ended ? 'disabled' : ''}
+        class="shrink-0 rounded border border-red-500 px-3 py-1 text-xs text-red-400 hover:bg-red-950 disabled:opacity-50">Cancel debate</button>
+      ${status}
+    </div>`;
+}
+
+/* --- assembly ----------------------------------------------------------- */
+/* 🔴 The inline height is the PR #155 fix. `?broken=1` swaps it for
+   `h-screen`, which the LiveKit sheet's `.lk-room-container { height: 100% }`
+   overrides — that is the self-test. */
+const roomAttrs = BROKEN
+  ? 'class="lk-room-container h-screen bg-slate-950"'
+  : 'class="lk-room-container bg-slate-950" style="height: 100dvh"';
+
+document.getElementById('root').innerHTML = `
+<div ${roomAttrs} data-lk-theme="default">
+  <div data-timer-state="normal" class="relative flex h-full min-h-0 flex-col border-4 bg-slate-950 text-slate-100 border-slate-800">
+    <header data-cockpit-header class="shrink-0 border-b border-slate-800 bg-slate-950 px-4 py-2">
+      <div class="flex items-baseline justify-between gap-4">
+        <h1 class="truncate text-sm font-semibold text-slate-200">${TOPIC}</h1>
+        <div class="flex shrink-0 items-baseline gap-3">${clockHtml()}</div>
+      </div>
+      <div class="mt-2 flex items-center gap-3">
+        <div class="min-w-0 flex-1"><ol data-rail class="flex gap-2">${railHtml()}</ol></div>
+        ${slotHtml()}
+      </div>
+      <div class="mt-2">
+        <div data-pools class="flex gap-3">${poolsHtml()}</div>
+        ${prepHtml()}
+      </div>
+    </header>
+
+    <div class="grid min-h-0 flex-1" style="grid-template-columns: minmax(20rem, 1fr) minmax(18rem, 26rem) minmax(16rem, 24rem)">
+      ${stageHtml()}
+      ${zoneHtml('transcript', 'Transcript', transcriptBody)}
+      ${zoneHtml('notes', 'Notes', notesBody)}
+    </div>
+
+    <footer data-cockpit-footer class="flex shrink-0 items-center justify-between gap-4 border-t border-slate-800 px-4 py-2">
+      <div class="flex items-center gap-2">${endDebateHtml()}</div>
+      <div class="text-xs text-slate-500">Shortcuts: V video · T transcript · N notes</div>
+    </footer>
+  </div>
+</div>`;
+
+/* --- content that grows: 200 transcript lines + some notes -------------- */
+const SPEAKERS = ['Affirmative speaker', 'Negative speaker', 'Moderator'];
+const scroller = document.getElementById('transcript-scroller');
+for (let i = 0; i < LINES; i++) {
+  const entry = document.createElement('div');
+  entry.className = 'px-3 py-2 space-y-0.5';
+  entry.innerHTML =
+    `<div class="text-xs font-medium text-blue-400">${SPEAKERS[i % 3]} · ${Math.floor(i / 6)}:${String((i * 9) % 60).padStart(2, '0')}</div>` +
+    `<p class="text-sm text-slate-100 leading-snug">Transcript line ${i + 1} — filler text standing in for an utterance, long enough to wrap to three lines in the panel at both measured widths.</p>`;
+  scroller.appendChild(entry);
+}
+const notes = document.getElementById('notes-scroller');
+for (let i = 0; i < 20; i++) {
+  const n = document.createElement('p');
+  n.className = 'px-1 py-2 text-xs text-slate-300';
+  n.textContent = `Note ${i + 1} — filler text standing in for a note.`;
+  notes.appendChild(n);
+}
+
+/* --- measure ------------------------------------------------------------ */
+function overflows(el) {
+  return el ? el.scrollHeight > el.clientHeight + 1 : null;
+}
+function clipped(el) {
+  return el ? el.scrollWidth > el.clientWidth + 1 : null;
+}
+function box(el) {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  const px = n => Math.round(n * 10) / 10;
+  return { width: px(r.width), height: px(r.height), top: px(r.top), right: px(r.right) };
+}
+
+function measure() {
+  const de = document.documentElement;
+  const footer = document.querySelector('[data-cockpit-footer]');
+  const header = document.querySelector('[data-cockpit-header]');
+  const stage = document.querySelector('[data-zone="stage"]');
+  const railBoxes = [...document.querySelectorAll('[data-rail-box]')];
+  const slot = document.querySelector('[data-advance-slot]');
+  const endStatus = document.querySelector('[data-end-status]');
+  const fr = footer.getBoundingClientRect();
+
+  const out = {
+    state: STATE,
+    broken: BROKEN,
+    lines: LINES,
+    viewport: { width: window.innerWidth, height: window.innerHeight },
+
+    docScrollHeight: de.scrollHeight,
+    bodyScrollHeight: document.body.scrollHeight,
+    PAGE_SCROLLS: de.scrollHeight > window.innerHeight + 1,
+
+    headerHeight: box(header).height,
+    footerHeight: box(footer).height,
+    footerBottom: Math.round(fr.bottom),
+    FOOTER_OFFSCREEN: fr.bottom > window.innerHeight + 1,
+
+    stage: {
+      ...box(stage),
+      scrollHeight: stage.scrollHeight,
+      clientHeight: stage.clientHeight,
+      OVERFLOWS: overflows(stage),
+    },
+
+    rail: {
+      boxWidths: railBoxes.map(b => Math.round(b.getBoundingClientRect().width * 10) / 10),
+      abbreviationClipped: railBoxes.map(b => clipped(b.querySelector('[data-rail-abbr]'))),
+      abbreviations: railBoxes.map(b => b.querySelector('[data-rail-abbr]').textContent),
+    },
+    advanceSlotWidth: slot ? box(slot).width : null,
+
+    endStatus: endStatus
+      ? {
+          text: endStatus.textContent,
+          ...box(endStatus),
+          scrollWidth: endStatus.scrollWidth,
+          clientWidth: endStatus.clientWidth,
+          TRUNCATED: clipped(endStatus),
+        }
+      : null,
+
+    /* The footer is `justify-between`: End debate on the left, the shortcut
+       hint on the right. Neither is `shrink-0`, so this is where to look if
+       the status line is ever reported as truncating. */
+    footerLeftWidth: box(document.querySelector('[data-cockpit-footer] > div')).width,
+    footerHintWidth: box(document.querySelector('[data-cockpit-footer] > div:last-child')).width,
+    footerContentWidth: document.querySelector('[data-cockpit-footer]').clientWidth,
+
+    prepRowButtons: [...document.querySelectorAll('[data-prep-button]')].map(b => ({
+      seat: b.getAttribute('data-prep-button'),
+      action: b.getAttribute('data-prep-action'),
+      label: b.textContent.trim(),
+      ...box(b),
+    })),
+    /* The prep state puts "End segment" in the rail slot and "End prep" in the
+       pools row at the same moment. Their boxes say how far apart, and how
+       nearly aligned, the two actually are. */
+    advanceButton: (() => {
+      const b = document.querySelector('[data-control="advance"]');
+      return b ? { label: b.textContent.trim(), ...box(b) } : null;
+    })(),
+
+    transcriptScrolls: overflows(document.getElementById('transcript-scroller')),
+  };
+
+  // Stays `hidden` (display: none) so it cannot change the layout it reports.
+  document.getElementById('RESULT').textContent = JSON.stringify(out);
+  document.documentElement.setAttribute('data-measured', '1');
+}
+
+/* Two frames: the first lays out, the second measures a settled page. */
+requestAnimationFrame(() => requestAnimationFrame(measure));
+</script>
+</body>
+</html>
