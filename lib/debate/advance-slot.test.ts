@@ -396,17 +396,91 @@ describe('advanceSlot prep', () => {
       kind: 'take_prep',
       segmentId: 'seg-2',
       takeKey: IDLE_KEY,
-      label: 'Take prep 4:00',
+      // 🔴 Pool *plus* bonus: 240 + 60. The prep clock counts the two down as
+      // one continuous number, and the press can spend both, so the button
+      // has to say what it can actually spend.
+      label: 'Take prep 5:00',
       busyLabel: 'Starting prep…',
     });
   });
 
-  /** The pool is what is left of it, so a debater can see what they are spending. */
-  it('shows the owner what is left of their pool', () => {
-    const spent = speakers.map(s => (s.id === NEG.id ? { ...s, prep_time_seconds: 95 } : s));
-    expect(advanceSlot(input({ ...asNeg, segments: between, speakers: spent })).action?.label).toBe(
-      'Take prep 1:35',
+  /** Both pools, as one number, so a debater can see what they are spending. */
+  it('shows the owner the whole budget a press can spend', () => {
+    const spent = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: 95, bonus_time_seconds: 60 } : s,
     );
+    expect(advanceSlot(input({ ...asNeg, segments: between, speakers: spent })).action?.label).toBe(
+      'Take prep 2:35',
+    );
+  });
+
+  /**
+   * 🔴 **A debater with nothing left is offered nothing, and so is the
+   * moderator on their behalf.**
+   *
+   * `listening.start_prep` refuses an owner whose prep pool *and* bonus pool
+   * are both empty, with a message matching none of the prep route's 409
+   * patterns — so the press comes back 500 and the raw server text lands in
+   * the red line under the rail, in a live debate. §9: when both pools are
+   * empty the debate goes back to waiting for the moderator's Start.
+   */
+  it('offers no prep once both of the owning seat pools are spent', () => {
+    const empty = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 0 } : s,
+    );
+    expect(
+      advanceSlot(input({ ...asNeg, segments: between, speakers: empty })).action,
+    ).toBeNull();
+    expect(advanceSlot(input({ segments: between, speakers: empty })).grantPrep).toBeNull();
+    // The moderator's own way forward is untouched.
+    expect(advanceSlot(input({ segments: between, speakers: empty })).action?.kind).toBe('start');
+  });
+
+  /**
+   * The other direction, and the one the old pool-only test got wrong: an
+   * empty prep pool is not an empty budget. Prep rolls straight through into
+   * the 60-second bonus pool — with the red treatment, so the cost is never
+   * silent — and `start_prep` allows it, so the control stays and says how
+   * much of it is left.
+   */
+  it('still offers prep on bonus time alone, and says how much', () => {
+    const onBonus = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 18 } : s,
+    );
+    const r = advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus }));
+    expect(r.action).toMatchObject({ kind: 'take_prep', label: 'Take prep 0:18' });
+    expect(advanceSlot(input({ segments: between, speakers: onBonus })).grantPrep?.label).toBe(
+      'Give prep to Nina',
+    );
+  });
+
+  /**
+   * 🔴 The budget test gates *claiming* a prep, never *ending* one. A prep
+   * that outran both pools — the force-end timer is in-memory, gated and
+   * single-instance, so a prep can outlive a deploy — must still be endable
+   * from the page, or the debate is stranded with no way on but Repeat.
+   */
+  it("keeps I'm ready on a prep that has outrun both pools", () => {
+    const empty = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: 0, bonus_time_seconds: 0 } : s,
+    );
+    expect(
+      advanceSlot(input({ ...asNeg, segments: prepping, speakers: empty })).action?.kind,
+    ).toBe('ready');
+  });
+
+  /** A negative pool is an empty pool, never credit — the rule `prepCharge` keeps. */
+  it('treats a negative pool as empty rather than as credit against the other', () => {
+    const skewed = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: -30, bonus_time_seconds: 0 } : s,
+    );
+    expect(advanceSlot(input({ ...asNeg, segments: between, speakers: skewed })).action).toBeNull();
+    const onBonus = speakers.map(s =>
+      s.id === NEG.id ? { ...s, prep_time_seconds: -30, bonus_time_seconds: 20 } : s,
+    );
+    expect(
+      advanceSlot(input({ ...asNeg, segments: between, speakers: onBonus })).action?.label,
+    ).toBe('Take prep 0:20');
   });
 
   /**

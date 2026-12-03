@@ -156,10 +156,32 @@ function pauseKeyFor(segment: DebateSegmentRow): string {
   return `${segment.id}#${segment.status}#${segment.end_time}`;
 }
 
-/** A pool as a debater reads it: `4:00`. Floored at zero; an empty pool is empty. */
-function formatPool(seconds: number): string {
+/** A budget as a debater reads it: `5:00`. Floored at zero. */
+function formatBudget(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
   return `${Math.floor(total / 60)}:${(total % 60).toString().padStart(2, '0')}`;
+}
+
+/**
+ * What a prep press can actually spend: the 4-minute prep pool first, then the
+ * 60-second bonus pool once that empties.
+ *
+ * 🔴 **Pool alone is the wrong test in both directions**, and this is the one
+ * `listening.start_prep` makes. It refuses only when *both* are empty — "That
+ * speaker has no prep time and no bonus time left", a message matching none of
+ * the prep route's 409 patterns, so the press comes back 500 and the raw
+ * server text lands in the red line under the rail, in a live debate. And a
+ * debater whose pool is spent but whose bonus is not may legitimately take
+ * prep: the clock rolls straight through into bonus with the red treatment, so
+ * the cost is loud rather than silent. Offering `Take prep 0:00` to the second
+ * and a working button to neither is the wrong answer twice.
+ *
+ * Each pool is floored on its own, never summed first: a negative pool is an
+ * empty pool, never credit against the other. That is `prepCharge`'s rule, and
+ * the two have to agree about what "empty" means.
+ */
+function prepBudgetOf(seat: DebateSpeakerRow | null): number {
+  return Math.max(0, seat?.prep_time_seconds ?? 0) + Math.max(0, seat?.bonus_time_seconds ?? 0);
 }
 
 export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
@@ -180,6 +202,11 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
     const prepSegment = window ? ordered.find((s) => s.id === window.segmentId) ?? null : null;
     const prepRunning = prepSegment?.prep_started_at != null;
     const prepSeat = window ? speakers.find((s) => s.id === window.ownerSpeakerId) ?? null : null;
+    // 🔴 Gates *claiming* a prep, never *ending* one. A prep that outran both
+    // pools — the force-end timer is in memory, gated and single-instance, so
+    // a prep can outlive a deploy — must still be endable from the page, or
+    // the debate is stranded with no way on but Repeat, which costs the take.
+    const prepBudget = prepBudgetOf(prepSeat);
 
     if (running) {
       // 🔴 Two rules, because there are two authorities — and the second is
@@ -256,7 +283,9 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           busyLabel: 'Starting…',
         };
       }
-      if (window && prepSegment && !prepRunning) {
+      // The same budget test as the owner's own control: a grant reaches the
+      // same RPC and earns the same refusal, so it must not be offered either.
+      if (window && prepSegment && !prepRunning && prepBudget > 0) {
         grantPrep = {
           segmentId: prepSegment.id,
           takeKey: prepKeyFor(prepSegment),
@@ -268,22 +297,30 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
       // `user_id = NULL` and an anonymous viewer carries `userId = null`; the
       // explicit non-null test is what keeps a plain `===` from handing that
       // visitor somebody else's prep.
-      action = prepRunning
-        ? {
-            kind: 'ready',
-            segmentId: prepSegment.id,
-            takeKey: prepKeyFor(prepSegment),
-            label: "I'm ready",
-            // It starts the segment, so it says what Start says.
-            busyLabel: 'Starting…',
-          }
-        : {
-            kind: 'take_prep',
-            segmentId: prepSegment.id,
-            takeKey: prepKeyFor(prepSegment),
-            label: `Take prep ${formatPool(prepSeat?.prep_time_seconds ?? 0)}`,
-            busyLabel: 'Starting prep…',
-          };
+      if (prepRunning) {
+        action = {
+          kind: 'ready',
+          segmentId: prepSegment.id,
+          takeKey: prepKeyFor(prepSegment),
+          label: "I'm ready",
+          // It starts the segment, so it says what Start says.
+          busyLabel: 'Starting…',
+        };
+      } else if (prepBudget > 0) {
+        // 🔴 One number, and it is the true one: what the press can spend,
+        // which is also what the prep clock counts down. A debater with 18
+        // bonus seconds and no pool is offered `Take prep 0:18`, not a button
+        // reading `0:00` whose press would have worked.
+        action = {
+          kind: 'take_prep',
+          segmentId: prepSegment.id,
+          takeKey: prepKeyFor(prepSegment),
+          label: `Take prep ${formatBudget(prepBudget)}`,
+          busyLabel: 'Starting prep…',
+        };
+      }
+      // Nothing left in either pool: the debate goes back to waiting for the
+      // moderator's Start, which §9 is explicit about.
     }
   }
 
