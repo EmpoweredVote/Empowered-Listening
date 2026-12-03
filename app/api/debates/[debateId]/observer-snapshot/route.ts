@@ -36,7 +36,8 @@ export async function GET(
     pool.query(
       `SELECT id, debate_id, segment_type, speaker_id, sequence_order, allocated_seconds,
               bonus_seconds_used, actual_start, actual_end, status,
-              end_time, prep_time_end_time, paused_remaining_seconds
+              end_time, prep_time_end_time, paused_remaining_seconds,
+              prep_speaker_id
        FROM listening.debate_segments
        WHERE debate_id = $1
        ORDER BY sequence_order`,

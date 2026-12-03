@@ -30,6 +30,13 @@ const NAMED_BY_CALLER = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 // the RPC's half is pinned by resolving the debit's target out of the function
 // body that will be applied. Together they say: the id the caller names cannot
 // move a pool the segment did not nominate.
+//
+// 🔴 This pins what the migration *file* says, not what the database does. A
+// body applied by hand, or a file edited after its apply, would pass here and
+// still be wrong in production; the filename-follows-the-apply rule in
+// CLAUDE.md is what keeps the two in step. The database-side checks — `proacl`
+// on both functions and `pg_proc.prosrc` read back — belong to the apply, and
+// are recorded in the task report.
 // ---------------------------------------------------------------------------
 
 const MIGRATIONS = path.resolve(__dirname, '../../supabase/migrations');
@@ -39,7 +46,17 @@ function definitionOf(fn: string): RegExp {
   return new RegExp(`CREATE\\s+(OR\\s+REPLACE\\s+)?FUNCTION\\s+listening\\.${fn}\\s*\\(`, 'gi');
 }
 
-/** The newest migration file that defines `fn`. */
+/**
+ * The newest migration file that defines `fn`.
+ *
+ * 🔴 Caveat: this takes lexicographic filename order for apply order. CLAUDE.md
+ * says that is not universally true here — three older `listening` migrations
+ * carry round-number versions that do not match what is deployed. It holds for
+ * the files that define these two functions, all of which are stamped
+ * timestamps, and it would break if a round-numbered file were ever added that
+ * redefined them. The other half of that caveat is below: this test reads the
+ * repo, not the database.
+ */
 function definingFile(fn: string): string {
   const defining = readdirSync(MIGRATIONS)
     .filter((f) => f.endsWith('.sql'))
@@ -97,14 +114,47 @@ function resolveId(expr: string, env: Record<string, string | null>, body: strin
   throw new Error(`end_prep_time debits "${e}", which this test cannot resolve to a speaker id`);
 }
 
-/** Which `debate_speakers` row the deployed `end_prep_time` decrements. */
+/** The debit the function performs against the speaker's prep pool. */
+const DEBIT = /UPDATE\s+listening\.debate_speakers\s+SET\s+prep_time_seconds[\s\S]*?WHERE\s+id\s*=\s*([^;]+);/i;
+
+/** A bare plpgsql identifier, as opposed to an inline expression. */
+const IDENTIFIER = /^[a-z_][a-z0-9_]*$/i;
+
+function debit(body: string): { target: string; at: number } {
+  const match = DEBIT.exec(body);
+  if (!match) throw new Error('end_prep_time no longer has a prep_time_seconds debit');
+  return { target: match[1].trim(), at: match.index };
+}
+
+/** Where the body nulls the column, or -1. */
+function clearsOwnerAt(body: string): number {
+  return body.search(/prep_speaker_id\s*=\s*NULL/i);
+}
+
+/** Where the debit's target gets its value: its `:=`, or the debit itself if inline. */
+function ownerReadAt(body: string): number {
+  const { target, at } = debit(body);
+  if (!IDENTIFIER.test(target)) return at;
+  const assigned = new RegExp(`\\b${target}\\s*:=`).exec(body);
+  return assigned ? assigned.index : at;
+}
+
+/**
+ * Which `debate_speakers` row the deployed `end_prep_time` decrements.
+ *
+ * 🔴 This models evaluation order, and has to. The segment UPDATE ends in
+ * `RETURNING * INTO v_segment`, so every read of `v_segment.prep_speaker_id`
+ * *after* that statement sees the NULL it just wrote, not the owner recorded
+ * at prep start. Resolving the expression without that rule scored the broken
+ * body — an inline COALESCE moved below the UPDATE — as correct.
+ */
 function debitedSpeaker(segmentPrepSpeakerId: string | null, callerSpeakerId: string): string | null {
   const body = deployedBody('end_prep_time');
-  const debit = /UPDATE\s+listening\.debate_speakers\s+SET\s+prep_time_seconds[\s\S]*?WHERE\s+id\s*=\s*([^;]+);/i.exec(body);
-  if (!debit) throw new Error('end_prep_time no longer has a prep_time_seconds debit');
-  return resolveId(debit[1], {
+  const cleared = clearsOwnerAt(body);
+  const staleByThen = cleared > -1 && ownerReadAt(body) > cleared;
+  return resolveId(debit(body).target, {
     p_speaker_id: callerSpeakerId,
-    'v_segment.prep_speaker_id': segmentPrepSpeakerId,
+    'v_segment.prep_speaker_id': staleByThen ? null : segmentPrepSpeakerId,
   }, body);
 }
 
@@ -165,15 +215,21 @@ describe('whose prep is running', () => {
    */
   it('reads the owner before the update that clears it', () => {
     const body = deployedBody('end_prep_time');
-    const cleared = body.search(/prep_speaker_id\s*=\s*NULL/i);
-    expect(cleared).toBeGreaterThan(-1);
-    const debit = /UPDATE\s+listening\.debate_speakers\s+SET\s+prep_time_seconds[\s\S]*?WHERE\s+id\s*=\s*([^;]+);/i.exec(body);
-    const target = debit![1].trim();
-    if (!/^COALESCE/i.test(target)) {
-      const assigned = new RegExp(`\\b${target}\\s*:=`).exec(body);
-      expect(assigned, `${target} is never assigned`).not.toBeNull();
-      expect(assigned!.index).toBeLessThan(cleared);
-    }
+    const cleared = clearsOwnerAt(body);
+    expect(cleared, 'end_prep_time never clears prep_speaker_id').toBeGreaterThan(-1);
+
+    // Unconditional on purpose. This assertion used to be wrapped in
+    // `if (!/^COALESCE/i.test(target))`, which skipped it for exactly the
+    // shape it exists to catch: an inline COALESCE sitting below the UPDATE,
+    // reading the NULL that UPDATE just wrote and falling through to the
+    // caller. The guard was silent on the one body it was written for.
+    const { target } = debit(body);
+    expect(target, 'the debit must target a variable captured before the clear')
+      .toMatch(IDENTIFIER);
+    const assigned = new RegExp(`\\b${target}\\s*:=`).exec(body);
+    expect(assigned, `${target} is never assigned`).not.toBeNull();
+    expect(assigned!.index, `${target} is assigned after prep_speaker_id is cleared`)
+      .toBeLessThan(cleared);
   });
 
   /** Nothing to read at prep end unless prep start wrote it. */
