@@ -100,6 +100,42 @@ function code(sql: string): string {
 }
 
 describe('the pause migration', () => {
+  /**
+   * A file nobody can execute until the controller applies it has to at least
+   * parse. A function body closed with `$;` instead of `$$;` leaves Postgres
+   * reading everything up to the next `$$` as one string, and this suite once
+   * passed such a file because `bodyOf` only looks for the next `$$;` and says
+   * nothing about the ones that never closed. So the dollar-quote delimiters
+   * are checked as structure: every `AS $$` is closed by a `$$;` before the
+   * next one opens, and the delimiters balance.
+   */
+  describe('structure', () => {
+    it('closes every dollar-quoted body it opens, in order', () => {
+      const sql = code(pauseMigration());
+
+      // Every `$$` token, in order, labelled by what it is. An opener is the
+      // `AS $$` of a function header; a closer is a `$$` that ends a statement.
+      const tokens = [...sql.matchAll(/(AS\s+)?\$\$(;)?/gi)].map((m) => ({
+        text: m[0],
+        opens: m[1] !== undefined,
+        closes: m[2] !== undefined && m[1] === undefined,
+      }));
+
+      const openers = tokens.filter((t) => t.opens).length;
+      expect(openers, 'the migration opens no function body').toBeGreaterThan(0);
+      expect(tokens.length, 'the number of $$ delimiters is odd, so one is unbalanced').toBe(openers * 2);
+
+      // Strictly alternating: open, close, open, close.
+      tokens.forEach((t, i) => {
+        if (i % 2 === 0) expect(t.opens, `delimiter ${i + 1} (${t.text}) should open a body`).toBe(true);
+        else expect(t.closes, `delimiter ${i + 1} (${t.text}) should close a body with $$;`).toBe(true);
+      });
+
+      // A lone `$;` is the typo that motivated this test.
+      expect(sql).not.toMatch(/^\s*\$;/m);
+    });
+  });
+
   describe.each(['pause_segment', 'resume_segment'])('%s', (fn) => {
     /**
      * The moderator's alone. Matched on the seat's role AND the caller's
