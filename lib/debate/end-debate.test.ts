@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const query = vi.fn();
 const teardownDebateMedia = vi.fn();
 const notifyDebateChanged = vi.fn();
+const cancelPrepForceEnd = vi.fn();
 
 // Wrapped in arrows, not passed by reference: a vi.mock factory is hoisted
 // above these declarations, so anything it evaluates eagerly reads an
@@ -16,6 +17,9 @@ vi.mock('@/lib/debate/teardown', () => ({
 }));
 vi.mock('@/lib/debate/notify', () => ({
   notifyDebateChanged: (id: string, reason: string) => notifyDebateChanged(id, reason),
+}));
+vi.mock('@/lib/debate/expiry-registry', () => ({
+  cancelPrepForceEnd: (s: string) => cancelPrepForceEnd(s),
 }));
 
 import { endDebate } from './end-debate';
@@ -31,6 +35,7 @@ function sql(n: number): string {
 beforeEach(() => {
   query.mockReset();
   teardownDebateMedia.mockReset().mockResolvedValue(TEARDOWN);
+  cancelPrepForceEnd.mockReset();
   notifyDebateChanged.mockReset().mockResolvedValue(undefined);
 });
 
@@ -56,6 +61,76 @@ describe('endDebate', () => {
     expect(query.mock.invocationCallOrder[1]).toBeLessThan(
       teardownDebateMedia.mock.invocationCallOrder[0],
     );
+  });
+
+  /**
+   * 🔴 **Ending a debate stops clocks, and a path that stops a clock has to
+   * charge through the function that owns the charge** (CLAUDE.md). This one
+   * closed `active` and `paused` segments with a bare UPDATE, so the overrun a
+   * speaker had already run up was forgiven and
+   * `bonus_time_seconds + SUM(bonus_seconds_used) = 60` quietly stopped
+   * holding for that debater.
+   */
+  it('charges the overrun of a segment it closes', async () => {
+    query
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] }) // UPDATE debates
+      .mockResolvedValueOnce({ rows: [{ id: 'seg-3' }] }) // running segments
+      .mockResolvedValueOnce({ rows: [] }) // charge + complete seg-3
+      .mockResolvedValueOnce({ rows: [] }); // running preps
+
+    await endDebate(DEBATE, 'completed');
+
+    const charged = query.mock.calls.map((c) => String(c[0]));
+    expect(charged.some((q) => /charge_segment_overrun/.test(q))).toBe(true);
+  });
+
+  /**
+   * 🔴 The same rule for the other pool, and automatic prep is what makes it
+   * routine: every gap from segment 2 onward now has a prep clock running, so
+   * a debate ended between segments is a debate ended on a running prep. Left
+   * uncharged, `prep_time_seconds + SUM(prep_pool_seconds_used) = 240` stops
+   * holding, and `prep_started_at` stays set on a row nothing will ever clear.
+   */
+  it('charges a prep that was running when the debate ended', async () => {
+    query
+      .mockResolvedValueOnce({ rows: [{ status: 'cancelled' }] })
+      .mockResolvedValueOnce({ rows: [] }) // no running segment
+      .mockResolvedValueOnce({ rows: [{ id: 'seg-4' }] }); // one running prep
+
+    await endDebate(DEBATE, 'cancelled');
+
+    const texts = query.mock.calls.map((c) => String(c[0]));
+    expect(texts.some((q) => /charge_prep/.test(q))).toBe(true);
+    expect(cancelPrepForceEnd).toHaveBeenCalledWith('seg-4');
+  });
+
+  it('cancels nothing and charges no prep when none was running', async () => {
+    query
+      .mockResolvedValueOnce({ rows: [{ status: 'completed' }] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await endDebate(DEBATE, 'completed');
+
+    expect(cancelPrepForceEnd).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The charge is bookkeeping; releasing the egress is the thing this function
+   * exists for. A database that refuses the charge must not keep the Mux
+   * stream open and the Deepgram worker subscribed.
+   */
+  it('still tears down when charging throws', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    query
+      .mockResolvedValueOnce({ rows: [{ status: 'cancelled' }] })
+      .mockRejectedValue(new Error('db down'));
+
+    const result = await endDebate(DEBATE, 'cancelled');
+
+    expect(teardownDebateMedia).toHaveBeenCalledWith(DEBATE);
+    expect(result?.status).toBe('cancelled');
+    err.mockRestore();
   });
 
   it('tears down even when the row had already ended, and reports "already ended"', async () => {

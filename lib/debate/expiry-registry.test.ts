@@ -407,6 +407,7 @@ function prepFireRow(over: Partial<Record<string, unknown>> = {}) {
   return {
     rows: [{
       status: 'upcoming',
+      debate_status: 'live',
       prep_started_at: new Date(NOW).toISOString(),
       moderator_user_id: MODERATOR,
       allocated_seconds: 420,
@@ -484,6 +485,44 @@ describe('prep force-end', () => {
 
     expect(afterServerSegmentStart).not.toHaveBeenCalled();
     err.mockRestore();
+  });
+
+  /**
+   * 🔴 The force-end is the one path to `start_segment` that is NOT behind
+   * `gapPlan`'s debate-status test, and `listening.start_segment` ends with an
+   * unconditional `UPDATE listening.debates SET status = 'live'`. A prep
+   * running when the moderator ends the debate — or when `abandon-watch`
+   * cancels it — leaves this timer armed for up to five more minutes, and
+   * firing it would set the debate back to live, start a segment nobody is in,
+   * arm the next expiry and re-subscribe Deepgram to an empty room. It then
+   * cascades: each expiry runs the gap, which reads `live`, and the debate
+   * replays itself to segment 7 alone.
+   */
+  it.each(['cancelled', 'completed', 'scheduled'])(
+    'does not start the segment when the debate is %s rather than live',
+    async (debateStatus) => {
+      query.mockResolvedValueOnce(prepRow());
+      await schedulePrepForceEnd(DEBATE, SEGMENT);
+      query.mockResolvedValue(prepFireRow({ debate_status: debateStatus }));
+
+      await vi.advanceTimersByTimeAsync(300_000);
+
+      expect(startSegment).not.toHaveBeenCalled();
+      expect(afterServerSegmentStart).not.toHaveBeenCalled();
+      // An outcome, not a failure: nothing to retry.
+      expect(pendingPrepCount()).toBe(0);
+    },
+  );
+
+  it('reads the debate status in the same query as the segment', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow());
+
+    await vi.advanceTimersByTimeAsync(300_000);
+
+    const reread = query.mock.calls.map((c) => String(c[0])).find((q) => /moderator_user_id/.test(q));
+    expect(reread).toMatch(/debate_status/);
   });
 
   it('bails rather than starting when the debate has no moderator to act as', async () => {

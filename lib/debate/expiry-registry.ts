@@ -416,12 +416,15 @@ async function forceEndPrep(debateId: string, segmentId: string): Promise<void> 
     // is a segment starting rather than a prep stopping.
     const { rows } = await pool.query<{
       status: string;
+      debate_status: string;
       prep_started_at: string | null;
       allocated_seconds: number;
       moderator_user_id: string | null;
       livekit_room_name: string | null;
     }>(
       `SELECT s.status, s.prep_started_at, s.allocated_seconds,
+              (SELECT d.status FROM listening.debates d
+                WHERE d.id = s.debate_id) AS debate_status,
               (SELECT ds.user_id FROM listening.debate_speakers ds
                 WHERE ds.debate_id = s.debate_id AND ds.role = 'moderator'
                 LIMIT 1) AS moderator_user_id,
@@ -433,6 +436,25 @@ async function forceEndPrep(debateId: string, segmentId: string): Promise<void> 
     );
     // Outcomes, not failures: nothing to end, or nobody to act as.
     if (rows.length === 0 || rows[0].status !== 'upcoming' || !rows[0].prep_started_at) {
+      prepRetryAttempts.delete(segmentId);
+      return;
+    }
+
+    // 🔴 **`=== 'live'`, and this is the one path to `start_segment` that is
+    // not already behind that test.** `gapPlan` carries it for the other one;
+    // here there is nothing between this timer and an RPC whose last statement
+    // is an unconditional `UPDATE listening.debates SET status = 'live'`.
+    //
+    // A prep is running when the moderator ends the debate, or when
+    // `abandon-watch` cancels a room that emptied. Neither clears
+    // `prep_started_at`, so this timer stays armed for up to five more minutes
+    // and then starts a segment in a debate that is over: the row goes back to
+    // `live`, `afterServerSegmentStart` arms the next expiry and re-subscribes
+    // Deepgram to an empty room, and when *that* segment expires the gap runs
+    // again and reads `live`. The debate replays itself to segment 7 with
+    // nobody in it, billing for the privilege, and the observer route serves
+    // it because that route admits `live`.
+    if (rows[0].debate_status !== 'live') {
       prepRetryAttempts.delete(segmentId);
       return;
     }
