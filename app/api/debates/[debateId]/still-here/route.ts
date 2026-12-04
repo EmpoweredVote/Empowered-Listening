@@ -18,9 +18,18 @@ export const runtime = 'nodejs';
  * `idle_warning_expires_at IS NOT NULL AND <= NOW()`, so once this route has
  * nulled it that guard matches nothing. There is deliberately no call here to
  * reset the watcher's in-memory quiet clock: it lives in that module's closure
- * and this route cannot reach it, nor does it need to. The next tick sees no
- * warning standing and starts a fresh grace window. Do not go looking for a
- * missing call.
+ * and this route cannot reach it.
+ *
+ * 🔴 **The watcher reads the press off the row, and it has to.** The quiet
+ * clock does not restart by itself: it counts from the silence, not from the
+ * warning, so a tick that found the column cleared and did nothing else would
+ * re-warn immediately from the same `quietSince` and cancel the debate about
+ * two and a half minutes after somebody said they were in the room — the press
+ * buying 150 seconds instead of the full `IDLE_GRACE_MS` the spec promises. So
+ * `abandon-watch.ts` keeps a `warned` set, and a quiet tick that finds a
+ * warning it wrote gone from the row treats that as this route's answer and
+ * restarts the clock. If this route ever stops being the only thing that nulls
+ * a standing deadline on a still-quiet debate, that inference stops holding.
  *
  * The participant check is in the SQL, not in a policy: the pool is the
  * service role and never consults RLS. `s.user_id = $2` cannot match a seat

@@ -1,3 +1,5 @@
+import { LD_PREP_TIME_SECONDS } from './segments';
+
 /**
  * Pure rules for deciding when a live debate has gone quiet.
  *
@@ -21,6 +23,44 @@
  * The sequence is: quiet for `IDLE_GRACE_MS`, then a warning stands for
  * `IDLE_WARNING_MS` during which any activity clears it, then the debate ends.
  */
+
+/**
+ * "A clock is genuinely running" for the debate aliased `d`: an unpaused active
+ * segment still inside twice its allotment (a segment left 'active' for hours
+ * past that is not being run, Review Focus 4), or a prep under way. Same
+ * spelling as rescheduleActiveSegments and reschedulePendingPreps in
+ * expiry-registry.ts.
+ *
+ * 🔴 One constant, interpolated by `abandon-watch.ts` into the pass SELECT (as
+ * `busy`) and into the cancel's WHERE (as `NOT EXISTS`), so the two cannot
+ * drift. The cancel must ask the row whether the debate is quiet, not trust the
+ * SELECT's snapshot: a moderator pressing Start after the SELECT answers the
+ * check-in, and nothing in the segment-start path clears the warning.
+ *
+ * 🔴 The prep bound is derived from `LD_PREP_TIME_SECONDS`, never typed as a
+ * number: `lib/debate/segments.ts` is canonical and the schedule is not
+ * re-derived anywhere else (CLAUDE.md). The segment arm needs no import — it
+ * reads `allocated_seconds` off the row, so it scales per segment.
+ *
+ * It lives in this module rather than in `abandon-watch.ts` because the
+ * predicate is the rule, and this module is the one that can be imported
+ * without `pg`, `server-only` or the LiveKit SDK coming with it — which is what
+ * lets a test execute it against a real database.
+ */
+export const CLOCK_RUNNING_SQL = `
+                SELECT 1
+                  FROM listening.debate_segments s
+                 WHERE s.debate_id = d.id
+                   AND (
+                     (s.status = 'active'
+                      AND s.paused_remaining_seconds IS NULL
+                      AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
+                     OR
+                     (s.status = 'upcoming'
+                      AND s.prep_started_at IS NOT NULL
+                      AND now() < s.prep_started_at + ${LD_PREP_TIME_SECONDS * 2} * interval '1 second')
+                   )
+              `;
 
 /** How long a debate must be continuously quiet before a warning is written. */
 export const IDLE_GRACE_MS = 10 * 60_000;

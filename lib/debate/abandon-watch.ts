@@ -4,7 +4,7 @@ import { countParticipants } from '@/lib/livekit/room-service';
 import { endDebate } from '@/lib/debate/end-debate';
 import { notifyDebateChanged } from '@/lib/debate/notify';
 import { nextEmptySince, shouldEndAbandoned, type AbandonCandidate } from './abandon-rules';
-import { idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rules';
+import { CLOCK_RUNNING_SQL, idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rules';
 
 /**
  * Ends a debate that everybody has left.
@@ -58,34 +58,6 @@ import { idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rule
  * holds nothing, and the `d.status = 'live'` filter already excludes it.
  */
 
-/**
- * "A clock is genuinely running" for the debate aliased `d`: an unpaused active
- * segment still inside twice its allotment (a segment left 'active' for hours
- * past that is not being run, Review Focus 4), or a prep under way. Same
- * spelling as rescheduleActiveSegments and reschedulePendingPreps in
- * expiry-registry.ts.
- *
- * 🔴 One constant, interpolated into the pass SELECT (as `busy`) and into the
- * cancel's WHERE (as `NOT EXISTS`), so the two cannot drift. The cancel must ask
- * the row whether the debate is quiet, not trust the SELECT's snapshot: a moderator
- * pressing Start after the SELECT answers the check-in, and nothing in the
- * segment-start path clears the warning.
- */
-const CLOCK_RUNNING_SQL = `
-                SELECT 1
-                  FROM listening.debate_segments s
-                 WHERE s.debate_id = d.id
-                   AND (
-                     (s.status = 'active'
-                      AND s.paused_remaining_seconds IS NULL
-                      AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
-                     OR
-                     (s.status = 'upcoming'
-                      AND s.prep_started_at IS NOT NULL
-                      AND now() < s.prep_started_at + 480 * interval '1 second')
-                   )
-              `;
-
 /** How often the watcher looks. Grace is two minutes, so this costs little. */
 export const ABANDON_POLL_MS = 30_000;
 
@@ -94,6 +66,20 @@ const emptySince = new Map<string, number>();
 
 /** debateId -> when it was first seen with no clock running. Pruned with `emptySince`. */
 const quietSince = new Map<string, number>();
+
+/**
+ * Debates this process has written a warning for and not yet seen answered.
+ *
+ * 🔴 It is the only way a tick can tell an *answered* warning from one that was
+ * never written. Clearing `idle_warning_expires_at` is the whole of the
+ * still-here route's answer — it cannot reach this module's maps — so without
+ * this set the next tick reads a quiet debate with no warning standing, which
+ * is indistinguishable from the tick before the first warning, and re-warns
+ * from the same `quietSince`. The press would then buy `IDLE_WARNING_MS` and a
+ * tick, not another `IDLE_GRACE_MS`, and the debate would be cancelled about
+ * two and a half minutes after somebody said they were sitting in it.
+ */
+const warned = new Set<string>();
 
 let timer: NodeJS.Timeout | null = null;
 /** One pass at a time: a slow LiveKit call must not overlap the next tick. */
@@ -180,6 +166,9 @@ export async function sweepAbandonedDebates(
     for (const id of quietSince.keys()) {
       if (!live.has(id)) quietSince.delete(id);
     }
+    for (const id of warned) {
+      if (!live.has(id)) warned.delete(id);
+    }
 
     // Idle first, as its own loop. Interleaved with the presence loop, the Nth
     // row would be decided after rows 1..N-1 had each awaited LiveKit and maybe
@@ -261,7 +250,7 @@ type IdleAction = { kind: 'clear' } | { kind: 'warn'; since: number } | { kind: 
 
 function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   const busy = row.busy ?? null;
-  const since = nextQuietSince(quietSince.get(row.id) ?? null, busy, nowMs);
+  let since = nextQuietSince(quietSince.get(row.id) ?? null, busy, nowMs);
   if (since === null) quietSince.delete(row.id);
   else quietSince.set(row.id, since);
 
@@ -279,6 +268,24 @@ function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
 
   // Something is running again, so a standing question is moot.
   if (busy) return standing !== null ? { kind: 'clear' } : null;
+
+  // 🔴 Somebody answered: a warning this process wrote is no longer on the row,
+  // and the debate is still quiet. Only the still-here route nulls the column
+  // under those conditions, so the press that this module cannot be told about
+  // is read off the row instead -- and it buys another full IDLE_GRACE_MS, as
+  // the spec says it must. Without this reset the quiet clock still reads from
+  // the original silence, shouldWarnIdle is true again on this very tick, and
+  // the room is cancelled two minutes after being told people are in it.
+  //
+  // 🔴 Not reached by the watcher's own cancel-clear: that path removes the id
+  // from `warned` before it ends the debate, so if endDebate throws after the
+  // guarded UPDATE has nulled the column, the next tick retries from the clock
+  // it already had rather than starting a fresh ten minutes.
+  if (standing === null && warned.has(row.id)) {
+    since = nowMs;
+    quietSince.set(row.id, nowMs);
+    warned.delete(row.id);
+  }
 
   // 🔴 A warning that has lapsed on a still-quiet debate is the cancel's, and the
   // decision is the database row's -- read at the top of the pass -- never the
@@ -305,6 +312,10 @@ async function applyIdle(
         WHERE id = $1 AND status = 'live' AND idle_warning_expires_at IS NOT NULL`,
       [debateId],
     );
+    // A busy tick already dropped the quiet clock; drop the memo with it, so a
+    // debate that goes quiet again is treated as newly quiet rather than as
+    // having just answered.
+    warned.delete(debateId);
     await notifyDebateChanged(debateId, 'idle-warning-cleared');
     return;
   }
@@ -326,7 +337,16 @@ async function applyIdle(
       RETURNING d.id`,
       [debateId],
     );
+    // A cancel that matched no row leaves the id in `warned`, which is right:
+    // the row's deadline was gone before this UPDATE ran, so somebody answered
+    // during the pass and the next tick owes them a fresh grace window.
     if (rows.length === 0) return;
+
+    // 🔴 Before endDebate, not after. This UPDATE nulled the column itself, and
+    // that is the watcher's own doing, not an answer from the room. Leaving the
+    // id in `warned` would hand a fresh IDLE_GRACE_MS to the next tick if
+    // endDebate throws below -- the one case where the retry matters most.
+    warned.delete(debateId);
 
     await endDebate(debateId, 'cancelled');
     quietSince.delete(debateId);
@@ -343,6 +363,9 @@ async function applyIdle(
     [debateId, idleWarningDeadline(nowMs)],
   );
   if (rowCount === 0) return;
+  // Remember it, so the still-here route's clear can be recognised as an answer
+  // on a later tick. See `warned`.
+  warned.add(debateId);
   result.warned.push(debateId);
   console.warn(
     `[abandon-watch] warned debate ${debateId} — quiet since ${new Date(action.since).toISOString()}`,
@@ -363,6 +386,20 @@ async function applyIdle(
  *
  * `IDLE_WATCH=1` turns it on anywhere; `IDLE_WATCH=0` turns it off in
  * production, as an escape hatch during a sitting. Unset means production only.
+ *
+ * 🔴 **This gates the idle half *within* the abandon watcher, so it is
+ * necessary and not sufficient.** The only caller is `sweepAbandonedDebates`,
+ * which only ever runs from the interval `startAbandonWatch` creates — so
+ * `ABANDON_WATCH=0` stops the idle clock too, and `IDLE_WATCH=1` on a box where
+ * `shouldStartAbandonWatch` says no does nothing at all. The two switches are
+ * not independent and the separation is one-directional: it exists so that
+ * turning the abandon watcher *on* somewhere it does not belong —
+ * `ABANDON_WATCH=1` on a staging box, exactly what its own documentation
+ * invites — cannot cancel real sittings. Reach for `ABANDON_WATCH=0` mid-sitting
+ * and you have turned off the idle clock as well, which is the thing that has
+ * twice cost a month's media budget; prefer `IDLE_WATCH=0` when the idle clock
+ * is what is misbehaving. `clearStaleIdleWarnings` at boot is deliberately
+ * outside both switches — see `instrumentation.ts`.
  */
 export function shouldRunIdleWatch(
   env: { NODE_ENV?: string; IDLE_WATCH?: string } = process.env,
@@ -433,5 +470,6 @@ export function stopAbandonWatch(): void {
   }
   emptySince.clear();
   quietSince.clear();
+  warned.clear();
   running = false;
 }

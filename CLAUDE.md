@@ -191,8 +191,12 @@ fails at verify time, not at boot.
   🔴 **The idle clock** (warn a debate with no clock running for ten minutes, end it two minutes
   later if nobody answers) has its own switch, `IDLE_WATCH`, same three states — and it is **not
   `ABANDON_WATCH`**: that one fails safe without LiveKit credentials, this one needs only the
-  database, so `ABANDON_WATCH=1` on a staging box must never cancel real sittings. Not yet
-  registered in ev-infra (`sync: false`).
+  database, so `ABANDON_WATCH=1` on a staging box must never cancel real sittings. 🔴 **The two
+  are not independent, though.** The idle clock runs *inside* the abandon watcher's pass, so
+  `IDLE_WATCH` is necessary and not sufficient: `ABANDON_WATCH=0` — the mid-sitting escape hatch —
+  silently stops the idle clock as well, i.e. the half that has twice cost a month's media budget.
+  Turn off the narrower one. Neither switch gates the boot-time clear of stale deadlines, which
+  runs unconditionally. Not yet registered in ev-infra (`sync: false`).
 - ✅ **The bonus pool actually depletes.** `debate_speakers.bonus_time_seconds` is the
   pool; `listening.end_segment` charges a segment's overrun against it under a row
   lock, and `repeat_segment` hands the charge back when a take is discarded. Before

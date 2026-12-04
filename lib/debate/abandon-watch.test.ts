@@ -22,6 +22,7 @@ vi.mock('@/lib/debate/end-debate', () => ({
 
 import { ABANDON_GRACE_MS } from './abandon-rules';
 import { IDLE_GRACE_MS, IDLE_WARNING_MS } from './idle-rules';
+import { LD_PREP_TIME_SECONDS } from './segments';
 import {
   clearStaleIdleWarnings,
   pendingAbandonClocks,
@@ -290,8 +291,12 @@ describe('the idle clock', () => {
   const flat = (s: string) => s.replace(/\s+/g, ' ');
   const SEGMENT_ARM =
     "(s.status = 'active' AND s.paused_remaining_seconds IS NULL AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')";
+  // 🔴 Derived, never typed: lib/debate/segments.ts is canonical and the
+  // schedule is not re-derived anywhere (CLAUDE.md). A literal here would pin
+  // the number the query happens to carry instead of the one the format says.
   const PREP_ARM =
-    "(s.status = 'upcoming' AND s.prep_started_at IS NOT NULL AND now() < s.prep_started_at + 480 * interval '1 second')";
+    "(s.status = 'upcoming' AND s.prep_started_at IS NOT NULL AND now() < s.prep_started_at + " +
+    `${LD_PREP_TIME_SECONDS * 2} * interval '1 second')`;
 
   it('asks whether a clock is running in the same query as the seats', async () => {
     sit(true);
@@ -309,7 +314,7 @@ describe('the idle clock', () => {
     );
   });
 
-  it('reads a prep under way as busy and one older than 480s as quiet', async () => {
+  it('reads a prep under way as busy and one past twice the prep pool as quiet', async () => {
     // Both halves are the SQL's decision; this pins the bound the rows rely on.
     sit(true);
     await sweepAbandonedDebates(T0);
@@ -396,6 +401,77 @@ describe('the idle clock', () => {
 
     expect(r.warned).toEqual([]);
     expect(updates()).toHaveLength(0);
+  });
+
+  // 🔴 The press is the only out a room with nothing to start has, and it must
+  // buy another full IDLE_GRACE_MS -- the spec says so in those words. The
+  // still-here route clears the column and cannot reach this module's maps, so
+  // without a memo of what it warned, the next tick reads "quiet, nothing
+  // standing", re-warns from the original silence and cancels the debate about
+  // two and a half minutes after somebody said they were in the room.
+  it('gives a debate that answered the check-in a whole fresh grace window', async () => {
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    const warnAt = T0 + IDLE_GRACE_MS;
+    expect((await sweepAbandonedDebates(warnAt)).warned).toEqual([DEBATE]);
+
+    // "We're still here" lands between ticks: the route nulls the column, and
+    // that is the whole of the answer this module ever sees.
+    sit(false, null);
+    query.mockClear();
+    const answeredAt = warnAt + 30_000;
+    await sweepAbandonedDebates(answeredAt);
+
+    // The moment the original deadline would have cancelled it, and every tick
+    // up to a full grace window after the answer.
+    await sweepAbandonedDebates(answeredAt + IDLE_WARNING_MS);
+    await sweepAbandonedDebates(answeredAt + IDLE_GRACE_MS - 1);
+
+    expect(updates()).toHaveLength(0);
+    expect(notifyDebateChanged).toHaveBeenCalledTimes(1); // only the first warning
+    expect(endDebate).not.toHaveBeenCalled();
+
+    // ...and it is a fresh window, not an exemption.
+    const again = await sweepAbandonedDebates(answeredAt + IDLE_GRACE_MS);
+    expect(again.warned).toEqual([DEBATE]);
+  });
+
+  it('does not treat its own cancel-clear as an answer', async () => {
+    // 🔴 endDebate throws after the guarded UPDATE has already nulled the
+    // column. The next tick must retry from the clock it had, not hand the
+    // debate another ten minutes on the strength of the watcher's own write.
+    const db: { warning: Date | null } = { warning: null };
+    query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (/^\s*SELECT/i.test(sql)) {
+        return {
+          rows: [{
+            id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF, MOD],
+            busy: false, idle_warning_expires_at: db.warning,
+          }],
+        };
+      }
+      if (/SET\s+idle_warning_expires_at\s*=\s*NULL/i.test(sql)) {
+        const had = db.warning !== null;
+        db.warning = null;
+        return { rows: had ? [{ id: DEBATE }] : [], rowCount: had ? 1 : 0 };
+      }
+      db.warning = params![1] as Date;
+      return { rows: [], rowCount: 1 };
+    });
+    countParticipants.mockResolvedValue(2);
+    endDebate.mockRejectedValue(new Error('teardown timed out'));
+
+    await sweepAbandonedDebates(T0);
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+    const lapsed = T0 + IDLE_GRACE_MS + IDLE_WARNING_MS;
+    await sweepAbandonedDebates(lapsed);
+
+    expect(endDebate).toHaveBeenCalledTimes(1);
+    expect(db.warning).toBeNull();
+
+    // The retry is on the next tick, not ten minutes later.
+    const retry = await sweepAbandonedDebates(lapsed + 30_000);
+    expect(retry.warned).toEqual([DEBATE]);
   });
 
   it('clears the warning and the clock the moment a segment starts', async () => {
