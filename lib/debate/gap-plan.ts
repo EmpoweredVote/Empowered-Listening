@@ -22,12 +22,18 @@
  * and never throws. `{ kind: 'wait' }` is a real result, not a failure.
  *
  * 🔴 **The debate-status test lives here, not in the caller.** `'live'` only,
- * never `!== 'completed'`: a `cancelled` debate keeps its `upcoming` rows and
- * `listening.start_segment` sets `status = 'live'` unconditionally, so an end
- * arriving after `abandon-watch` cancelled the debate would resurrect it with
- * no egress, no worker and nobody in the room. `listening.start_prep` refuses
- * on the same reasoning. This carries the rule `performSegmentEnd` used to
- * hold inline, so that there is one copy of it.
+ * never `!== 'completed'`: a `cancelled` debate keeps its `upcoming` rows, so
+ * an end arriving after `abandon-watch` cancelled the debate would advance
+ * into a segment of a debate with no egress, no worker and nobody in the room.
+ * `listening.start_prep` refuses on the same reasoning. This carries the rule
+ * `performSegmentEnd` used to hold inline, so that there is one copy of it.
+ *
+ * `listening.start_segment` used to set `status = 'live'` unconditionally, so
+ * this test was also the last thing standing between a late advance and a
+ * resurrected debate. Since `20261204072016` the RPC guards that write itself
+ * and refuses — so this is now the cheap, early half of the pair, and worth
+ * keeping for that: it avoids a pointless round trip and a 409, rather than a
+ * resurrection.
  */
 import type { DebateSegmentRow, DebateSpeakerRow } from '@/store/debateStore';
 import { prepWindow } from '@/lib/debate/prep-window';

@@ -204,10 +204,15 @@ export async function POST(
   if (rows.length === 0) return NextResponse.json({ error: 'Segment not found' }, { status: 404 });
   // 🔴 A debate that has ended stays ended. Refused before the action switch,
   // not inside the start branch: every action on a finished debate is a no-op
-  // at best, and listening.start_segment ends with an unconditional
-  // SET status = 'live' that would resurrect a debate the idle watcher just
-  // cancelled and released the media of. The pre-transition below is guarded
-  // on 'scheduled' and does not catch that.
+  // at best.
+  //
+  // This used to be the only guard anywhere — listening.start_segment ended
+  // with an unconditional SET status = 'live' that would resurrect a debate
+  // the idle watcher had just cancelled and released the media of. It never
+  // closed that race and could not: debate_status is read here and the RPC
+  // runs on a later statement, under a later snapshot. The RPC now guards its
+  // own write (20261204072016). This stays as the early refusal, which gives a
+  // better message than the RPC's and costs nothing.
   if (rows[0].debate_status !== 'scheduled' && rows[0].debate_status !== 'live') {
     return NextResponse.json(
       { error: `This debate is ${rows[0].debate_status} and can no longer be changed` },

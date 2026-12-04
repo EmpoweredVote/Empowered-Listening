@@ -442,8 +442,14 @@ async function forceEndPrep(debateId: string, segmentId: string): Promise<void> 
 
     // 🔴 **`=== 'live'`, and this is the one path to `start_segment` that is
     // not already behind that test.** `gapPlan` carries it for the other one;
-    // here there is nothing between this timer and an RPC whose last statement
-    // is an unconditional `UPDATE listening.debates SET status = 'live'`.
+    // here there is nothing between this timer and the RPC.
+    //
+    // The RPC's own last statement used to be an unconditional
+    // `UPDATE listening.debates SET status = 'live'`; since `20261204072016`
+    // it guards that write and refuses instead, so this test no longer stands
+    // between a late prep force-end and a resurrected debate. It stays because
+    // it is the cheap half: a timer that fires on a finished debate returns
+    // without a round trip. See the retry note below.
     //
     // A prep is running when the moderator ends the debate, or when
     // `abandon-watch` cancels a room that emptied. Neither clears
