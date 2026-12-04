@@ -119,18 +119,38 @@ under `none` is a convenience and never the only way forward.
 200ms variance across connected clients, and the 4-state visual (normal / warning / red_mode /
 expired) must look identical on every surface.
 
-🔴 **A path that writes `listening.debates.status` locks that row first.** `start_segment`'s
-trailing `UPDATE … SET status = 'live'` was unconditional, so a Start landing after the idle
-watcher, `endDebate` or the expiry timer had finished a debate put it back to `live` — with its
-LiveKit room, Mux stream and Deepgram worker already torn down, which is the billing leak the
-watchers exist to prevent arriving from the one direction they cannot see. It now reads the
-debate row `FOR UPDATE` and refuses anything that is not `scheduled` or `live` (migration
-`20261204070551`). The 409 the segment route raises in front of it narrows that race and cannot
-close it: `d.status` is read on one statement and the RPC runs on a later one, under a later
-snapshot — and the pool bypasses RLS, so the gate has to be in the SQL.
-**Lock order is debates → segments → speakers**, matching `endDebate`, which updates the debate
-row before `settleClocks` touches segments. No other `listening` function locks the debates row;
-put a new writer in that order or it deadlocks against these.
+🔴 **A path that writes `listening.debates.status` guards it in the `WHERE` clause, and takes
+that row last.** `start_segment`'s trailing `UPDATE … SET status = 'live'` was unconditional, so
+a Start landing after the idle watcher, `endDebate` or the expiry timer had finished a debate put
+it back to `live` — with its LiveKit room, Mux stream and Deepgram worker already torn down,
+which is the billing leak the watchers exist to prevent arriving from the one direction they
+cannot see. The 409 the segment route raises in front of it narrows that race and cannot close
+it: `d.status` is read on one statement and the RPC runs on a later one, under a later snapshot —
+and the pool bypasses RLS, so the gate has to be in the SQL. It is now
+`WHERE id = $1 AND status IN ('scheduled','live')` with `IF NOT FOUND THEN RAISE`
+(migration `20261204072016`), the same shape as `endDebate`'s guarded write and the idle
+watcher's guarded cancel. Under READ COMMITTED an UPDATE that blocks on a concurrently-updated
+row re-evaluates its `WHERE` against the new version, and the `RAISE` rolls back everything the
+function did before it.
+
+🔴 **Do not reach for `SELECT … FOR UPDATE` on the debates row instead.** `20261204070551` did,
+and it deadlocks: `end_segment` takes `FOR UPDATE` on the *segment* and then runs
+`UPDATE listening.debates SET status = 'completed'` in the same transaction — an `UPDATE` takes a
+row lock exactly as `FOR UPDATE` does — so **the established order is segments → speakers →
+debates**, and the debate row goes last. A debates-first lock closes a cycle with it in an
+ordinary sitting: a Start on segment A holds the debate row and then wants segment B through the
+completion loop, while the expiry timer ending B holds B and wants the debate row. `endDebate` is
+not a counter-example and does not set the order either way — its two statements are separate
+`pool.query` calls, so it never holds both at once. 🔴 **When checking a claim like this, grep for
+`UPDATE listening.debates`, not just `FOR UPDATE`.** That is exactly how the deadlock got written.
+
+🔴 **Every `RAISE EXCEPTION` in that family has to match one of the segment route's patterns** —
+`/not authorized/i` → 403, `/cannot (end|start) that segment|invalid sequence|not found/i` → 409.
+Anything else reaches the moderator as a 500 carrying raw server text, mid-debate — and that
+includes Postgres's own `deadlock detected`, which is the other reason the lock order above
+matters. This is the same hazard as the ASCII rule earlier, from the other end: that one is about
+an apply rewriting a message, this one about producing an unmatched message in the first place.
+`lib/debate/start-segment-debate-lock.test.ts` checks every message the function can raise.
 
 🔴 **Every `RAISE EXCEPTION` in that family has to match one of the segment route's patterns** —
 `/not authorized/i` → 403, `/cannot (end|start) that segment|invalid sequence|not found/i` → 409.

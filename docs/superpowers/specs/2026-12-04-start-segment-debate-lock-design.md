@@ -95,36 +95,42 @@ and then shows the moderator a Postgres error string is worse than the race it c
 
 ## Approaches
 
-**A. Guard the final UPDATE** — add `AND status NOT IN ('completed','cancelled')` to
-the trailing UPDATE. Shortest diff. Rejected: it makes the write a no-op but lets the
-whole of the rest of the function run first. The segment is completed, charged, banked
-and activated; prep is charged; only the debate row is spared. The debate then reads
-`completed` with an `active` segment under it, and the moderator is told the segment
-started. It swaps one inconsistency for another and tells nobody.
+**A. Lock the debate row near the top and refuse.** Read `debates.status` under
+`FOR UPDATE` after the auth check, before the segment lock, and raise if the debate is
+finished. This was chosen, built, applied as `20261204070551` — **and it was wrong.** It
+deadlocks; see *Lock order* below. Superseded by C.
 
-**B. Lock the debate row and refuse (chosen).** Read `debates.status` under
-`FOR UPDATE` near the top, before any clock is touched, and raise if the debate is
-finished. Nothing is charged, nothing is banked, nothing is activated, and the
-moderator gets a 409 that says why.
+**B. Serializable isolation for this transaction.** Correct, and far more than this
+needs: it changes the failure mode to a retryable serialization error that no caller is
+written to retry, and it would be the only function in the schema using it.
 
-**C. Serializable isolation for this transaction.** Correct, and far more than this
-needs: it changes the failure mode to a retryable serialization error that no caller
-is written to retry, and it would be the only function in the schema using it.
+**C. Guard the write itself, and raise when it matches nothing (chosen).** Put
+`AND status IN ('scheduled','live')` on the trailing UPDATE and follow it with
+`IF NOT FOUND THEN RAISE`.
 
-B is also the function's own established idiom — it already does exactly this for the
-*segment* row, with a long comment explaining why an unlocked read does not serialize
-two callers under READ COMMITTED. This extends that pattern one table over.
+An earlier draft of this document rejected the guarded UPDATE on the grounds that it
+"makes the write a no-op but lets the whole of the rest of the function run first — the
+debate then reads `completed` with an `active` segment under it, and the moderator is
+told the segment started." That objection is answered by the `RAISE`: the exception
+propagates out of the function, the implicit transaction aborts, and the charging,
+banking, prep and activation above are all rolled back. Nothing is left half-done. The
+objection was to a *silent* no-op, and this one is not silent.
+
+C also takes no lock the function did not already take, which is the property A lacked,
+and it is the idiom the rest of the app already uses — `endDebate`'s guarded
+`status IN ('scheduled','live')` write and the idle watcher's guarded cancel are both
+this shape.
 
 ## The design
 
-In `listening.start_segment`, **after** the authorization check and **before** the
-segment's `FOR UPDATE`:
+Two halves, and only the second one closes the race.
+
+**The cheap refusal.** After the authorization check, an *unlocked* read:
 
 ```sql
 SELECT status INTO v_debate_status
 FROM listening.debates
-WHERE id = p_debate_id
-FOR UPDATE;
+WHERE id = p_debate_id;
 
 IF v_debate_status IS NULL THEN
   RAISE EXCEPTION 'Debate % not found', p_debate_id;
@@ -135,40 +141,72 @@ IF v_debate_status NOT IN ('scheduled', 'live') THEN
 END IF;
 ```
 
-Four decisions in that, each load-bearing:
+It is a snapshot read and settles nothing under a race. What it buys is that the
+ordinary case — a Start on a debate that is plainly over — charges nothing before it
+refuses. `listening.start_prep` reads the debate the same unlocked way.
 
-**Position — after auth, before the segment lock.** After auth, so a caller who is not
-the moderator gets 403 rather than a 409 that leaks whether the debate is over. Before
-the segment lock, so the lock order is debates → segments → speakers.
+**The race closer.** The trailing write, guarded:
 
-**`FOR UPDATE`, not a bare read.** The same reason the segment guard gives: under READ
-COMMITTED each statement takes a fresh snapshot, so an unlocked read does not
-serialize. The lock is what makes the check and the trailing UPDATE one decision
-instead of two.
+```sql
+UPDATE listening.debates
+SET status = 'live', actual_start = COALESCE(actual_start, NOW())
+WHERE id = p_debate_id AND status IN ('scheduled', 'live');
 
-**The explicit NULL branch.** `SELECT … INTO` on no rows leaves the variable NULL, and
-`NULL NOT IN (...)` is NULL — not true — so without this branch a missing debate would
-pass the guard silently. It is defensive (the auth check already fails first for a
-debate with no speakers) and it costs one line.
+IF NOT FOUND THEN
+  SELECT status INTO v_debate_status FROM listening.debates WHERE id = p_debate_id;
+  IF v_debate_status IS NULL THEN
+    RAISE EXCEPTION 'Debate % not found', p_debate_id;
+  END IF;
+  RAISE EXCEPTION 'Cannot start that segment: the debate is %', v_debate_status;
+END IF;
+```
+
+Under READ COMMITTED an UPDATE that blocks on a concurrently-updated row re-evaluates
+its `WHERE` against the new version (EvalPlanQual). So a debate cancelled between the
+two halves matches nothing, `FOUND` is false, and the `RAISE` aborts everything.
+
+**The explicit NULL branch**, in both halves. `SELECT … INTO` on no rows leaves the
+variable NULL, and `NULL NOT IN (...)` is NULL — not true — so without it a missing
+debate passes the guard silently. Defensive (the auth check fails first for a debate
+with no speakers) and one line.
 
 **The wording.** `Cannot start that segment: the debate is cancelled` matches the
-route's existing `/cannot (end|start) that segment/i` and maps to 409. `Debate % not
-found` matches `/not found/i`. **No route change is needed**, and that is a property of
-the message text, which is why it is written down here rather than left to the
-implementer.
+route's `/cannot (end|start) that segment/i`; `Debate % not found` matches
+`/not found/i`. Both → 409, **no route change**. That is a property of the message text,
+which is why it is pinned here rather than left to the implementer.
 
 ### Lock order
 
-`endDebate` (`lib/debate/end-debate.ts`) updates `listening.debates` first, then calls
-`settleClocks`, which touches segments: **debates → segments**. No `listening` function
-locks the debates row today — verified against all ten functions containing
-`FOR UPDATE`. So taking the debate lock before the segment lock introduces no
-counter-ordering, and either interleaving ends correctly:
+🔴 **This section got it wrong the first time, and the error is worth recording.** It
+said: *"No `listening` function locks the debates row today — verified against all ten
+functions containing `FOR UPDATE`."* The search criterion was the bug. **An `UPDATE`
+takes a row lock exactly as `FOR UPDATE` does**, and `listening.end_segment` takes
+`FOR UPDATE` on the segment and then, in the same transaction, runs
+`UPDATE listening.debates SET status = 'completed'` when the last segment ends. So
+end_segment is **segments → debates**, and approach A's debates-first lock closed a
+cycle with it:
 
-* **Start wins the lock.** `endDebate`'s UPDATE blocks until Start commits, then
-  cancels the debate and `settleClocks` closes the segment Start just activated.
-* **`endDebate` wins.** It commits (separate `pool.query` calls, so the lock releases
-  immediately), Start's `SELECT … FOR UPDATE` then reads `cancelled` and refuses.
+* a moderator's Start on segment A holds the debate row, then wants segment B through
+  the completion loop (which charges and banks the previously active segment);
+* the expiry timer ending segment B holds B, and wants the debate row.
+
+Postgres aborts one with SQLSTATE `40P01`. Its message, `deadlock detected`, matches
+neither of the route's patterns — so it arrives as a 500 with raw server text on the
+moderator's rail, which is this document's own anti-goal. If the victim is the timer, a
+legitimate segment end is rolled back instead.
+
+`endDebate` is not a counter-example and sets no order either way: its status UPDATE and
+`settleClocks` are separate `pool.query` calls, so it never holds both locks at once.
+The earlier claim that approach A "matched `endDebate`" was comparing statement order
+across transactions, which constrains nothing.
+
+**The real invariant: segments → speakers → debates.** The debate row goes last,
+because that is where `end_segment` takes it. Approach C holds to it — it adds no lock
+at all, and the only thing in `start_segment` that touches the debate row is the final
+UPDATE.
+
+**When checking a claim like this, grep for `UPDATE listening.debates`, not just
+`FOR UPDATE`.** This is now in CLAUDE.md.
 
 ### Tests
 

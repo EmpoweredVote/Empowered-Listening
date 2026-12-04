@@ -45,10 +45,13 @@ function definitionOf(fn: string): RegExp {
 function sourceDefining(fn: string): { file: string; sql: string } {
   for (const dir of SOURCES) {
     if (!existsSync(dir)) continue;
+    // 🔴 Comments stripped before the match. This repo's migration headers
+    // habitually quote SQL, and a later file quoting the CREATE in its header
+    // would otherwise be selected as "the definition".
     const defining = readdirSync(dir)
       .filter((f) => f.endsWith('.sql'))
       .sort()
-      .filter((f) => definitionOf(fn).test(readFileSync(path.join(dir, f), 'utf8')));
+      .filter((f) => definitionOf(fn).test(stripComments(readFileSync(path.join(dir, f), 'utf8'))));
     if (defining.length > 0) {
       const file = path.join(dir, defining[defining.length - 1]);
       return { file, sql: readFileSync(file, 'utf8') };
@@ -62,9 +65,12 @@ const SQL = MIGRATION.sql;
 
 /** The body of one function in this migration, from its CREATE to its `$$;`. */
 function bodyOf(fn: string): string {
-  const m = definitionOf(fn).exec(SQL);
+  // Comment-free for the same reason `sourceDefining` is: a header quoting the
+  // CREATE would otherwise make `$$;` slice from the wrong place.
+  const code = stripComments(SQL);
+  const m = definitionOf(fn).exec(code);
   if (!m) throw new Error(`This migration does not define listening.${fn}`);
-  const rest = SQL.slice(m.index);
+  const rest = code.slice(m.index);
   const end = rest.indexOf('$$;');
   if (end === -1) throw new Error(`Unterminated body for listening.${fn}`);
   return rest.slice(0, end);
@@ -102,13 +108,56 @@ const ROUTE_SRC = readFileSync(
 );
 
 describe('the newest definition of listening.start_segment', () => {
-  it('reads the debate row under FOR UPDATE', () => {
-    // 🔴 FOR UPDATE, not a bare read. Under READ COMMITTED every statement
-    // takes a fresh snapshot, so an unlocked read does not serialize two
-    // callers: the check and the UPDATE at the bottom would be two decisions
-    // instead of one, and `endDebate` fits between them.
+  it('checks the debate before it touches a clock, and takes no lock to do it', () => {
+    // The cheap refusal: a Start on a debate that is already over does no work
+    // and charges nothing. It is a snapshot read, so it does NOT close the
+    // race on its own — the guarded UPDATE at the bottom does that.
+    // `listening.start_prep` reads the debate the same unlocked way.
     expect(CODE).toMatch(/SELECT status INTO v_debate_status/);
-    expect(CODE).toMatch(/FROM listening\.debates\s+WHERE id = p_debate_id\s+FOR UPDATE/);
+    expect(CODE).toMatch(/FROM listening\.debates\s+WHERE id = p_debate_id;/);
+  });
+
+  it('takes no FOR UPDATE on the debate row, and writes it after every lock', () => {
+    // 🔴 This is the deadlock, and it is why the guard is a conditional write
+    // rather than a lock. `listening.end_segment` takes `FOR UPDATE` on the
+    // segment and then, in the same transaction, runs
+    // `UPDATE listening.debates SET status = 'completed'` — an UPDATE takes a
+    // row lock exactly as FOR UPDATE does, so end_segment is
+    // segments -> debates.
+    //
+    // A debates-first lock here closes a cycle with it: a moderator's Start on
+    // segment A would hold the debate row and then want segment B through the
+    // completion loop, while the expiry timer ending B holds B and wants the
+    // debate row. Postgres aborts one with SQLSTATE 40P01, whose message
+    // `deadlock detected` matches neither of the route's patterns — so it
+    // arrives as a 500 with raw server text on the moderator's rail, which is
+    // the exact thing this work set out to prevent.
+    //
+    // Taking the debate row LAST, as end_segment does, means there is no cycle
+    // to close.
+    expect(CODE).not.toMatch(/listening\.debates[^;]*FOR UPDATE/);
+    const lastLock = CODE.lastIndexOf('FOR UPDATE');
+    expect(lastLock).toBeGreaterThan(-1);
+    expect(CODE.indexOf('UPDATE listening.debates')).toBeGreaterThan(lastLock);
+  });
+
+  it('writes the debate row under a guard, and refuses when the guard matches nothing', () => {
+    // 🔴 The race closer. Under READ COMMITTED an UPDATE that blocks on a
+    // concurrently-updated row re-evaluates its WHERE against the new version
+    // (EvalPlanQual), so a debate cancelled between the check above and this
+    // statement matches nothing and `FOUND` is false. The RAISE then aborts
+    // the transaction, so the charging, banking and activation above are all
+    // rolled back — nothing is left half-done.
+    //
+    // The same idiom as `endDebate`'s guarded `status IN ('scheduled','live')`
+    // write and the idle watcher's guarded cancel.
+    expect(CODE).toMatch(
+      /UPDATE listening\.debates\s+SET status = 'live', actual_start = COALESCE\(actual_start, NOW\(\)\)\s+WHERE id = p_debate_id AND status IN \('scheduled', 'live'\);/,
+    );
+    expect(CODE).toMatch(/IF NOT FOUND THEN/);
+    // And the refusal has to name the status, which means re-reading it.
+    const notFound = CODE.slice(CODE.indexOf('IF NOT FOUND THEN'));
+    expect(notFound).toMatch(/RAISE EXCEPTION 'Cannot start that segment: the debate is %'/);
   });
 
   it('admits exactly scheduled and live, and refuses anything else', () => {
@@ -127,24 +176,21 @@ describe('the newest definition of listening.start_segment', () => {
     expect(CODE).toMatch(/RAISE EXCEPTION 'Debate % not found', p_debate_id;/);
   });
 
-  it('takes the debate lock after the authorization check and before the segment lock', () => {
+  it('checks the debate after the authorization check, and before any clock stops', () => {
     const authRaise = CODE.indexOf("RAISE EXCEPTION 'Not authorized");
-    const debatesRead = CODE.indexOf('listening.debates');
-    const firstLock = CODE.indexOf('FOR UPDATE');
-    const segmentRead = CODE.indexOf('SELECT sequence_order');
+    const debatesRead = CODE.indexOf('SELECT status INTO v_debate_status');
+    const firstCharge = CODE.indexOf('listening.charge_segment_overrun');
 
-    // After auth, so a caller who is not the moderator — nor the speaker whose
-    // prep is running — gets 403, not a 409 that leaks whether the debate ended.
+    // After auth, so a caller who is neither the moderator nor the speaker
+    // whose prep is running gets 403, not a 409 that leaks whether the debate
+    // ended.
     expect(authRaise).toBeGreaterThan(-1);
-    expect(authRaise).toBeLessThan(debatesRead);
+    expect(debatesRead).toBeGreaterThan(authRaise);
 
-    // The first lock this function takes is the debate row's.
-    expect(debatesRead).toBeLessThan(firstLock);
-
-    // debates -> segments, matching `endDebate`, which updates listening.debates
-    // before settleClocks touches segments. No other listening function locks
-    // the debates row at all, so there is no counter-ordering to deadlock with.
-    expect(firstLock).toBeLessThan(segmentRead);
+    // And before anything is charged or banked, so the ordinary refusal costs
+    // no work at all. (The guarded write at the bottom is what makes the
+    // refusal correct under a race; this one makes it cheap.)
+    expect(firstCharge).toBeGreaterThan(debatesRead);
   });
 
   it('maps every refusal it can raise to a 403 or a 409, never a 500', () => {
