@@ -136,6 +136,66 @@ describe('runEgressSweepPass', () => {
     expect(String(warn.mock.calls[0]?.[0])).toContain('EG_abc');
   });
 
+  it('says so when a pass has been stuck for longer than two intervals', async () => {
+    // The skipped tick is the only place a wedged watcher is observable: the
+    // boot line still reads "started" and every later tick returns null in
+    // silence. `stopDebateEgress` has no request timeout (a spec non-goal this
+    // round), so this is reachable today.
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    sweepOrphanedEgress.mockReturnValue(new Promise(() => {}));
+    const t0 = Date.now();
+
+    void runEgressSweepPass();
+
+    // A pass that is merely slow is not news.
+    vi.setSystemTime(t0 + EGRESS_SWEEP_POLL_MS * 2);
+    await expect(runEgressSweepPass()).resolves.toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+
+    vi.setSystemTime(t0 + EGRESS_SWEEP_POLL_MS * 2 + 1);
+    await expect(runEgressSweepPass()).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0]?.[0])).toContain('still running');
+
+    // And it does not then say it 288 times a day.
+    vi.setSystemTime(t0 + EGRESS_SWEEP_POLL_MS * 3);
+    await runEgressSweepPass();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    // An hour on, still stuck, it says so again rather than going quiet for good.
+    vi.setSystemTime(t0 + EGRESS_SWEEP_POLL_MS * 2 + 1 + 60 * 60_000);
+    await runEgressSweepPass();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts a fresh stall clock for each pass', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const t0 = Date.now();
+
+    // A pass that stalled, said so, and then finished.
+    let release!: () => void;
+    sweepOrphanedEgress.mockReturnValueOnce(
+      new Promise<SweepResultShape>(resolve => {
+        release = () => resolve(quiet());
+      }),
+    );
+    const stalled = runEgressSweepPass();
+    vi.setSystemTime(t0 + EGRESS_SWEEP_POLL_MS * 2 + 1);
+    await runEgressSweepPass();
+    expect(warn).toHaveBeenCalledTimes(1);
+    release();
+    await stalled;
+
+    // The next pass is timed from its own start, so it does not inherit the
+    // stall and announce one on its first skipped tick.
+    sweepOrphanedEgress.mockReturnValue(new Promise(() => {}));
+    void runEgressSweepPass();
+    await expect(runEgressSweepPass()).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('reports a pass that hit errors', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     sweepOrphanedEgress.mockResolvedValue({

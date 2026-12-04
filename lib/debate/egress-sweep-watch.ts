@@ -42,9 +42,31 @@ import { sweepOrphanedEgress, type SweepResult } from '@/lib/debate/teardown';
  */
 export const EGRESS_SWEEP_POLL_MS = 5 * 60_000;
 
+/**
+ * How long a pass may be in flight before a skipped tick says so, and how
+ * often it repeats while the pass is still stuck.
+ *
+ * The overlap guard is silent by design — a pass that runs long skips the next
+ * tick and that is the whole point. But `stopDebateEgress` is built with no
+ * `requestTimeout` (the other half of #158, not this round), so a pass can hang
+ * rather than run long, and then the guard never lifts. Every later tick
+ * returns early, says nothing, and the only trace of the watcher is a boot line
+ * that still reads "started". A backstop that dies in exactly the scenario it
+ * was built for must not die quietly.
+ *
+ * Re-announced hourly rather than every tick: 288 lines a day is the noise this
+ * module exists to avoid, and one line at 3am scrolls away before anyone looks.
+ */
+const STALE_PASS_MS = 2 * EGRESS_SWEEP_POLL_MS;
+const STALE_REPEAT_MS = 60 * 60_000;
+
 let timer: NodeJS.Timeout | null = null;
 /** One pass at a time: `listEgress` plus N teardowns can outlast the tick. */
 let running = false;
+/** When the in-flight pass started, so a skipped tick can tell slow from stuck. */
+let runningSince = 0;
+/** When a skipped tick last reported this pass stuck. Per pass, not global. */
+let staleReportedAt = 0;
 
 /**
  * One pass.
@@ -55,8 +77,13 @@ let running = false;
  * and a LiveKit outage must cost one pass rather than the process.
  */
 export async function runEgressSweepPass(): Promise<SweepResult | null> {
-  if (running) return null;
+  if (running) {
+    reportIfStuck(Date.now());
+    return null;
+  }
   running = true;
+  runningSince = Date.now();
+  staleReportedAt = 0;
 
   try {
     const result = await sweepOrphanedEgress();
@@ -91,6 +118,19 @@ export async function runEgressSweepPass(): Promise<SweepResult | null> {
     // the process.
     running = false;
   }
+}
+
+/** A skipped tick is silent while the pass is merely slow, loud once it is stuck. */
+function reportIfStuck(nowMs: number): void {
+  const age = nowMs - runningSince;
+  if (age <= STALE_PASS_MS) return;
+  if (staleReportedAt !== 0 && nowMs - staleReportedAt < STALE_REPEAT_MS) return;
+
+  staleReportedAt = nowMs;
+  console.warn(
+    `[egress-sweep] skipped — a pass started ${Math.round(age / 1000)}s ago is still running. ` +
+    'An orphaned egress will not be stopped while it is wedged.',
+  );
 }
 
 /**
@@ -135,4 +175,6 @@ export function stopEgressSweep(): void {
     timer = null;
   }
   running = false;
+  runningSince = 0;
+  staleReportedAt = 0;
 }
