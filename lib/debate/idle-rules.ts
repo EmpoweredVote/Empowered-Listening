@@ -65,6 +65,30 @@ export const CLOCK_RUNNING_SQL = `
 /** How long a debate must be continuously quiet before a warning is written. */
 export const IDLE_GRACE_MS = 10 * 60_000;
 
+/**
+ * The same, for a debate that has already answered once in this quiet stretch.
+ *
+ * *Chris, 2026-12-04.* A press is evidence, not merely an absence: somebody read
+ * the banner and acted, which earns a longer leash than silence does, and it
+ * halves how often a genuinely long break gets interrupted. The cost is that a
+ * press followed by walking away burns 17 minutes of egress and transcription
+ * rather than 12. That is the accepted trade.
+ *
+ * 🔴 **Not a timer that fires 15 minutes after the press.** It is the same quiet
+ * clock with a longer bound: fifteen minutes of *continuous* quiet from the
+ * answer. Anything starting in between clears the clock and nobody is asked
+ * anything; when the debate next goes quiet that is a fresh stretch, and
+ * `IDLE_GRACE_MS` applies again.
+ *
+ * 🔴 **Flat, never escalating.** Any later answer buys this same window, not a
+ * longer one. Someone pressing over and over is a person making a choice, which
+ * the design says plainly this does not guard against.
+ *
+ * And it never applies to the *first* ask — the one that catches a moderator who
+ * walked away, which is the whole point of the feature.
+ */
+export const IDLE_GRACE_AFTER_ANSWER_MS = 15 * 60_000;
+
 /** How long a warning stands, unanswered, before the debate is ended. */
 export const IDLE_WARNING_MS = 2 * 60_000;
 
@@ -98,6 +122,12 @@ export function nextQuietSince(
  * no warning exists. A warning that still stands must not be rewritten, or the
  * deadline would slide forward every tick and the debate would never end.
  *
+ * `graceMs` is passed in rather than chosen here, because which window applies
+ * is a fact about the debate's history — `IDLE_GRACE_MS` for a stretch of quiet
+ * nobody has answered, `IDLE_GRACE_AFTER_ANSWER_MS` once somebody has — and the
+ * caller is the one holding that. Required, with no default: a window picked by
+ * omission is the kind of thing that only shows up in a sitting.
+ *
  * A warning that is non-null but already past is likewise not a reason to warn
  * again: that is a warning the cancel path owns. Whether to cancel is decided
  * elsewhere, from the database row, not by this function — re-warning here
@@ -106,15 +136,17 @@ export function nextQuietSince(
 export function shouldWarnIdle({
   quietSinceMs,
   warningExpiresAtMs,
+  graceMs,
   nowMs,
 }: {
   quietSinceMs: number | null;
   warningExpiresAtMs: number | null;
+  graceMs: number;
   nowMs: number;
 }): boolean {
   if (quietSinceMs === null) return false;
   if (warningExpiresAtMs !== null) return false;
-  return nowMs - quietSinceMs >= IDLE_GRACE_MS;
+  return nowMs - quietSinceMs >= graceMs;
 }
 
 /** The deadline a warning written now would carry. */

@@ -21,7 +21,7 @@ vi.mock('@/lib/debate/end-debate', () => ({
 }));
 
 import { ABANDON_GRACE_MS } from './abandon-rules';
-import { IDLE_GRACE_MS, IDLE_WARNING_MS } from './idle-rules';
+import { IDLE_GRACE_AFTER_ANSWER_MS, IDLE_GRACE_MS, IDLE_WARNING_MS } from './idle-rules';
 import { LD_PREP_TIME_SECONDS } from './segments';
 import {
   clearStaleIdleWarnings,
@@ -404,12 +404,12 @@ describe('the idle clock', () => {
   });
 
   // 🔴 The press is the only out a room with nothing to start has, and it must
-  // buy another full IDLE_GRACE_MS -- the spec says so in those words. The
+  // buy a whole fresh window -- and a longer one than silence earns. The
   // still-here route clears the column and cannot reach this module's maps, so
   // without a memo of what it warned, the next tick reads "quiet, nothing
   // standing", re-warns from the original silence and cancels the debate about
   // two and a half minutes after somebody said they were in the room.
-  it('gives a debate that answered the check-in a whole fresh grace window', async () => {
+  it('gives a debate that answered the check-in the longer window, continuously quiet', async () => {
     sit(false);
     await sweepAbandonedDebates(T0);
     const warnAt = T0 + IDLE_GRACE_MS;
@@ -422,18 +422,81 @@ describe('the idle clock', () => {
     const answeredAt = warnAt + 30_000;
     await sweepAbandonedDebates(answeredAt);
 
-    // The moment the original deadline would have cancelled it, and every tick
-    // up to a full grace window after the answer.
+    // The moment the original deadline would have cancelled it; the moment the
+    // *unanswered* window would have asked again; and the last tick before the
+    // answered one is up.
     await sweepAbandonedDebates(answeredAt + IDLE_WARNING_MS);
-    await sweepAbandonedDebates(answeredAt + IDLE_GRACE_MS - 1);
+    await sweepAbandonedDebates(answeredAt + IDLE_GRACE_MS);
+    await sweepAbandonedDebates(answeredAt + IDLE_GRACE_AFTER_ANSWER_MS - 1);
 
     expect(updates()).toHaveLength(0);
     expect(notifyDebateChanged).toHaveBeenCalledTimes(1); // only the first warning
     expect(endDebate).not.toHaveBeenCalled();
 
     // ...and it is a fresh window, not an exemption.
-    const again = await sweepAbandonedDebates(answeredAt + IDLE_GRACE_MS);
+    const again = await sweepAbandonedDebates(answeredAt + IDLE_GRACE_AFTER_ANSWER_MS);
     expect(again.warned).toEqual([DEBATE]);
+  });
+
+  it('asks a second time on the same longer window, never a longer one still', async () => {
+    // Flat, not escalating. Somebody pressing over and over is a person making
+    // a choice, which this feature says plainly it does not guard against.
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+
+    const firstAnswer = T0 + IDLE_GRACE_MS + 30_000;
+    sit(false, null);
+    await sweepAbandonedDebates(firstAnswer);
+    const secondWarn = firstAnswer + IDLE_GRACE_AFTER_ANSWER_MS;
+    expect((await sweepAbandonedDebates(secondWarn)).warned).toEqual([DEBATE]);
+
+    const secondAnswer = secondWarn + 30_000;
+    sit(false, null);
+    query.mockClear();
+    await sweepAbandonedDebates(secondAnswer);
+    await sweepAbandonedDebates(secondAnswer + IDLE_GRACE_AFTER_ANSWER_MS - 1);
+    expect(updates()).toHaveLength(0);
+
+    const third = await sweepAbandonedDebates(secondAnswer + IDLE_GRACE_AFTER_ANSWER_MS);
+    expect(third.warned).toEqual([DEBATE]);
+  });
+
+  it('is back to the shorter window once the debate has run again', async () => {
+    // 🔴 The longer window belongs to the quiet stretch that was answered. A
+    // segment starting ends that stretch, so the next silence is somebody
+    // walking away afresh -- the case the ten minutes exist for.
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+
+    const answeredAt = T0 + IDLE_GRACE_MS + 30_000;
+    sit(false, null);
+    await sweepAbandonedDebates(answeredAt);
+
+    // The moderator gets on with it, then stops again.
+    const busyAt = answeredAt + 60_000;
+    sit(true, null);
+    await sweepAbandonedDebates(busyAt);
+
+    const quietAgain = busyAt + 30_000;
+    sit(false, null);
+    query.mockClear();
+    await sweepAbandonedDebates(quietAgain);
+    await sweepAbandonedDebates(quietAgain + IDLE_GRACE_MS - 1);
+    expect(updates()).toHaveLength(0);
+
+    const asked = await sweepAbandonedDebates(quietAgain + IDLE_GRACE_MS);
+    expect(asked.warned).toEqual([DEBATE]);
+  });
+
+  it('asks a debate that has never answered on the shorter window', async () => {
+    // The first ask is the one that catches a walked-away moderator, and it is
+    // unaffected by any of the above.
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    expect((await sweepAbandonedDebates(T0 + IDLE_GRACE_MS - 1)).warned).toEqual([]);
+    expect((await sweepAbandonedDebates(T0 + IDLE_GRACE_MS)).warned).toEqual([DEBATE]);
   });
 
   it('does not treat its own cancel-clear as an answer', async () => {

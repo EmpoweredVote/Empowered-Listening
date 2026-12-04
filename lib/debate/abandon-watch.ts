@@ -4,7 +4,14 @@ import { countParticipants } from '@/lib/livekit/room-service';
 import { endDebate } from '@/lib/debate/end-debate';
 import { notifyDebateChanged } from '@/lib/debate/notify';
 import { nextEmptySince, shouldEndAbandoned, type AbandonCandidate } from './abandon-rules';
-import { CLOCK_RUNNING_SQL, idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rules';
+import {
+  CLOCK_RUNNING_SQL,
+  IDLE_GRACE_AFTER_ANSWER_MS,
+  IDLE_GRACE_MS,
+  idleWarningDeadline,
+  nextQuietSince,
+  shouldWarnIdle,
+} from './idle-rules';
 
 /**
  * Ends a debate that everybody has left.
@@ -76,10 +83,25 @@ const quietSince = new Map<string, number>();
  * this set the next tick reads a quiet debate with no warning standing, which
  * is indistinguishable from the tick before the first warning, and re-warns
  * from the same `quietSince`. The press would then buy `IDLE_WARNING_MS` and a
- * tick, not another `IDLE_GRACE_MS`, and the debate would be cancelled about
- * two and a half minutes after somebody said they were sitting in it.
+ * tick, not a fresh window, and the debate would be cancelled about two and a
+ * half minutes after somebody said they were sitting in it.
  */
 const warned = new Set<string>();
+
+/**
+ * Debates that have answered at least once in the quiet stretch they are in.
+ *
+ * They are asked again only after `IDLE_GRACE_AFTER_ANSWER_MS` of *continuous*
+ * quiet rather than `IDLE_GRACE_MS` — a press is evidence and earns a longer
+ * leash (*Chris, 2026-12-04*). Flat, never escalating: a second answer buys the
+ * same fifteen minutes, not twenty.
+ *
+ * 🔴 Dropped the moment a clock runs, in the same breath as `quietSince`, so
+ * "this quiet stretch" means what it says. A debate that got busy again is
+ * genuinely being run; the next silence is a fresh stretch and the first ask is
+ * back to ten minutes, which is the ask that catches a walked-away moderator.
+ */
+const answered = new Set<string>();
 
 let timer: NodeJS.Timeout | null = null;
 /** One pass at a time: a slow LiveKit call must not overlap the next tick. */
@@ -169,6 +191,9 @@ export async function sweepAbandonedDebates(
     for (const id of warned) {
       if (!live.has(id)) warned.delete(id);
     }
+    for (const id of answered) {
+      if (!live.has(id)) answered.delete(id);
+    }
 
     // Idle first, as its own loop. Interleaved with the presence loop, the Nth
     // row would be decided after rows 1..N-1 had each awaited LiveKit and maybe
@@ -251,8 +276,15 @@ type IdleAction = { kind: 'clear' } | { kind: 'warn'; since: number } | { kind: 
 function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   const busy = row.busy ?? null;
   let since = nextQuietSince(quietSince.get(row.id) ?? null, busy, nowMs);
-  if (since === null) quietSince.delete(row.id);
-  else quietSince.set(row.id, since);
+  if (since === null) {
+    quietSince.delete(row.id);
+    // 🔴 Only a running clock drops the quiet clock, so this is the one place
+    // "this quiet stretch" ends. The longer, answered window goes with it: the
+    // next silence is a fresh stretch and is asked about after IDLE_GRACE_MS.
+    answered.delete(row.id);
+  } else {
+    quietSince.set(row.id, since);
+  }
 
   const standing = row.idle_warning_expires_at
     ? new Date(row.idle_warning_expires_at).getTime()
@@ -272,19 +304,25 @@ function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   // 🔴 Somebody answered: a warning this process wrote is no longer on the row,
   // and the debate is still quiet. Only the still-here route nulls the column
   // under those conditions, so the press that this module cannot be told about
-  // is read off the row instead -- and it buys another full IDLE_GRACE_MS, as
-  // the spec says it must. Without this reset the quiet clock still reads from
-  // the original silence, shouldWarnIdle is true again on this very tick, and
-  // the room is cancelled two minutes after being told people are in it.
+  // is read off the row instead. The quiet clock restarts from here, and from
+  // here the debate must be quiet for a continuous IDLE_GRACE_AFTER_ANSWER_MS
+  // before anyone is asked again -- not a timer that fires in fifteen minutes
+  // regardless: anything starting in between clears the clock and nobody is
+  // asked anything.
+  //
+  // Without this reset the clock still reads from the original silence,
+  // shouldWarnIdle is true again on this very tick, and the room is cancelled
+  // two minutes after being told people are in it.
   //
   // 🔴 Not reached by the watcher's own cancel-clear: that path removes the id
   // from `warned` before it ends the debate, so if endDebate throws after the
   // guarded UPDATE has nulled the column, the next tick retries from the clock
-  // it already had rather than starting a fresh ten minutes.
+  // it already had rather than starting a fresh window.
   if (standing === null && warned.has(row.id)) {
     since = nowMs;
     quietSince.set(row.id, nowMs);
     warned.delete(row.id);
+    answered.add(row.id);
   }
 
   // 🔴 A warning that has lapsed on a still-quiet debate is the cancel's, and the
@@ -293,7 +331,8 @@ function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   if (standing !== null && standing <= nowMs) return { kind: 'cancel' };
 
   if (since === null) return null;
-  return shouldWarnIdle({ quietSinceMs: since, warningExpiresAtMs: standing, nowMs })
+  const graceMs = answered.has(row.id) ? IDLE_GRACE_AFTER_ANSWER_MS : IDLE_GRACE_MS;
+  return shouldWarnIdle({ quietSinceMs: since, warningExpiresAtMs: standing, graceMs, nowMs })
     ? { kind: 'warn', since }
     : null;
 }
@@ -350,6 +389,7 @@ async function applyIdle(
 
     await endDebate(debateId, 'cancelled');
     quietSince.delete(debateId);
+    answered.delete(debateId);
     emptySince.delete(debateId);
     result.idleEnded.push(debateId);
     console.warn(`[abandon-watch] ended debate ${debateId} — idle warning went unanswered`);
@@ -471,5 +511,6 @@ export function stopAbandonWatch(): void {
   emptySince.clear();
   quietSince.clear();
   warned.clear();
+  answered.clear();
   running = false;
 }

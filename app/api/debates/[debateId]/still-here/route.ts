@@ -25,11 +25,14 @@ export const runtime = 'nodejs';
  * warning, so a tick that found the column cleared and did nothing else would
  * re-warn immediately from the same `quietSince` and cancel the debate about
  * two and a half minutes after somebody said they were in the room — the press
- * buying 150 seconds instead of the full `IDLE_GRACE_MS` the spec promises. So
+ * buying 150 seconds instead of the window the design promises. So
  * `abandon-watch.ts` keeps a `warned` set, and a quiet tick that finds a
- * warning it wrote gone from the row treats that as this route's answer and
- * restarts the clock. If this route ever stops being the only thing that nulls
- * a standing deadline on a still-quiet debate, that inference stops holding.
+ * warning it wrote gone from the row treats that as this route's answer,
+ * restarts the clock and remembers that this stretch has been answered: the
+ * room is asked again only after `IDLE_GRACE_AFTER_ANSWER_MS` of *continuous*
+ * quiet, fifteen minutes rather than ten. If this route ever stops being the
+ * only thing that nulls a standing deadline on a still-quiet debate, that
+ * inference stops holding.
  *
  * The participant check is in the SQL, not in a policy: the pool is the
  * service role and never consults RLS. `s.user_id = $2` cannot match a seat

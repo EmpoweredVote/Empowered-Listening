@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  IDLE_GRACE_AFTER_ANSWER_MS,
   IDLE_GRACE_MS,
   IDLE_WARNING_MS,
   idleWarningDeadline,
@@ -34,33 +35,72 @@ describe('nextQuietSince', () => {
 describe('shouldWarnIdle', () => {
   it('says nothing before the grace window is up', () => {
     expect(
-      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: null, nowMs: T0 + IDLE_GRACE_MS - 1 }),
+      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: null, graceMs: IDLE_GRACE_MS, nowMs: T0 + IDLE_GRACE_MS - 1 }),
     ).toBe(false);
   });
 
   it('warns once the grace window is up', () => {
     expect(
-      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: null, nowMs: T0 + IDLE_GRACE_MS }),
+      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: null, graceMs: IDLE_GRACE_MS, nowMs: T0 + IDLE_GRACE_MS }),
     ).toBe(true);
   });
 
   it('does not warn again while a warning stands', () => {
     const nowMs = T0 + IDLE_GRACE_MS + 1_000;
     expect(
-      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: nowMs + 60_000, nowMs }),
+      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: nowMs + 60_000, graceMs: IDLE_GRACE_MS, nowMs }),
     ).toBe(false);
   });
 
   it('does not warn again over a warning that has already lapsed', () => {
     const nowMs = T0 + IDLE_GRACE_MS + IDLE_WARNING_MS + 1_000;
     expect(
-      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: nowMs - 1, nowMs }),
+      shouldWarnIdle({ quietSinceMs: T0, warningExpiresAtMs: nowMs - 1, graceMs: IDLE_GRACE_MS, nowMs }),
+    ).toBe(false);
+  });
+
+  it('holds off for the longer window once the room has answered', () => {
+    // A press earns a longer leash than silence does (Chris, 2026-12-04). The
+    // caller supplies which window applies; this is only the comparison.
+    const args = { quietSinceMs: T0, warningExpiresAtMs: null } as const;
+    expect(
+      shouldWarnIdle({ ...args, graceMs: IDLE_GRACE_AFTER_ANSWER_MS, nowMs: T0 + IDLE_GRACE_MS }),
+    ).toBe(false);
+    expect(
+      shouldWarnIdle({
+        ...args,
+        graceMs: IDLE_GRACE_AFTER_ANSWER_MS,
+        nowMs: T0 + IDLE_GRACE_AFTER_ANSWER_MS - 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldWarnIdle({
+        ...args,
+        graceMs: IDLE_GRACE_AFTER_ANSWER_MS,
+        nowMs: T0 + IDLE_GRACE_AFTER_ANSWER_MS,
+      }),
+    ).toBe(true);
+  });
+
+  it('measures the longer window as continuous quiet, not as a delay', () => {
+    // 🔴 The answered window is the same clock with a longer bound. Anything
+    // running restarts `quietSinceMs` (nextQuietSince clears it and the next
+    // quiet tick sets a new one), so the fifteen minutes are fifteen minutes of
+    // silence, never fifteen minutes on a calendar.
+    const resumedAt = T0 + 5 * 60_000;
+    expect(
+      shouldWarnIdle({
+        quietSinceMs: resumedAt,
+        warningExpiresAtMs: null,
+        graceMs: IDLE_GRACE_AFTER_ANSWER_MS,
+        nowMs: T0 + IDLE_GRACE_AFTER_ANSWER_MS,
+      }),
     ).toBe(false);
   });
 
   it('never warns on a debate with no quiet clock', () => {
     expect(
-      shouldWarnIdle({ quietSinceMs: null, warningExpiresAtMs: null, nowMs: T0 + IDLE_GRACE_MS * 5 }),
+      shouldWarnIdle({ quietSinceMs: null, warningExpiresAtMs: null, graceMs: IDLE_GRACE_MS, nowMs: T0 + IDLE_GRACE_MS * 5 }),
     ).toBe(false);
   });
 });

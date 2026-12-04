@@ -201,6 +201,7 @@ them anything.
 | | value | what it is |
 |---|---|---|
 | `IDLE_GRACE_MS` | 10 minutes | quiet before anyone is asked |
+| `IDLE_GRACE_AFTER_ANSWER_MS` | 15 minutes | quiet before anyone is asked *again*, once this stretch has been answered |
 | `IDLE_WARNING_MS` | 2 minutes | the countdown, once asked |
 
 *Chris's numbers, 2026-12-04.* Ten minutes is comfortably past a real gap — an
@@ -259,9 +260,25 @@ Two things clear the warning and reset the quiet clock:
    has come back and is getting on with it should not also have to dismiss a
    dialog.
 
-Each answer buys another full `IDLE_GRACE_MS`. Someone determined to hold a
-debate open can; that is a person making a choice, not an accident, and it is
-not what this guards.
+**An answer buys `IDLE_GRACE_AFTER_ANSWER_MS` — fifteen minutes, not ten.**
+*Chris, 2026-12-04.* A press is evidence rather than an absence: somebody read
+the banner and acted, which earns a longer leash than silence does, and it
+halves how often a genuinely long break is interrupted.
+
+🔴 **It is the same quiet clock with a longer bound, not a timer that fires in
+fifteen minutes.** The re-ask happens only if the debate is still dead after
+fifteen minutes of *continuous* quiet from the answer. If anything starts in
+between, the clock clears and nobody is asked anything; when the debate next
+goes quiet, that is a fresh stretch and the first ask is at ten again.
+
+Three things the longer window is not. It does **not** apply to the first ask,
+which is the one that catches a walked-away moderator and stays at
+`IDLE_GRACE_MS`. It does **not** escalate — a second answer buys the same
+fifteen minutes, not twenty. And it does **not** survive the debate becoming
+busy, because that ends the quiet stretch it belongs to.
+
+Someone determined to hold a debate open can; that is a person making a choice,
+not an accident, and it is not what this guards.
 
 ### When nobody answers
 
@@ -350,6 +367,15 @@ Both raised by the builder check and answered by reading the repo:
 
 - Ten minutes quiet, then a two-minute countdown, cancellable by either speaker
   or the moderator. *Chris, 2026-12-04.*
+- **A debate that has answered is asked again only after fifteen minutes of
+  continuous quiet, not ten.** *Chris, 2026-12-04.* An explicit press is
+  evidence, not merely an absence of activity — somebody read the banner and
+  acted — so it earns a longer leash than silence does, and it halves how often
+  a genuinely long break gets interrupted. The cost, stated plainly: a press
+  followed by walking away burns **17 minutes** of egress and transcription
+  rather than 12. That is the accepted trade. Flat, never escalating; the first
+  ask stays at ten minutes; and the longer window dies the moment a clock runs
+  again.
 - Approach A, the derived idle clock in `abandon-watch`. *Chris, 2026-12-04.*
 - The Render cron is withdrawn, not deferred. *Claude's call, 2026-12-04, after
   finding it addressed a different failure from the one that has twice cost
