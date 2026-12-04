@@ -66,4 +66,8 @@ describe('the participant snapshot', () => {
   it('carries the gap setting', () => {
     expect(selectFrom('debates')).toMatch(/\bbetween_segments\b/);
   });
+
+  it('carries the idle warning deadline', () => {
+    expect(selectFrom('debates')).toMatch(/\bidle_warning_expires_at\b/);
+  });
 });

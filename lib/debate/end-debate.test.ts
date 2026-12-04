@@ -63,6 +63,16 @@ describe('endDebate', () => {
     );
   });
 
+  it('clears any idle warning when the debate ends', async () => {
+    query.mockResolvedValueOnce({ rows: [{ status: 'completed' }] }).mockResolvedValue({ rows: [] });
+
+    await endDebate(DEBATE, 'completed');
+
+    // A row left holding a deadline after it ended would render a countdown on
+    // a finished debate for ever.
+    expect(sql(0)).toContain('idle_warning_expires_at = NULL');
+  });
+
   /**
    * 🔴 **Ending a debate stops clocks, and a path that stops a clock has to
    * charge through the function that owns the charge** (CLAUDE.md). This one

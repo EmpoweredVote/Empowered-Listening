@@ -52,6 +52,10 @@ describe('the observer snapshot', () => {
     expect(selectFrom('debates')).toMatch(/\bbetween_segments\b/);
   });
 
+  it('carries the idle warning deadline', () => {
+    expect(selectFrom('debates')).toMatch(/\bidle_warning_expires_at\b/);
+  });
+
   /**
    * 🔴 Widening what this route selects must not widen which debates it
    * answers for. The pool bypasses RLS, so this `AND` is the gate — a

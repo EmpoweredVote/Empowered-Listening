@@ -19,6 +19,27 @@ export async function register() {
     } catch (err) {
       console.error('[expiry] failed to re-arm segment timers:', err);
     }
+    // The quiet clock is in memory too: a deadline from the last process would
+    // run out against a debate this one never saw go quiet.
+    //
+    // 🔴 Behind no switch, on purpose. Clearing is always the safe direction —
+    // one filtered UPDATE that can only ever remove a countdown — while leaving
+    // a deadline standing is not: with IDLE_WATCH=0 the pass's idle loop breaks
+    // before it could clear anything, so a warning written before the flip
+    // would sit on the row for ever, and every cockpit would count to zero and
+    // render "Ending now..." while nothing is left to end it. Flipping that
+    // switch mid-sitting is likeliest at exactly the moment a warning stands.
+    //
+    // Its own try: a failure above must not skip this clear (the abandon watch
+    // starts next and would cancel on a stale deadline), and a failure here must
+    // not be logged as a segment-timer failure.
+    try {
+      const { clearStaleIdleWarnings } = await import('./lib/debate/abandon-watch');
+      const cleared = await clearStaleIdleWarnings();
+      if (cleared > 0) console.log(`[idle-watch] cleared ${cleared} stale idle warning(s)`);
+    } catch (err) {
+      console.error('[idle-watch] failed to clear stale idle warnings:', err);
+    }
 
     // Ends a debate everybody has left. See lib/debate/abandon-watch.ts for
     // why this lives in the web process and what that assumes about instance

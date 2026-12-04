@@ -125,7 +125,7 @@ function request(action: 'start' | 'end' | 'repeat' = 'start') {
 function poolResponds({ egressId = null as string | null } = {}) {
   query.mockImplementation(async (sql: string) => {
     if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
-      return { rows: [{ allocated_seconds: 360 }], rowCount: 1 };
+      return { rows: [{ allocated_seconds: 360, debate_status: debateStatus }], rowCount: 1 };
     }
     if (/SELECT\s+livekit_room_name,\s*livekit_egress_id/i.test(sql)) {
       return { rows: [{ livekit_room_name: ROOM, livekit_egress_id: egressId }], rowCount: 1 };
@@ -139,10 +139,14 @@ function statements(): string[] {
   return query.mock.calls.map(c => String(c[0]));
 }
 
+/** The status the segment select reports for the debate; reset to live per test. */
+let debateStatus = 'live';
+
 const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
 beforeEach(() => {
   vi.clearAllMocks();
+  debateStatus = 'live';
   activeWorkers.clear();
   requireUserFromRequest.mockResolvedValue(USER_ID);
   hasModeratorRole.mockResolvedValue(true);
@@ -263,7 +267,7 @@ function poolRespondsForEnd({
       return { rows: [{ speaker_id: speakerId, status }], rowCount: 1 };
     }
     if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
-      return { rows: [{ allocated_seconds: 360 }], rowCount: 1 };
+      return { rows: [{ allocated_seconds: 360, debate_status: debateStatus }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -384,7 +388,7 @@ function poolRespondsForStart({
       return { rows: [{ ok }], rowCount: 1 };
     }
     if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
-      return { rows: [{ allocated_seconds: 360 }], rowCount: 1 };
+      return { rows: [{ allocated_seconds: 360, debate_status: debateStatus }], rowCount: 1 };
     }
     return { rows: [], rowCount: 0 };
   });
@@ -468,7 +472,7 @@ const PREP_B = '0a8b6ec6-7a37-4c2f-95ab-2f8c31e2d002';
 function poolRespondsWithPrep(prepping: string[] | null) {
   query.mockImplementation(async (sql: string) => {
     if (/array_agg/i.test(sql)) {
-      return { rows: [{ allocated_seconds: 360, prepping }], rowCount: 1 };
+      return { rows: [{ allocated_seconds: 360, prepping, debate_status: debateStatus }], rowCount: 1 };
     }
     if (/SELECT\s+livekit_room_name,\s*livekit_egress_id/i.test(sql)) {
       // Already running, so the egress bootstrap is not reached.
@@ -553,4 +557,34 @@ describe('POST segments — releasing the prep force-end timer', () => {
     expect(res.status).toBe(200);
     expect(cancelPrepForceEnd).not.toHaveBeenCalled();
   });
+});
+
+describe('POST segments — a debate that ended stays ended', () => {
+  // 🔴 start_segment ends with an unconditional UPDATE ... SET status = 'live',
+  // so a Start in flight when the idle watcher cancels would resurrect a debate
+  // whose egress, stream and transcription were just released. The refusal
+  // lives in the route, before the action switch.
+  for (const status of ['cancelled', 'completed']) {
+    it(`refuses to start a segment on a ${status} debate`, async () => {
+      debateStatus = status;
+
+      const res = await POST(request('start'), ctx());
+
+      expect(res.status).toBe(409);
+      expect(startSegment).not.toHaveBeenCalled();
+      // The pre-transition would flip a scheduled row; it must not even run.
+      expect(statements().some(s => /UPDATE\s+listening\.debates/i.test(s))).toBe(false);
+    });
+  }
+
+  for (const status of ['scheduled', 'live']) {
+    it(`still starts one on a ${status} debate`, async () => {
+      debateStatus = status;
+
+      const res = await POST(request('start'), ctx());
+
+      expect(res.status).toBe(200);
+      expect(startSegment).toHaveBeenCalledTimes(1);
+    });
+  }
 });
