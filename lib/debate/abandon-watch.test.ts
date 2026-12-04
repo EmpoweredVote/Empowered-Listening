@@ -327,8 +327,9 @@ describe('the idle clock', () => {
 
   it('idle writes for every row are made before any room is asked about', async () => {
     const OTHER = 'aaaaaaaa-0000-4000-8000-000000000000';
+    const order: string[] = [];
     query.mockImplementation(async (sql: string) => {
-      if (/^\s*UPDATE/i.test(sql)) return { rows: [], rowCount: 1 };
+      if (/^\s*UPDATE/i.test(sql)) { order.push('update'); return { rows: [], rowCount: 1 }; }
       return {
         rows: [
           { id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF], busy: false, idle_warning_expires_at: null },
@@ -336,15 +337,14 @@ describe('the idle clock', () => {
         ],
       };
     });
-    const order: string[] = [];
     countParticipants.mockImplementation(async () => { order.push('room'); return 2; });
     await sweepAbandonedDebates(T0);
+    order.length = 0;
     await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
-    // Second pass: both rows are warned (UPDATEs) before the first room lookup of that pass.
-    const calls = query.mock.calls.map(c => String(c[0]).trim().split(/\s/)[0]);
-    const lastPassStart = calls.lastIndexOf('SELECT');
-    expect(calls.slice(lastPassStart)).toEqual(['SELECT', 'UPDATE', 'UPDATE']);
-    expect(order.length).toBe(4);
+    // Both warnings are written before either room is asked about. The query
+    // sequence alone cannot tell this from an interleaved loop (countParticipants
+    // is not a query call), so both kinds of event go in one list.
+    expect(order).toEqual(['update', 'update', 'room', 'room']);
   });
 
   it('leaves a busy debate alone', async () => {
