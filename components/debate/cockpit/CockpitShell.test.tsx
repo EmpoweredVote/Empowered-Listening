@@ -619,4 +619,40 @@ describe('CockpitShell', () => {
     expect(document.activeElement).toBe(field);
     field.remove();
   });
+
+  describe('idle check-in banner', () => {
+    const deadline = () => new Date(Date.now() + 107_000).toISOString();
+    const seedDebate = (status: string, expiresAt: string | null) => {
+      seedNoSegment();
+      useDebateStore.setState({
+        debate: {
+          id: 'deb-1',
+          status: status as 'live',
+          livekit_room_name: 'room-1',
+          between_segments: 'prep',
+          idle_warning_expires_at: expiresAt,
+        },
+      });
+    };
+
+    it.each(['affirmative', 'negative', 'moderator'] as const)(
+      'asks a %s seat whether anyone is still here',
+      role => {
+        seedDebate('live', deadline());
+        const el = render(role);
+        const banner = el.querySelector('[data-idle-check-in]');
+        expect(banner?.textContent).toMatch(/will end in 1:4[5-7]./);
+      },
+    );
+
+    it('shows nothing for a completed debate that still carries a deadline', () => {
+      seedDebate('completed', deadline());
+      expect(render('moderator').querySelector('[data-idle-check-in]')).toBeNull();
+    });
+
+    it('shows nothing when no warning stands', () => {
+      seedDebate('live', null);
+      expect(render('moderator').querySelector('[data-idle-check-in]')).toBeNull();
+    });
+  });
 });

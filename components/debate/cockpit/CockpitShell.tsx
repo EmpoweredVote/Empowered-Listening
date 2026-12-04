@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { CockpitHeader } from './CockpitHeader';
+import { IdleCheckIn } from './IdleCheckIn';
+import { idleCheckInView } from './idle-check-in-view';
 import { bonusPools } from '@/lib/debate/bonus-pools';
 import { serverNow } from '@/lib/debate/clock';
 import type { SlotDecision } from '@/lib/debate/advance-slot';
@@ -97,6 +99,8 @@ export function CockpitShell({
   const activeSegment = useDebateStore(s => s.getActiveSegment());
   const segments = useDebateStore(s => s.segments);
   const speakers = useDebateStore(s => s.speakers);
+  const debateStatus = useDebateStore(s => s.debate?.status);
+  const idleWarningExpiresAt = useDebateStore(s => s.debate?.idle_warning_expires_at ?? null);
 
   // The override is written on toggle and never cleared. `resolveCockpitPanels`
   // compares its phaseKey and ignores a stale one, which keeps staleness a pure
@@ -277,6 +281,10 @@ export function CockpitShell({
         ? endMs - nowMs
         : null;
 
+  // The banner asks the room whether anyone is still here. It reads the same
+  // `nowMs` as everything else on the tick; the status gate is in the view rule.
+  const idleView = idleCheckInView(debateStatus, idleWarningExpiresAt, nowMs);
+
   const railItems = segmentRailItems(Object.values(segments));
   const pools = bonusPools({
     speakers: Object.values(speakers),
@@ -349,6 +357,8 @@ export function CockpitShell({
           pause: slot.pause,
         }}
       />
+
+      <IdleCheckIn debateId={debateId} warningExpiresAt={idleWarningExpiresAt} view={idleView} />
 
       <div className="grid min-h-0 flex-1" style={{ gridTemplateColumns }}>
         {/*
