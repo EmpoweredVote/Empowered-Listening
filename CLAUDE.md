@@ -152,7 +152,13 @@ fails at verify time, not at boot.
   compositing an empty room and billing for it; one ran 6h18m here. `teardownDebateMedia`
   (`lib/debate/teardown.ts`) is the only correct way to release egress, the Mux stream and the
   transcription worker — call it from any new path that ends a debate, rather than stopping one
-  of the three inline. `sweepOrphanedEgress` is the backstop, and runs whenever a segment starts.
+  of the three inline. `sweepOrphanedEgress` is the backstop. It runs whenever a segment
+  starts, and — since `lib/debate/egress-sweep-watch.ts` — every five minutes on a timer,
+  because the segment-start trigger fires at the one moment it is least needed and could
+  otherwise wait days. `EGRESS_SWEEP` is its switch (`1` on anywhere, `0` off in production);
+  unset means production only, the same shape as `SEGMENT_EXPIRY`. 🔴 **It is not registered
+  in ev-infra yet** — add the name with `sync: false` there, as `SEGMENT_EXPIRY` was, or the
+  escape hatch exists only in this file.
   An abandoned debate is now ended server-side: `lib/debate/abandon-watch.ts` polls
   LiveKit presence and cancels a `live` debate whose room has been empty of speakers
   and moderator for two minutes. Observers hold no LiveKit seat and so never keep a

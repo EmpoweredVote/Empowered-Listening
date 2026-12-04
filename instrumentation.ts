@@ -34,5 +34,22 @@ export async function register() {
     } catch (err) {
       console.error('[abandon-watch] failed to start:', err);
     }
+
+    // Stops an egress that outlived its debate. The sweep itself is older than
+    // this; what it never had was a clock, so it only ran when some other
+    // debate started a segment — the moment it is least needed. See
+    // lib/debate/egress-sweep-watch.ts. Wrapped for the same reason as the
+    // block above it: a backstop that cannot start is a backstop we lose, not
+    // a reason to refuse to serve.
+    try {
+      const { startEgressSweep, shouldRunEgressSweep, EGRESS_SWEEP_POLL_MS } =
+        await import('./lib/debate/egress-sweep-watch');
+      if (shouldRunEgressSweep()) {
+        startEgressSweep();
+        console.log(`[egress-sweep] started — sweeping every ${EGRESS_SWEEP_POLL_MS / 60_000}m`);
+      }
+    } catch (err) {
+      console.error('[egress-sweep] failed to start:', err);
+    }
   }
 }
