@@ -192,15 +192,28 @@ export async function POST(
   // charges the prep on the segment it starts; `repeat_segment` charges every
   // prep in the debate, which is why this is a list rather than one id.
   const pool = getPool();
-  const { rows } = await pool.query<{ allocated_seconds: number; prepping: string[] | null }>(
-    `SELECT s.allocated_seconds,
+  const { rows } = await pool.query<{ allocated_seconds: number; prepping: string[] | null; debate_status: string }>(
+    `SELECT s.allocated_seconds, d.status AS debate_status,
             (SELECT array_agg(p.id) FROM listening.debate_segments p
               WHERE p.debate_id = $2 AND p.prep_started_at IS NOT NULL) AS prepping
        FROM listening.debate_segments s
+       JOIN listening.debates d ON d.id = s.debate_id
       WHERE s.id = $1 AND s.debate_id = $2`,
     [segmentId, debateId],
   );
   if (rows.length === 0) return NextResponse.json({ error: 'Segment not found' }, { status: 404 });
+  // 🔴 A debate that has ended stays ended. Refused before the action switch,
+  // not inside the start branch: every action on a finished debate is a no-op
+  // at best, and listening.start_segment ends with an unconditional
+  // SET status = 'live' that would resurrect a debate the idle watcher just
+  // cancelled and released the media of. The pre-transition below is guarded
+  // on 'scheduled' and does not catch that.
+  if (rows[0].debate_status !== 'scheduled' && rows[0].debate_status !== 'live') {
+    return NextResponse.json(
+      { error: `This debate is ${rows[0].debate_status} and can no longer be changed` },
+      { status: 409 },
+    );
+  }
   const durationSeconds = rows[0].allocated_seconds;
   const preppingSegmentIds = rows[0].prepping ?? [];
 
