@@ -8,11 +8,11 @@ let _mux: Mux | null = null;
 
 function getMux(): Mux {
   if (!_mux) {
+    // Deliberately the SDK's own defaults. The one call that needs a tighter
+    // budget asks for it per request — see `lib/mux/client-options.ts`.
     _mux = new Mux({
       tokenId: env.MUX_TOKEN_ID,
       tokenSecret: env.MUX_TOKEN_SECRET,
-      timeout: MUX_REQUEST_TIMEOUT_MS,
-      maxRetries: MUX_MAX_RETRIES,
     });
   }
   return _mux;
@@ -54,7 +54,10 @@ export async function createMuxLiveStream(): Promise<MuxStreamInfo> {
  * `deleteMuxLiveStream`.
  */
 export async function completeMuxLiveStream(muxStreamId: string): Promise<void> {
-  await getMux().video.liveStreams.complete(muxStreamId);
+  await getMux().video.liveStreams.complete(muxStreamId, {
+    timeout: MUX_REQUEST_TIMEOUT_MS,
+    maxRetries: MUX_MAX_RETRIES,
+  });
 }
 
 /**

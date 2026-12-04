@@ -10,6 +10,10 @@ vi.mock('@/lib/db/pool', () => ({
   getPool: () => ({ query: (...args: unknown[]) => query(...args) }),
 }));
 vi.mock('@/lib/transcription/registry', () => ({ activeWorkers: new Map() }));
+// The budget test reaches lib/supabase/broadcast, whose env schema is fail-fast.
+vi.mock('@/lib/env', () => ({
+  env: { NEXT_PUBLIC_SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'k' },
+}));
 vi.mock('@/lib/livekit/egress-service', () => ({
   stopDebateEgress: (id: string) => stopDebateEgress(id),
 }));
@@ -19,7 +23,7 @@ vi.mock('@/lib/mux/client', () => ({
 
 import { activeWorkers } from '@/lib/transcription/registry';
 import type { TranscriptionWorker } from '@/lib/transcription/worker';
-import { teardownDebateMedia, WORKER_STOP_TIMEOUT_MS } from './teardown';
+import { EGRESS_STOP_TIMEOUT_MS, teardownDebateMedia, WORKER_STOP_TIMEOUT_MS } from './teardown';
 
 const DEBATE = 'd008dcf0-4430-4537-a901-94d8719c0673';
 
@@ -100,19 +104,58 @@ describe('teardownDebateMedia', () => {
     expect(result.errors).toEqual([]);
   });
 
+  it('gives up on a LiveKit egress stop that will not answer', async () => {
+    vi.useFakeTimers();
+    // The SDK's own requestTimeout is per *attempt*, and a LiveKit Cloud host
+    // retries up to three times, so bounding the wall clock means bounding it
+    // from out here.
+    stopDebateEgress.mockReturnValue(new Promise<void>(() => {}));
+
+    const pending = teardownDebateMedia(DEBATE);
+    await vi.advanceTimersByTimeAsync(EGRESS_STOP_TIMEOUT_MS + 1);
+    const result = await pending;
+
+    expect(result.egressStopped).toBe(false);
+    expect(result.errors.join(' ')).toContain('timed out');
+  });
+
+  it('still completes the Mux stream when the egress stop timed out', async () => {
+    vi.useFakeTimers();
+    // Each step is attempted independently — one hanging must not take the
+    // others with it, which is the whole reason they are not one try/catch.
+    stopDebateEgress.mockReturnValue(new Promise<void>(() => {}));
+
+    const pending = teardownDebateMedia(DEBATE);
+    await vi.advanceTimersByTimeAsync(EGRESS_STOP_TIMEOUT_MS + 1);
+    const result = await pending;
+
+    expect(completeMuxLiveStream).toHaveBeenCalledWith('stream_1');
+    expect(result.muxCompleted).toBe(true);
+  });
+
   it('bounds the whole teardown well inside the client\'s patience', async () => {
     // The client gives up at END_DEBATE_TIMEOUT_MS; the server must finish
     // first or the moderator is told "not confirmed" about a debate that did
     // in fact end.
-    const { LIVEKIT_REQUEST_TIMEOUT_SECONDS } = await import('@/lib/livekit/client-options');
-    const { MUX_REQUEST_TIMEOUT_MS, MUX_MAX_RETRIES } = await import('@/lib/mux/client-options');
+    //
+    // 🔴 Every term here is a bound *we* impose, never an SDK's own. A review
+    // on 2026-12-04 caught this sum built out of SDK settings instead, and it
+    // was wrong by 23 seconds: `requestTimeout` is per attempt, and LiveKit
+    // Cloud retries three times. An SDK number belongs in this sum only where
+    // nothing of ours wraps it.
+    const { MUX_REQUEST_TIMEOUT_MS, MUX_MAX_RETRIES, MUX_RETRY_BACKOFF_BUDGET_MS } =
+      await import('@/lib/mux/client-options');
+    const { BROADCAST_TIMEOUT_MS } = await import('@/lib/supabase/broadcast');
     const { END_DEBATE_TIMEOUT_MS } = await import('./end-debate-state');
 
     const worstCaseMs =
-      LIVEKIT_REQUEST_TIMEOUT_SECONDS * 1000 +
-      MUX_REQUEST_TIMEOUT_MS * (MUX_MAX_RETRIES + 1) +
-      WORKER_STOP_TIMEOUT_MS;
+      EGRESS_STOP_TIMEOUT_MS +
+      MUX_REQUEST_TIMEOUT_MS * (MUX_MAX_RETRIES + 1) + MUX_RETRY_BACKOFF_BUDGET_MS +
+      WORKER_STOP_TIMEOUT_MS +
+      BROADCAST_TIMEOUT_MS;
 
     expect(worstCaseMs).toBeLessThan(END_DEBATE_TIMEOUT_MS);
+    // And with room to spare, so a later step does not quietly eat the margin.
+    expect(END_DEBATE_TIMEOUT_MS - worstCaseMs).toBeGreaterThanOrEqual(10_000);
   });
 });

@@ -1,6 +1,7 @@
 import 'server-only';
 import { pool } from '@/lib/db/pool';
 import { activeWorkers } from '@/lib/transcription/registry';
+import { withTimeout } from '@/lib/util/with-timeout';
 import {
   debateIdFromRoomName,
   shouldStopEgress,
@@ -8,41 +9,35 @@ import {
 } from './teardown-rules';
 
 /**
- * How long to wait for a transcription worker to stop.
+ * How long to wait for LiveKit to confirm an egress has stopped.
  *
- * The other two steps are bounded by their SDKs (`livekitClientOptions`,
- * `MUX_REQUEST_TIMEOUT_MS`). This one is ours, and it is unbounded by nature:
- * `worker.stop()` awaits a Deepgram flush, which writes to the database, and
- * then a LiveKit room disconnect.
+ * 🔴 **Not the same thing as the SDK's `requestTimeout`, and it is not
+ * redundant with it.** That one is per *attempt*: on a LiveKit Cloud host the
+ * client retries a timed-out request across regions up to three times, with
+ * backoff, so a 10-second `requestTimeout` is a 30-second call. The only way
+ * to bound the wall clock from here is to bound it from out here. A review on
+ * 2026-12-04 caught this being assumed the other way round.
  *
- * 🔴 **This bounds the wait, not the work.** There is nothing to abort — the
- * flush keeps running and will very likely finish a moment later. That is the
- * right trade here rather than a reason for a longer wait: the worker is
- * already out of `activeWorkers` by this point, so nothing will ever await it
- * again, and the closing words landing a second after the debate row says
- * `completed` costs nobody anything. A moderator watching "Releasing the video
- * stream…" is the one paying for the wait.
+ * Giving up is safe because the request has still been *sent* — the egress
+ * very likely stops moments later — and because `sweepOrphanedEgress` runs
+ * every five minutes and would catch it even if it did not.
  */
-export const WORKER_STOP_TIMEOUT_MS = 10_000;
+export const EGRESS_STOP_TIMEOUT_MS = 10_000;
 
 /**
- * Resolve `promise`, or reject with a timeout once `ms` has passed.
+ * How long to wait for a transcription worker to stop.
  *
- * The underlying work is not cancelled; see the note above.
+ * `worker.stop()` is ours and unbounded by nature: it awaits a Deepgram flush,
+ * which writes to the database, and then a LiveKit room disconnect.
+ *
+ * 🔴 **This bounds the wait, not the work**, so it is a backstop rather than
+ * the mechanism. The real bounds are inside `worker.stop()`, which times the
+ * flush and the disconnect separately so that a wedged flush cannot leave the
+ * worker sitting in the LiveKit room. This number only catches a `stop()` that
+ * finds a way to hang anyway. The worker is already out of `activeWorkers` by
+ * this point, so nothing will ever await it again.
  */
-async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
+export const WORKER_STOP_TIMEOUT_MS = 10_000;
 
 export interface TeardownResult {
   egressStopped: boolean;
@@ -83,7 +78,7 @@ export async function teardownDebateMedia(debateId: string): Promise<TeardownRes
   if (egressId) {
     try {
       const { stopDebateEgress } = await import('@/lib/livekit/egress-service');
-      await stopDebateEgress(egressId);
+      await withTimeout(stopDebateEgress(egressId), EGRESS_STOP_TIMEOUT_MS, 'egress stop');
       egressStopped = true;
     } catch (err) {
       errors.push(`egress stop failed: ${err instanceof Error ? err.message : String(err)}`);

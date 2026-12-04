@@ -44,11 +44,14 @@ beforeEach(() => {
 });
 
 describe('LIVEKIT_REQUEST_TIMEOUT_SECONDS', () => {
-  it('is short enough that a teardown step cannot hang the request that ends a debate', async () => {
+  it('stays at or above the threshold that keeps region failover alive', async () => {
     const { LIVEKIT_REQUEST_TIMEOUT_SECONDS } = await import('./client-options');
-    expect(LIVEKIT_REQUEST_TIMEOUT_SECONDS).toBeGreaterThan(0);
-    expect(LIVEKIT_REQUEST_TIMEOUT_SECONDS).toBeLessThanOrEqual(15);
+    // Below MIN_FAILOVER_TIMEOUT_SECONDS the SDK stops failing over between
+    // regions, which is what keeps a debate startable when one is unwell.
+    // Shortening this is not the way to bound a call — see EGRESS_STOP_TIMEOUT_MS.
+    expect(LIVEKIT_REQUEST_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(5);
   });
+
 });
 
 describe('the egress client', () => {
