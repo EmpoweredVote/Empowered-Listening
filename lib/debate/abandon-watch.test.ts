@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const query = vi.fn();
 const countParticipants = vi.fn();
 const endDebate = vi.fn();
+const notifyDebateChanged = vi.fn();
 
 vi.mock('@/lib/db/pool', () => ({
   getPool: () => ({ query: (...args: unknown[]) => query(...args) }),
@@ -15,10 +16,15 @@ vi.mock('@/lib/livekit/room-service', () => ({
 vi.mock('@/lib/debate/end-debate', () => ({
   endDebate: (id: string, outcome: string) => endDebate(id, outcome),
 }));
+vi.mock('@/lib/debate/notify', () => ({
+  notifyDebateChanged: (id: string, reason: string) => notifyDebateChanged(id, reason),
+}));
 
 import { ABANDON_GRACE_MS } from './abandon-rules';
+import { IDLE_GRACE_MS, IDLE_WARNING_MS } from './idle-rules';
 import {
   pendingAbandonClocks,
+  pendingIdleClocks,
   shouldStartAbandonWatch,
   stopAbandonWatch,
   sweepAbandonedDebates,
@@ -41,6 +47,7 @@ beforeEach(() => {
   query.mockReset();
   countParticipants.mockReset();
   endDebate.mockReset().mockResolvedValue({ status: 'cancelled', teardown: {} });
+  notifyDebateChanged.mockReset().mockResolvedValue(undefined);
   stopAbandonWatch();
 });
 
@@ -54,10 +61,10 @@ describe('sweepAbandonedDebates', () => {
     countParticipants.mockResolvedValue(0);
 
     const first = await sweepAbandonedDebates(T0);
-    expect(first).toEqual({ checked: 1, ended: [] });
+    expect(first).toEqual({ checked: 1, ended: [], warned: [] });
 
     const later = await sweepAbandonedDebates(T0 + ABANDON_GRACE_MS);
-    expect(later).toEqual({ checked: 1, ended: [DEBATE] });
+    expect(later).toEqual({ checked: 1, ended: [DEBATE], warned: [] });
     expect(endDebate).toHaveBeenCalledTimes(1);
   });
 
@@ -134,7 +141,7 @@ describe('sweepAbandonedDebates', () => {
     // The interval fires again before the first pass has answered.
     const overlapping = await sweepAbandonedDebates(T0 + 30_000);
 
-    expect(overlapping).toEqual({ checked: 0, ended: [] });
+    expect(overlapping).toEqual({ checked: 0, ended: [], warned: [] });
     expect(countParticipants).toHaveBeenCalledTimes(1);
 
     release(0);
@@ -170,7 +177,7 @@ describe('sweepAbandonedDebates', () => {
     oneLiveDebate();
     countParticipants.mockRejectedValue(new Error('LiveKit credentials are not configured'));
 
-    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 1, ended: [] });
+    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 1, ended: [], warned: [] });
     expect(endDebate).not.toHaveBeenCalled();
   });
 
@@ -195,7 +202,7 @@ describe('sweepAbandonedDebates', () => {
 
   it('resolves rather than throwing when the database is unreachable', async () => {
     query.mockRejectedValue(new Error('connection refused'));
-    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 0, ended: [] });
+    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 0, ended: [], warned: [] });
   });
 
   it('asks only for live debates, never scanning the table', async () => {
@@ -254,5 +261,143 @@ describe('shouldStartAbandonWatch', () => {
 
   it('can be turned off deliberately, as an escape hatch in production', () => {
     expect(shouldStartAbandonWatch({ NODE_ENV: 'production', ABANDON_WATCH: '0' })).toBe(false);
+  });
+});
+
+describe('the idle clock', () => {
+  /** One live debate with somebody in the room, so only the idle rules act. */
+  function sit(busy: boolean | null, idleWarningExpiresAt: Date | null = null) {
+    query.mockImplementation(async (sql: string) => {
+      if (/^\s*UPDATE/i.test(sql)) return { rows: [], rowCount: 1 };
+      return {
+        rows: [{
+          id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF, MOD],
+          busy, idle_warning_expires_at: idleWarningExpiresAt,
+        }],
+      };
+    });
+    countParticipants.mockResolvedValue(2);
+  }
+  const updates = () =>
+    query.mock.calls.filter(c => /^\s*UPDATE/i.test(String(c[0])));
+
+  it('asks whether a clock is running in the same query as the seats', async () => {
+    sit(true);
+    await sweepAbandonedDebates(T0);
+
+    const selects = query.mock.calls.filter(c => /^\s*SELECT/i.test(String(c[0])));
+    expect(selects).toHaveLength(1);
+    const sql = String(selects[0][0]);
+    expect(sql).toMatch(/EXISTS/i);
+    expect(sql).toContain('busy');
+    expect(sql).toContain("status = 'live'");
+    expect(sql).toContain('paused_remaining_seconds IS NULL');
+    expect(sql).toContain('prep_started_at IS NOT NULL');
+    expect(sql).toContain('idle_warning_expires_at');
+  });
+
+  it('leaves a busy debate alone', async () => {
+    sit(true);
+    await sweepAbandonedDebates(T0);
+    const r = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS * 3);
+
+    expect(r.warned).toEqual([]);
+    expect(updates()).toHaveLength(0);
+    expect(pendingIdleClocks()).toBe(0);
+  });
+
+  // Review Focus 4
+  it('reads a segment overdue by more than twice its length as quiet', async () => {
+    sit(true);
+    await sweepAbandonedDebates(T0);
+    const sql = String(query.mock.calls[0][0]);
+    // Decided in SQL: a segment still active past twice its allotment is not running.
+    expect(sql).toMatch(/actual_start\s*\+[^)]*allocated_seconds\s*\*\s*2/);
+    expect(sql).toMatch(/now\(\)/i);
+  });
+
+  it('warns once the debate has been quiet for the grace window', async () => {
+    sit(false);
+    const first = await sweepAbandonedDebates(T0);
+    expect(first.warned).toEqual([]);
+
+    const just = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS - 1);
+    expect(just.warned).toEqual([]);
+
+    const later = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+    expect(later.warned).toEqual([DEBATE]);
+  });
+
+  it('writes a deadline IDLE_WARNING_MS ahead and nudges clients', async () => {
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+
+    const ups = updates();
+    expect(ups).toHaveLength(1);
+    const [sql, params] = ups[0] as [string, unknown[]];
+    expect(sql).toContain('idle_warning_expires_at');
+    expect(sql).toContain("status = 'live'");
+    expect(params[0]).toBe(DEBATE);
+    expect(params[1]).toEqual(new Date(T0 + IDLE_GRACE_MS + IDLE_WARNING_MS));
+    expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'idle-warning');
+  });
+
+  it('does not warn twice while a warning stands', async () => {
+    sit(false, new Date(T0 + IDLE_GRACE_MS + IDLE_WARNING_MS));
+    await sweepAbandonedDebates(T0);
+    const r = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS + 30_000);
+
+    expect(r.warned).toEqual([]);
+    expect(updates()).toHaveLength(0);
+  });
+
+  it('clears the warning and the clock the moment a segment starts', async () => {
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    expect(pendingIdleClocks()).toBe(1);
+
+    sit(true, new Date(T0 + IDLE_GRACE_MS + IDLE_WARNING_MS));
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS + 30_000);
+
+    expect(pendingIdleClocks()).toBe(0);
+    const ups = updates();
+    expect(ups).toHaveLength(1);
+    expect(String(ups[0][0])).toMatch(/idle_warning_expires_at\s*=\s*NULL/i);
+    expect(notifyDebateChanged).toHaveBeenCalledWith(DEBATE, 'idle-warning-cleared');
+  });
+
+  it('starts no clock when the query fails', async () => {
+    sit(null);
+    await sweepAbandonedDebates(T0);
+    const r = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS * 3);
+
+    expect(pendingIdleClocks()).toBe(0);
+    expect(r.warned).toEqual([]);
+    expect(updates()).toHaveLength(0);
+  });
+
+  it('cannot warn on a null reading even with a clock already running', async () => {
+    sit(false);
+    await sweepAbandonedDebates(T0);
+
+    // The reading is lost for longer than the grace window. Activity may have
+    // resumed; stale evidence must not warn.
+    sit(null);
+    const r = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS * 2);
+
+    expect(r.warned).toEqual([]);
+    expect(updates()).toHaveLength(0);
+    expect(pendingIdleClocks()).toBe(1);
+  });
+
+  it('forgets the clock for a debate that is no longer live', async () => {
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    expect(pendingIdleClocks()).toBe(1);
+
+    query.mockResolvedValue({ rows: [] });
+    await sweepAbandonedDebates(T0 + 30_000);
+    expect(pendingIdleClocks()).toBe(0);
   });
 });

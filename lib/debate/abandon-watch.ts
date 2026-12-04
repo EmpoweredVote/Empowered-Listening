@@ -2,7 +2,9 @@ import 'server-only';
 import { getPool } from '@/lib/db/pool';
 import { countParticipants } from '@/lib/livekit/room-service';
 import { endDebate } from '@/lib/debate/end-debate';
+import { notifyDebateChanged } from '@/lib/debate/notify';
 import { nextEmptySince, shouldEndAbandoned, type AbandonCandidate } from './abandon-rules';
+import { idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rules';
 
 /**
  * Ends a debate that everybody has left.
@@ -42,6 +44,18 @@ import { nextEmptySince, shouldEndAbandoned, type AbandonCandidate } from './aba
  * `status IN ('scheduled','live')`, so the second caller gets
  * `already ended` — but at that point this belongs in a single worker or
  * behind an advisory lock rather than in every web process.
+ *
+ * **A second question, asked of the same rows: is anybody running it?** A room
+ * can hold people while no clock runs, because a moderator who walks away with
+ * the tab open keeps the debate (and its egress, Mux stream and transcription
+ * billing) going indefinitely. Each tick therefore also reads `busy` — a
+ * correlated EXISTS in the one query, not a second round trip — and keeps a quiet
+ * clock the way it keeps `emptySince`. After `IDLE_GRACE_MS` of quiet it writes
+ * `idle_warning_expires_at` and nudges clients, which asks the room whether
+ * anyone is still there. Ending the debate when that lapses is not done here.
+ * A `scheduled` debate is never timed: `status` only becomes `live` in the same
+ * branch that bootstraps the Mux stream and the egress, so a `scheduled` debate
+ * holds nothing, and the `d.status = 'live'` filter already excludes it.
  */
 
 /** How often the watcher looks. Grace is two minutes, so this costs little. */
@@ -49,6 +63,9 @@ export const ABANDON_POLL_MS = 30_000;
 
 /** debateId -> when its room was first seen empty. */
 const emptySince = new Map<string, number>();
+
+/** debateId -> when it was first seen with no clock running. Pruned with `emptySince`. */
+const quietSince = new Map<string, number>();
 
 let timer: NodeJS.Timeout | null = null;
 /** One pass at a time: a slow LiveKit call must not overlap the next tick. */
@@ -61,17 +78,28 @@ interface LiveDebateRow {
   livekit_room_name: string | null;
   /** The debate's own seats — see `countParticipants` on why this is needed. */
   identities: string[];
+  /** A clock is genuinely running. Null when the reading is unavailable. */
+  busy: boolean | null;
+  /** The standing idle warning's deadline, if one has been written. */
+  idle_warning_expires_at: Date | string | null;
 }
 
 export interface AbandonSweepResult {
   checked: number;
   /** Debates ended by this pass. */
   ended: string[];
+  /** Debates this pass warned of idleness. */
+  warned: string[];
 }
 
 /** How many debates are being timed. Exported for tests. */
 export function pendingAbandonClocks(): number {
   return emptySince.size;
+}
+
+/** How many debates have a quiet clock running. Exported for tests. */
+export function pendingIdleClocks(): number {
+  return quietSince.size;
 }
 
 /**
@@ -84,10 +112,10 @@ export function pendingAbandonClocks(): number {
 export async function sweepAbandonedDebates(
   nowMs: number = Date.now(),
 ): Promise<AbandonSweepResult> {
-  if (running) return { checked: 0, ended: [] };
+  if (running) return { checked: 0, ended: [], warned: [] };
   running = true;
 
-  const result: AbandonSweepResult = { checked: 0, ended: [] };
+  const result: AbandonSweepResult = { checked: 0, ended: [], warned: [] };
 
   try {
     // Filtered to live debates, never a scan: this instance is shared and on a
@@ -100,11 +128,29 @@ export async function sweepAbandonedDebates(
               COALESCE(
                 array_agg(ds.livekit_identity) FILTER (WHERE ds.livekit_identity IS NOT NULL),
                 '{}'
-              ) AS identities
+              ) AS identities,
+              d.idle_warning_expires_at,
+              -- A clock is genuinely running: an unpaused active segment still
+              -- inside twice its allotment (a segment left 'active' for hours
+              -- past that is not being run, Review Focus 4), or a prep under
+              -- way. Same spelling as rescheduleActiveSegments and
+              -- reschedulePendingPreps in expiry-registry.ts.
+              EXISTS (
+                SELECT 1
+                  FROM listening.debate_segments s
+                 WHERE s.debate_id = d.id
+                   AND (
+                     (s.status = 'active'
+                      AND s.paused_remaining_seconds IS NULL
+                      AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
+                     OR
+                     (s.status = 'upcoming' AND s.prep_started_at IS NOT NULL)
+                   )
+              ) AS busy
          FROM listening.debates d
          LEFT JOIN listening.debate_speakers ds ON ds.debate_id = d.id
         WHERE d.status = 'live'
-        GROUP BY d.id`,
+        GROUP BY d.id, d.idle_warning_expires_at`,
     );
     result.checked = rows.length;
 
@@ -114,9 +160,17 @@ export async function sweepAbandonedDebates(
     for (const id of emptySince.keys()) {
       if (!live.has(id)) emptySince.delete(id);
     }
+    for (const id of quietSince.keys()) {
+      if (!live.has(id)) quietSince.delete(id);
+    }
 
     for (const row of rows) {
       try {
+        // The decision is synchronous; only a write is awaited, so a tick with
+        // nothing to write reaches the room lookup in the same turn it always did.
+        const idle = watchIdle(row, nowMs);
+        if (idle) await applyIdle(row.id, idle, nowMs, result);
+
         if (!row.livekit_room_name) {
           // Nullable column. A null handed to listParticipants would read as a
           // missing room, which reads as an empty one — cancelling a debate on
@@ -166,6 +220,75 @@ export async function sweepAbandonedDebates(
 }
 
 /**
+ * The idle half of a tick: hold the quiet clock, warn when it has run long
+ * enough, clear a standing warning the moment a clock runs again.
+ *
+ * Independent of presence on purpose — it runs before the room is consulted, so
+ * a debate with no room name or an unreachable LiveKit still gets timed. A
+ * failure here is the caller's per-debate catch, never the pass's.
+ */
+type IdleAction = { kind: 'clear' } | { kind: 'warn'; since: number };
+
+function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
+  const busy = row.busy ?? null;
+  const since = nextQuietSince(quietSince.get(row.id) ?? null, busy, nowMs);
+  if (since === null) quietSince.delete(row.id);
+  else quietSince.set(row.id, since);
+
+  const standing = row.idle_warning_expires_at
+    ? new Date(row.idle_warning_expires_at).getTime()
+    : null;
+
+  if (busy === null) {
+    // 🔴 Unknown reading: hold the clock (nextQuietSince did) and warn nothing.
+    // shouldWarnIdle takes no busy argument, so it cannot tell a quiet tick from
+    // one where the database could not be asked; calling it here would warn on
+    // stale evidence while activity may well have resumed.
+    return null;
+  }
+
+  // Something is running again, so a standing question is moot.
+  if (busy) return standing !== null ? { kind: 'clear' } : null;
+
+  if (since === null) return null;
+  return shouldWarnIdle({ quietSinceMs: since, warningExpiresAtMs: standing, nowMs })
+    ? { kind: 'warn', since }
+    : null;
+}
+
+async function applyIdle(
+  debateId: string,
+  action: IdleAction,
+  nowMs: number,
+  result: AbandonSweepResult,
+): Promise<void> {
+  if (action.kind === 'clear') {
+    // Only for a live debate, like every other write here.
+    await getPool().query(
+      `UPDATE listening.debates
+          SET idle_warning_expires_at = NULL
+        WHERE id = $1 AND status = 'live' AND idle_warning_expires_at IS NOT NULL`,
+      [debateId],
+    );
+    await notifyDebateChanged(debateId, 'idle-warning-cleared');
+    return;
+  }
+
+  const { rowCount } = await getPool().query(
+    `UPDATE listening.debates
+        SET idle_warning_expires_at = $2
+      WHERE id = $1 AND status = 'live'`,
+    [debateId, idleWarningDeadline(nowMs)],
+  );
+  if (rowCount === 0) return;
+  result.warned.push(debateId);
+  console.warn(
+    `[abandon-watch] warned debate ${debateId} — quiet since ${new Date(action.since).toISOString()}`,
+  );
+  await notifyDebateChanged(debateId, 'idle-warning');
+}
+
+/**
  * Should this process run the watcher at all?
  *
  * Deployed: yes. A local checkout: no, unless asked.
@@ -208,5 +331,6 @@ export function stopAbandonWatch(): void {
     timer = null;
   }
   emptySince.clear();
+  quietSince.clear();
   running = false;
 }
