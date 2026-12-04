@@ -10,6 +10,7 @@ vi.mock('@/lib/auth/client-session', () => ({
 
 import { EndDebateControl } from './EndDebateControl';
 import { useDebateStore } from '@/store/debateStore';
+import { END_DEBATE_TIMEOUT_MESSAGE, END_DEBATE_TIMEOUT_MS } from '@/lib/debate/end-debate-state';
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
@@ -141,5 +142,74 @@ describe('EndDebateControl', () => {
     await press(cancelBtn(el));
     expect(authFetch).toHaveBeenCalledTimes(1);
     await act(async () => resolve({ ok: true, text: async () => '', statusText: '' }));
+  });
+});
+
+describe('EndDebateControl timeout', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('stops saying it is releasing the stream once the request outlasts the budget', async () => {
+    vi.useFakeTimers();
+    authFetch.mockReturnValue(new Promise(() => {}));
+    const el = render(true);
+
+    await press(finishBtn(el));
+    expect(el.querySelector('[role="status"]')?.textContent).toMatch(/Releasing/);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(END_DEBATE_TIMEOUT_MS);
+    });
+
+    expect(el.querySelector('[role="status"]')?.textContent).toContain(
+      END_DEBATE_TIMEOUT_MESSAGE,
+    );
+  });
+
+  it('lets the moderator try again after giving up', async () => {
+    vi.useFakeTimers();
+    authFetch.mockReturnValue(new Promise(() => {}));
+    const el = render(true);
+
+    await press(finishBtn(el));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(END_DEBATE_TIMEOUT_MS);
+    });
+
+    // A teardown that did not happen is a debate still holding an egress, so
+    // the failure has to leave a way forward.
+    expect(finishBtn(el)!.disabled).toBe(false);
+    expect(cancelBtn(el)!.disabled).toBe(false);
+  });
+
+  it('abandons the request it gave up on', async () => {
+    vi.useFakeTimers();
+    authFetch.mockReturnValue(new Promise(() => {}));
+    const el = render(true);
+
+    await press(finishBtn(el));
+    const signal = authFetch.mock.calls[0][1].signal as AbortSignal;
+    expect(signal.aborted).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(END_DEBATE_TIMEOUT_MS);
+    });
+
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('does not fire the timeout at a request that already answered', async () => {
+    vi.useFakeTimers();
+    const el = render(true);
+
+    await press(finishBtn(el));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(END_DEBATE_TIMEOUT_MS * 2);
+    });
+
+    // Success is terminal; a late timer must not reopen it.
+    expect(el.querySelector('[role="status"]')?.textContent).toMatch(/^Debate ended\./);
+    expect(finishBtn(el)!.disabled).toBe(true);
   });
 });

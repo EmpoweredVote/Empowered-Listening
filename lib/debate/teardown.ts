@@ -1,11 +1,43 @@
 import 'server-only';
 import { pool } from '@/lib/db/pool';
 import { activeWorkers } from '@/lib/transcription/registry';
+import { withTimeout } from '@/lib/util/with-timeout';
 import {
   debateIdFromRoomName,
   shouldStopEgress,
   type DebateLifecycle,
 } from './teardown-rules';
+
+/**
+ * How long to wait for LiveKit to confirm an egress has stopped.
+ *
+ * 🔴 **Not the same thing as the SDK's `requestTimeout`, and it is not
+ * redundant with it.** That one is per *attempt*: on a LiveKit Cloud host the
+ * client retries a timed-out request across regions up to three times, with
+ * backoff, so a 10-second `requestTimeout` is a 30-second call. The only way
+ * to bound the wall clock from here is to bound it from out here. A review on
+ * 2026-12-04 caught this being assumed the other way round.
+ *
+ * Giving up is safe because the request has still been *sent* — the egress
+ * very likely stops moments later — and because `sweepOrphanedEgress` runs
+ * every five minutes and would catch it even if it did not.
+ */
+export const EGRESS_STOP_TIMEOUT_MS = 10_000;
+
+/**
+ * How long to wait for a transcription worker to stop.
+ *
+ * `worker.stop()` is ours and unbounded by nature: it awaits a Deepgram flush,
+ * which writes to the database, and then a LiveKit room disconnect.
+ *
+ * 🔴 **This bounds the wait, not the work**, so it is a backstop rather than
+ * the mechanism. The real bounds are inside `worker.stop()`, which times the
+ * flush and the disconnect separately so that a wedged flush cannot leave the
+ * worker sitting in the LiveKit room. This number only catches a `stop()` that
+ * finds a way to hang anyway. The worker is already out of `activeWorkers` by
+ * this point, so nothing will ever await it again.
+ */
+export const WORKER_STOP_TIMEOUT_MS = 10_000;
 
 export interface TeardownResult {
   egressStopped: boolean;
@@ -46,7 +78,7 @@ export async function teardownDebateMedia(debateId: string): Promise<TeardownRes
   if (egressId) {
     try {
       const { stopDebateEgress } = await import('@/lib/livekit/egress-service');
-      await stopDebateEgress(egressId);
+      await withTimeout(stopDebateEgress(egressId), EGRESS_STOP_TIMEOUT_MS, 'egress stop');
       egressStopped = true;
     } catch (err) {
       errors.push(`egress stop failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -69,7 +101,7 @@ export async function teardownDebateMedia(debateId: string): Promise<TeardownRes
   if (worker) {
     activeWorkers.delete(debateId);
     try {
-      await worker.stop();
+      await withTimeout(worker.stop(), WORKER_STOP_TIMEOUT_MS, 'worker stop');
       workerStopped = true;
     } catch (err) {
       errors.push(`worker stop failed: ${err instanceof Error ? err.message : String(err)}`);

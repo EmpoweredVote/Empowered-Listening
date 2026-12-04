@@ -47,9 +47,12 @@ export const EGRESS_SWEEP_POLL_MS = 5 * 60_000;
  * often it repeats while the pass is still stuck.
  *
  * The overlap guard is silent by design — a pass that runs long skips the next
- * tick and that is the whole point. But `stopDebateEgress` is built with no
- * `requestTimeout` (the other half of #158, not this round), so a pass can hang
- * rather than run long, and then the guard never lifts. Every later tick
+ * tick and that is the whole point. But a pass can hang rather than run long,
+ * and then the guard never lifts. `teardownDebateMedia` now bounds its own
+ * steps (`EGRESS_STOP_TIMEOUT_MS`, `WORKER_STOP_TIMEOUT_MS`), which makes that
+ * far less likely than it was when this was written — this sweep calls
+ * `listActiveEgress` directly, though, and that one is bounded only by the
+ * LiveKit SDK's per-attempt timeout. Every later tick
  * returns early, says nothing, and the only trace of the watcher is a boot line
  * that still reads "started". A backstop that dies in exactly the scenario it
  * was built for must not die quietly.

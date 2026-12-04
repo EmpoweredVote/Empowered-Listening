@@ -6,6 +6,7 @@ import {
   EncodingOptionsPreset,
 } from 'livekit-server-sdk';
 import { env } from '@/lib/env';
+import { livekitClientOptions } from './client-options';
 
 let _egressClient: EgressClient | null = null;
 
@@ -18,6 +19,7 @@ function getEgressClient(): EgressClient {
       env.LIVEKIT_URL,
       env.LIVEKIT_API_KEY,
       env.LIVEKIT_API_SECRET,
+      livekitClientOptions,
     );
   }
   return _egressClient;

@@ -43,6 +43,23 @@ export interface BroadcastMessage {
 }
 
 /**
+ * How long a broadcast may take before it is abandoned.
+ *
+ * 🔴 **This runs on the request that ends a debate**, after
+ * `teardownDebateMedia` — `endDebate` notifies, and `notify` broadcasts. So an
+ * unbounded broadcast produces exactly the symptom #158 is about: three
+ * teardown steps finish in under a second and the moderator still watches
+ * "Releasing the video stream…" until the client gives up. `notify` already
+ * treats a failure as non-fatal; without a deadline it was non-fatal but not
+ * non-blocking, and under undici a stalled connection sits for 300 seconds.
+ *
+ * Five seconds. A broadcast is a courtesy — the row is already durable in the
+ * database and clients reconcile on their next read — so there is nothing here
+ * worth making anybody wait for.
+ */
+export const BROADCAST_TIMEOUT_MS = 5_000;
+
+/**
  * POST one or more messages to Realtime's broadcast endpoint.
  *
  * Throws on a non-2xx response so callers can log it. A transcript line is not
@@ -60,15 +77,33 @@ export async function sendBroadcast(messages: BroadcastMessage[]): Promise<void>
     );
   }
 
-  const res = await fetch(`${url.replace(/\/+$/, '')}/realtime/v1/api/broadcast`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      apikey: key,
-      Authorization: `Bearer ${key}`,
-    },
-    body: JSON.stringify({ messages }),
-  });
+  // An AbortController rather than `AbortSignal.timeout`, so the timer is
+  // released as soon as the response lands instead of staying armed for the
+  // full budget on every call.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), BROADCAST_TIMEOUT_MS);
+
+  let res: Response;
+  try {
+    res = await fetch(`${url.replace(/\/+$/, '')}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({ messages }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    throw new BroadcastError(
+      controller.signal.aborted
+        ? `Realtime broadcast timed out after ${BROADCAST_TIMEOUT_MS}ms`
+        : `Realtime broadcast failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '');

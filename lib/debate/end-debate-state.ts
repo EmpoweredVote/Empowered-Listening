@@ -46,6 +46,24 @@ export type EndDebateState =
 
 export const END_DEBATE_IDLE: EndDebateState = { phase: 'idle' };
 
+/**
+ * How long the moderator waits for `/end` before being told it is not
+ * confirmed.
+ *
+ * 🔴 **This has to outlast the server's own worst case**, which is the sum of
+ * `LIVEKIT_REQUEST_TIMEOUT_SECONDS`, Mux's timeout times its attempts, and
+ * `WORKER_STOP_TIMEOUT_MS` — about 40 seconds. Firing sooner would tell a
+ * moderator that a debate did not end while the server was still busy ending
+ * it, which is worse than the silence it replaces: they would reload, see it
+ * ended, and learn that the warning means nothing. `lib/debate/teardown.test.ts`
+ * holds the two numbers against each other so neither drifts alone.
+ */
+export const END_DEBATE_TIMEOUT_MS = 60_000;
+
+/** What the moderator is told when the request outlasts that budget. */
+export const END_DEBATE_TIMEOUT_MESSAGE =
+  'Still not confirmed after a minute. Reload the page to see whether it ended.';
+
 /** Is a request already in flight, or the debate already finished? */
 export function isSettled(state: EndDebateState, status: DebateStatus | undefined): boolean {
   if (state.phase === 'ending' || state.phase === 'ended') return true;

@@ -2,6 +2,18 @@ import type { Room as RoomType, RemoteTrack, RemoteTrackPublication, RemoteParti
 import { mintToken } from '@/lib/livekit/tokens';
 import { pool } from '@/lib/db/pool';
 import { DeepgramLiveConnection } from './deepgram-connection';
+import { withTimeout } from '@/lib/util/with-timeout';
+
+/**
+ * How long `stop()` waits for the closing words to be written, and then for
+ * the room to let go.
+ *
+ * Together they fit inside `WORKER_STOP_TIMEOUT_MS`, which backstops the whole
+ * of `stop()` from `teardownDebateMedia`. These two are the real bounds: they
+ * are what keep a wedged flush from costing the room disconnect as well.
+ */
+export const FLUSH_TIMEOUT_MS = 6_000;
+export const ROOM_DISCONNECT_TIMEOUT_MS = 4_000;
 
 export class TranscriptionWorker {
   // Assigned in start() via dynamic import — not in constructor
@@ -104,10 +116,30 @@ export class TranscriptionWorker {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    // Awaited here, unlike the event handlers: this is the path that ends a
-    // debate, and the closing words must land before the room goes away.
-    await Promise.all([...this.connections.values()].map(conn => conn.stop()));
-    this.connections.clear();
-    if (this.room) await this.room.disconnect();
+    try {
+      // Awaited here, unlike the event handlers: this is the path that ends a
+      // debate, and the closing words must land before the room goes away.
+      await withTimeout(
+        Promise.all([...this.connections.values()].map(conn => conn.stop())),
+        FLUSH_TIMEOUT_MS,
+        'transcript flush',
+      );
+    } catch (err) {
+      console.error('[transcription] flush on stop did not finish:', err);
+    } finally {
+      this.connections.clear();
+      // 🔴 In a `finally`, and bounded, because the disconnect is sequenced
+      // after the flush and a wedged flush would otherwise mean the worker
+      // never leaves the room. Nothing would catch that: the abandon watcher
+      // excludes the worker from its count on purpose, and the egress sweep
+      // sweeps egresses. It would hold a seat and bill for it indefinitely.
+      if (this.room) {
+        try {
+          await withTimeout(this.room.disconnect(), ROOM_DISCONNECT_TIMEOUT_MS, 'room disconnect');
+        } catch (err) {
+          console.error('[transcription] room disconnect on stop failed:', err);
+        }
+      }
+    }
   }
 }
