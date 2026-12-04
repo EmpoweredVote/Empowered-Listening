@@ -90,6 +90,8 @@ export interface AbandonSweepResult {
   ended: string[];
   /** Debates this pass warned of idleness. */
   warned: string[];
+  /** Debates ended because nobody answered an idle warning. */
+  idleEnded: string[];
 }
 
 /** How many debates are being timed. Exported for tests. */
@@ -112,10 +114,12 @@ export function pendingIdleClocks(): number {
 export async function sweepAbandonedDebates(
   nowMs: number = Date.now(),
 ): Promise<AbandonSweepResult> {
-  if (running) return { checked: 0, ended: [], warned: [] };
+  if (running) return { checked: 0, ended: [], warned: [], idleEnded: [] };
   running = true;
 
-  const result: AbandonSweepResult = { checked: 0, ended: [], warned: [] };
+  const result: AbandonSweepResult = { checked: 0, ended: [], warned: [], idleEnded: [] };
+  // Read once per pass, so one pass is all-on or all-off.
+  const idleOn = shouldRunIdleWatch();
 
   try {
     // Filtered to live debates, never a scan: this instance is shared and on a
@@ -173,6 +177,7 @@ export async function sweepAbandonedDebates(
     // less than IDLE_WARNING_MS to answer. Still ahead of the room-name check, so
     // a debate with no room is timed too.
     for (const row of rows) {
+      if (!idleOn) break;
       try {
         const idle = watchIdle(row, nowMs);
         if (idle) await applyIdle(row.id, idle, nowMs, result);
@@ -183,6 +188,8 @@ export async function sweepAbandonedDebates(
 
     for (const row of rows) {
       try {
+        // Ended by the idle loop a moment ago; its room is no longer ours to ask.
+        if (result.idleEnded.includes(row.id)) continue;
         if (!row.livekit_room_name) {
           // Nullable column. A null handed to listParticipants would read as a
           // missing room, which reads as an empty one — cancelling a debate on
@@ -239,7 +246,7 @@ export async function sweepAbandonedDebates(
  * a debate with no room name or an unreachable LiveKit still gets timed. A
  * failure here is the caller's per-debate catch, never the pass's.
  */
-type IdleAction = { kind: 'clear' } | { kind: 'warn'; since: number };
+type IdleAction = { kind: 'clear' } | { kind: 'warn'; since: number } | { kind: 'cancel' };
 
 function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   const busy = row.busy ?? null;
@@ -261,6 +268,11 @@ function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
 
   // Something is running again, so a standing question is moot.
   if (busy) return standing !== null ? { kind: 'clear' } : null;
+
+  // 🔴 A warning that has lapsed on a still-quiet debate is the cancel's, and the
+  // decision is the database row's -- read at the top of the pass -- never the
+  // in-memory clock. It is only a candidate: applyIdle re-asks the row.
+  if (standing !== null && standing <= nowMs) return { kind: 'cancel' };
 
   if (since === null) return null;
   return shouldWarnIdle({ quietSinceMs: since, warningExpiresAtMs: standing, nowMs })
@@ -286,6 +298,32 @@ async function applyIdle(
     return;
   }
 
+  if (action.kind === 'cancel') {
+    // 🔴 The WHERE clause is the authority, not the snapshot this pass holds.
+    // "We're still here" may have landed since the SELECT -- or while an earlier
+    // row was being worked -- and a cancel decided from stale state would end a
+    // debate somebody just said they were sitting in. endDebate's own guard is
+    // status alone and would not catch it, so nothing below this layer would.
+    const { rows } = await getPool().query<{ id: string }>(
+      `UPDATE listening.debates
+          SET idle_warning_expires_at = NULL
+        WHERE id = $1
+          AND status = 'live'
+          AND idle_warning_expires_at IS NOT NULL
+          AND idle_warning_expires_at <= NOW()
+      RETURNING id`,
+      [debateId],
+    );
+    if (rows.length === 0) return;
+
+    await endDebate(debateId, 'cancelled');
+    quietSince.delete(debateId);
+    emptySince.delete(debateId);
+    result.idleEnded.push(debateId);
+    console.warn(`[abandon-watch] ended debate ${debateId} — idle warning went unanswered`);
+    return;
+  }
+
   const { rowCount } = await getPool().query(
     `UPDATE listening.debates
         SET idle_warning_expires_at = $2
@@ -298,6 +336,45 @@ async function applyIdle(
     `[abandon-watch] warned debate ${debateId} — quiet since ${new Date(action.since).toISOString()}`,
   );
   await notifyDebateChanged(debateId, 'idle-warning');
+}
+
+/**
+ * Should this process run the idle clock — warn a quiet debate, then end it?
+ *
+ * Its own switch, deliberately not `ABANDON_WATCH`. The abandon watcher fails
+ * safe without LiveKit credentials: `countParticipants` returns `null` and an
+ * unknown count never starts a clock. The idle clock needs nothing but the
+ * database, which a local checkout pointed at the shared instance already has.
+ * Sharing a switch would mean that `ABANDON_WATCH=1` on a staging box — exactly
+ * what its documentation invites — silently cancels real sittings. Same shape
+ * as `shouldRunSegmentExpiry`, for the identical reason.
+ *
+ * `IDLE_WATCH=1` turns it on anywhere; `IDLE_WATCH=0` turns it off in
+ * production, as an escape hatch during a sitting. Unset means production only.
+ */
+export function shouldRunIdleWatch(
+  env: { NODE_ENV?: string; IDLE_WATCH?: string } = process.env,
+): boolean {
+  if (env.IDLE_WATCH === '1') return true;
+  if (env.IDLE_WATCH === '0') return false;
+  return env.NODE_ENV === 'production';
+}
+
+/**
+ * Null any deadline left on a live debate by a previous process.
+ *
+ * The quiet clock is in memory and a restart forgets it, so a deadline written
+ * before the restart would otherwise run out against a debate this process never
+ * saw go quiet. Clearing it makes the room be asked again from a clean clock.
+ * Filtered to live debates, never a scan. Returns how many it cleared.
+ */
+export async function clearStaleIdleWarnings(): Promise<number> {
+  const { rowCount } = await getPool().query(
+    `UPDATE listening.debates
+        SET idle_warning_expires_at = NULL
+      WHERE status = 'live' AND idle_warning_expires_at IS NOT NULL`,
+  );
+  return rowCount ?? 0;
 }
 
 /**

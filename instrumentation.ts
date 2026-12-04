@@ -16,6 +16,14 @@ export async function register() {
         // A running prep has no segment clock, but it has a force-end floor.
         await reschedulePendingPreps();
       }
+      // The quiet clock is in memory too: a deadline from the last process would
+      // run out against a debate this one never saw go quiet. Its own switch.
+      const { clearStaleIdleWarnings, shouldRunIdleWatch } =
+        await import('./lib/debate/abandon-watch');
+      if (shouldRunIdleWatch()) {
+        const cleared = await clearStaleIdleWarnings();
+        if (cleared > 0) console.log(`[idle-watch] cleared ${cleared} stale idle warning(s)`);
+      }
     } catch (err) {
       console.error('[expiry] failed to re-arm segment timers:', err);
     }

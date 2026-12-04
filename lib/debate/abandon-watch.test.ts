@@ -23,8 +23,10 @@ vi.mock('@/lib/debate/end-debate', () => ({
 import { ABANDON_GRACE_MS } from './abandon-rules';
 import { IDLE_GRACE_MS, IDLE_WARNING_MS } from './idle-rules';
 import {
+  clearStaleIdleWarnings,
   pendingAbandonClocks,
   pendingIdleClocks,
+  shouldRunIdleWatch,
   shouldStartAbandonWatch,
   stopAbandonWatch,
   sweepAbandonedDebates,
@@ -48,11 +50,14 @@ beforeEach(() => {
   countParticipants.mockReset();
   endDebate.mockReset().mockResolvedValue({ status: 'cancelled', teardown: {} });
   notifyDebateChanged.mockReset().mockResolvedValue(undefined);
+  // The idle clock has its own switch, off under test like anywhere undeployed.
+  vi.stubEnv('IDLE_WATCH', '1');
   stopAbandonWatch();
 });
 
 afterEach(() => {
   stopAbandonWatch();
+  vi.unstubAllEnvs();
 });
 
 describe('sweepAbandonedDebates', () => {
@@ -61,10 +66,10 @@ describe('sweepAbandonedDebates', () => {
     countParticipants.mockResolvedValue(0);
 
     const first = await sweepAbandonedDebates(T0);
-    expect(first).toEqual({ checked: 1, ended: [], warned: [] });
+    expect(first).toEqual({ checked: 1, ended: [], warned: [], idleEnded: [] });
 
     const later = await sweepAbandonedDebates(T0 + ABANDON_GRACE_MS);
-    expect(later).toEqual({ checked: 1, ended: [DEBATE], warned: [] });
+    expect(later).toEqual({ checked: 1, ended: [DEBATE], warned: [], idleEnded: [] });
     expect(endDebate).toHaveBeenCalledTimes(1);
   });
 
@@ -141,7 +146,7 @@ describe('sweepAbandonedDebates', () => {
     // The interval fires again before the first pass has answered.
     const overlapping = await sweepAbandonedDebates(T0 + 30_000);
 
-    expect(overlapping).toEqual({ checked: 0, ended: [], warned: [] });
+    expect(overlapping).toEqual({ checked: 0, ended: [], warned: [], idleEnded: [] });
     expect(countParticipants).toHaveBeenCalledTimes(1);
 
     release(0);
@@ -177,7 +182,7 @@ describe('sweepAbandonedDebates', () => {
     oneLiveDebate();
     countParticipants.mockRejectedValue(new Error('LiveKit credentials are not configured'));
 
-    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 1, ended: [], warned: [] });
+    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 1, ended: [], warned: [], idleEnded: [] });
     expect(endDebate).not.toHaveBeenCalled();
   });
 
@@ -202,7 +207,7 @@ describe('sweepAbandonedDebates', () => {
 
   it('resolves rather than throwing when the database is unreachable', async () => {
     query.mockRejectedValue(new Error('connection refused'));
-    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 0, ended: [], warned: [] });
+    await expect(sweepAbandonedDebates(T0)).resolves.toEqual({ checked: 0, ended: [], warned: [], idleEnded: [] });
   });
 
   it('asks only for live debates, never scanning the table', async () => {
@@ -440,5 +445,222 @@ describe('the idle clock', () => {
     query.mockResolvedValue({ rows: [] });
     await sweepAbandonedDebates(T0 + 30_000);
     expect(pendingIdleClocks()).toBe(0);
+  });
+});
+
+describe('shouldRunIdleWatch', () => {
+  it('runs on the deployed service', () => {
+    expect(shouldRunIdleWatch({ NODE_ENV: 'production' })).toBe(true);
+  });
+
+  it('stays out of a local checkout by default', () => {
+    expect(shouldRunIdleWatch({ NODE_ENV: 'development' })).toBe(false);
+    expect(shouldRunIdleWatch({})).toBe(false);
+  });
+
+  it('can be turned on deliberately, for a staging box', () => {
+    expect(shouldRunIdleWatch({ NODE_ENV: 'development', IDLE_WATCH: '1' })).toBe(true);
+  });
+
+  it('can be turned off deliberately, as an escape hatch', () => {
+    expect(shouldRunIdleWatch({ NODE_ENV: 'production', IDLE_WATCH: '0' })).toBe(false);
+  });
+
+  it('is not ABANDON_WATCH', () => {
+    // ABANDON_WATCH=1 on a staging box is exactly what its docs invite.
+    expect(shouldRunIdleWatch({ NODE_ENV: 'development', ABANDON_WATCH: '1' } as never)).toBe(false);
+    expect(shouldRunIdleWatch({ NODE_ENV: 'production', ABANDON_WATCH: '0' } as never)).toBe(true);
+  });
+
+  it('keeps the whole idle clock off when the switch is off', async () => {
+    vi.stubEnv('IDLE_WATCH', '0');
+    query.mockImplementation(async (sql: string) => {
+      if (/^\s*UPDATE/i.test(sql)) return { rows: [{ id: DEBATE }], rowCount: 1 };
+      return {
+        rows: [{
+          id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF],
+          busy: false, idle_warning_expires_at: new Date(T0 - 1),
+        }],
+      };
+    });
+    countParticipants.mockResolvedValue(2);
+    await sweepAbandonedDebates(T0);
+    const r = await sweepAbandonedDebates(T0 + IDLE_GRACE_MS * 2);
+
+    expect(r.idleEnded).toEqual([]);
+    expect(r.warned).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalled();
+    expect(pendingIdleClocks()).toBe(0);
+    expect(query.mock.calls.filter(c => /^\s*UPDATE/i.test(String(c[0])))).toHaveLength(0);
+  });
+});
+
+describe('ending an idle debate', () => {
+  const NOW = T0 + IDLE_GRACE_MS + IDLE_WARNING_MS;
+
+  /**
+   * A fake of the one row the cancel's WHERE clause is the authority over.
+   * `db.warning` is the database's truth; the SELECT hands the pass a snapshot.
+   */
+  function fakeDb(opts: {
+    warning: number | null;
+    busy?: boolean;
+    afterSelect?: () => void;
+  }) {
+    const db = { warning: opts.warning, status: 'live' };
+    query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (/^\s*SELECT/i.test(sql)) {
+        const snapshot = {
+          id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF, MOD],
+          busy: opts.busy ?? false,
+          idle_warning_expires_at: db.warning === null ? null : new Date(db.warning),
+        };
+        opts.afterSelect?.();
+        return { rows: [snapshot] };
+      }
+      if (/SET\s+idle_warning_expires_at\s*=\s*NULL/i.test(sql) && /<=\s*NOW\(\)/i.test(sql)) {
+        // The cancel. Evaluates its own WHERE against the row, as Postgres would.
+        const lapsed = db.warning !== null && db.warning <= NOW;
+        if (db.status === 'live' && lapsed && params?.[0] === DEBATE) {
+          db.warning = null;
+          return { rows: [{ id: DEBATE }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+      }
+      if (/SET\s+idle_warning_expires_at\s*=\s*NULL/i.test(sql)) {
+        db.warning = null;
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    countParticipants.mockResolvedValue(2);
+    return db;
+  }
+
+  it('ends it once the countdown has run out', async () => {
+    fakeDb({ warning: NOW - 1 });
+    const r = await sweepAbandonedDebates(NOW);
+    expect(r.idleEnded).toEqual([DEBATE]);
+    expect(endDebate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not end it while the countdown is still running', async () => {
+    fakeDb({ warning: NOW + 1 });
+    const r = await sweepAbandonedDebates(NOW);
+    expect(r.idleEnded).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalled();
+  });
+
+  it('does not end one that is busy again, even with a lapsed deadline on the row', async () => {
+    fakeDb({ warning: NOW - 1, busy: true });
+    const r = await sweepAbandonedDebates(NOW);
+    expect(r.idleEnded).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalled();
+  });
+
+  // Review Focus 1
+  it('does not end one whose warning was cleared after the pass read it', async () => {
+    // "We're still here" lands after the SELECT and before the cancel. The pass
+    // holds a snapshot saying the deadline has lapsed; the row says otherwise.
+    const db = fakeDb({
+      warning: NOW - 1,
+      afterSelect: () => { db.warning = null; },
+    });
+    const r = await sweepAbandonedDebates(NOW);
+
+    expect(r.idleEnded).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalled();
+  });
+
+  it('does not end one whose warning is cleared while an earlier row is being worked', async () => {
+    // Row 1 awaits; row 2 is decided afterwards from a snapshot taken before
+    // row 1 started, and the answer arrives in between.
+    const OTHER = 'aaaaaaaa-0000-4000-8000-000000000000';
+    const db = { warning: NOW - 1 as number | null };
+    query.mockImplementation(async (sql: string, params?: unknown[]) => {
+      if (/^\s*SELECT/i.test(sql)) {
+        return {
+          rows: [
+            { id: OTHER, status: 'live', livekit_room_name: null, identities: [], busy: true,
+              idle_warning_expires_at: new Date(NOW - 1) },
+            { id: DEBATE, status: 'live', livekit_room_name: null, identities: [], busy: false,
+              idle_warning_expires_at: new Date(NOW - 1) },
+          ],
+        };
+      }
+      if (params?.[0] === OTHER) {
+        db.warning = null; // row 1's clear is in flight when the answer lands
+        return { rows: [], rowCount: 1 };
+      }
+      if (/<=\s*NOW\(\)/i.test(sql)) {
+        return db.warning !== null && db.warning <= NOW
+          ? { rows: [{ id: DEBATE }], rowCount: 1 }
+          : { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 1 };
+    });
+    const r = await sweepAbandonedDebates(NOW);
+
+    expect(r.idleEnded).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalledWith(DEBATE, 'cancelled');
+  });
+
+  it('ends through endDebate as cancelled, not by its own UPDATE', async () => {
+    fakeDb({ warning: NOW - 1 });
+    await sweepAbandonedDebates(NOW);
+
+    expect(endDebate).toHaveBeenCalledWith(DEBATE, 'cancelled');
+    const writes = query.mock.calls.filter(c => /^\s*UPDATE/i.test(String(c[0])));
+    expect(writes).toHaveLength(1);
+    expect(String(writes[0][0])).not.toMatch(/status\s*=\s*'(cancelled|completed)'/i);
+    expect(String(writes[0][0])).toMatch(/RETURNING id/i);
+  });
+
+  it('decides from the row: the cancel carries the whole guard in its WHERE', async () => {
+    fakeDb({ warning: NOW - 1 });
+    await sweepAbandonedDebates(NOW);
+
+    const cancel = query.mock.calls.find(c => /<=\s*NOW\(\)/i.test(String(c[0])));
+    expect(cancel).toBeDefined();
+    expect(String(cancel![0]).replace(/\s+/g, ' ')).toContain(
+      "WHERE id = $1 AND status = 'live' AND idle_warning_expires_at IS NOT NULL AND idle_warning_expires_at <= NOW() RETURNING id",
+    );
+  });
+
+  it('leaves the quiet clock empty for a debate it ended', async () => {
+    fakeDb({ warning: NOW - 1 });
+    await sweepAbandonedDebates(NOW);
+
+    expect(pendingIdleClocks()).toBe(0);
+    expect(pendingAbandonClocks()).toBe(0);
+  });
+
+  it('does not hand a debate it ended to the presence loop', async () => {
+    fakeDb({ warning: NOW - 1 });
+    countParticipants.mockResolvedValue(0);
+    await sweepAbandonedDebates(NOW);
+
+    expect(countParticipants).not.toHaveBeenCalled();
+    expect(endDebate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('clearStaleIdleWarnings', () => {
+  // Review Focus 2
+  it('nulls a deadline left on a live debate by a previous process', async () => {
+    query.mockResolvedValue({ rows: [{ id: DEBATE }], rowCount: 1 });
+    const n = await clearStaleIdleWarnings();
+
+    expect(n).toBe(1);
+    const sql = String(query.mock.calls[0][0]);
+    expect(sql).toMatch(/SET\s+idle_warning_expires_at\s*=\s*NULL/i);
+    expect(sql).toMatch(/idle_warning_expires_at IS NOT NULL/i);
+  });
+
+  it('leaves a debate that is not live alone', async () => {
+    query.mockResolvedValue({ rows: [], rowCount: 0 });
+    await clearStaleIdleWarnings();
+
+    expect(String(query.mock.calls[0][0])).toContain("status = 'live'");
   });
 });
