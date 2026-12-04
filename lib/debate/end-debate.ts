@@ -118,7 +118,8 @@ export async function endDebate(
   // finished can be ended.
   const { rows } = await pool.query<{ status: EndOutcome }>(
     `UPDATE listening.debates
-     SET status = $2, end_time = COALESCE(end_time, NOW())
+     SET status = $2, end_time = COALESCE(end_time, NOW()),
+         idle_warning_expires_at = NULL
      WHERE id = $1 AND status IN ('scheduled', 'live')
      RETURNING status`,
     [debateId, outcome],

@@ -62,7 +62,7 @@ describe('EndDebateControl', () => {
     'reads a debate already %s in the store as ended and refuses presses',
     async status => {
       useDebateStore.setState({
-        debate: { id: 'd1', status, livekit_room_name: 'room-1', between_segments: 'prep' },
+        debate: { id: 'd1', status, livekit_room_name: 'room-1', between_segments: 'prep', idle_warning_expires_at: null },
       });
       const el = render(true);
       expect(finishBtn(el)!.disabled).toBe(true);

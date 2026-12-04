@@ -95,7 +95,7 @@ function seedSegment(args: {
     prep_bonus_seconds_used: 0,
   };
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep' },
+    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep', idle_warning_expires_at: null },
     segments: { [segment.id]: segment },
     speakers: { [AFFIRMATIVE.id]: AFFIRMATIVE, [NEGATIVE.id]: NEGATIVE },
     snapshotError: null,
@@ -104,7 +104,7 @@ function seedSegment(args: {
 
 function seedNoSegment() {
   useDebateStore.setState({
-    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep' },
+    debate: { id: 'deb-1', status: 'live', livekit_room_name: 'room-1', between_segments: 'prep', idle_warning_expires_at: null },
     segments: {},
     speakers: { [AFFIRMATIVE.id]: AFFIRMATIVE, [NEGATIVE.id]: NEGATIVE },
     snapshotError: null,

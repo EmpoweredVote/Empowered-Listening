@@ -14,7 +14,7 @@ export async function GET(
 
   const pool = getPool();
   const [debate, segments, speakers] = await Promise.all([
-    pool.query(`SELECT id, status, livekit_room_name, between_segments FROM listening.debates WHERE id = $1`, [debateId]),
+    pool.query(`SELECT id, status, livekit_room_name, between_segments, idle_warning_expires_at FROM listening.debates WHERE id = $1`, [debateId]),
     // prep_started_at and the two counters are not optional extras: the store
     // types them required, and a column that is never selected arrives as
     // `undefined` rather than null — so `prep_started_at !== null`, the rule

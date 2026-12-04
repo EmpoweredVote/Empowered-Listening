@@ -77,6 +77,7 @@ export interface DebateRow {
   status: 'scheduled' | 'live' | 'completed' | 'cancelled';
   livekit_room_name: string | null;
   between_segments: BetweenSegments;
+  idle_warning_expires_at: string | null;
 }
 
 interface DebateStoreState {
