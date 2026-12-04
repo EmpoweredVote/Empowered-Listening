@@ -5,6 +5,8 @@ import { authFetch } from '@/lib/auth/client-session';
 import { useDebateStore } from '@/store/debateStore';
 import {
   END_DEBATE_IDLE,
+  END_DEBATE_TIMEOUT_MESSAGE,
+  END_DEBATE_TIMEOUT_MS,
   endDebateView,
   endFailed,
   endSucceeded,
@@ -56,11 +58,28 @@ export function EndDebateControl({ debateId, isModerator }: EndDebateControlProp
     )) return;
 
     setEndState(next);
+
+    // Without this the request can hang for ever, and "Releasing the video
+    // stream…" reads like progress the whole time (#158). The budget outlasts
+    // the server's own worst case, so reaching it means the server is not
+    // answering rather than merely working — see END_DEBATE_TIMEOUT_MS.
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      // Told here rather than in the `catch`, so the moderator learns of it
+      // even if the abort never surfaces as a rejection. `endFailed` only acts
+      // on an `ending` state, so the rejection that follows is a no-op.
+      setEndState(s => endFailed(s, END_DEBATE_TIMEOUT_MESSAGE));
+      controller.abort();
+    }, END_DEBATE_TIMEOUT_MS);
+
     try {
       const res = await authFetch(`/api/debates/${debateId}/end`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ outcome }),
+        signal: controller.signal,
       });
       if (res.ok) {
         setEndState(s => endSucceeded(s));
@@ -70,8 +89,17 @@ export function EndDebateControl({ debateId, isModerator }: EndDebateControlProp
       }
     } catch (err) {
       // A network failure means the teardown may not have run at all, so it
-      // has to read as unfinished rather than as silence.
-      setEndState(s => endFailed(s, err instanceof Error ? err.message : String(err)));
+      // has to read as unfinished rather than as silence. A timeout says less
+      // than that: the request may well have been served, so it points at the
+      // one thing that can settle it rather than claiming the debate is live.
+      setEndState(s => endFailed(
+        s,
+        timedOut
+          ? END_DEBATE_TIMEOUT_MESSAGE
+          : err instanceof Error ? err.message : String(err),
+      ));
+    } finally {
+      clearTimeout(timer);
     }
   }
 

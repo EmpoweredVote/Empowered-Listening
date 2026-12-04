@@ -7,6 +7,43 @@ import {
   type DebateLifecycle,
 } from './teardown-rules';
 
+/**
+ * How long to wait for a transcription worker to stop.
+ *
+ * The other two steps are bounded by their SDKs (`livekitClientOptions`,
+ * `MUX_REQUEST_TIMEOUT_MS`). This one is ours, and it is unbounded by nature:
+ * `worker.stop()` awaits a Deepgram flush, which writes to the database, and
+ * then a LiveKit room disconnect.
+ *
+ * 🔴 **This bounds the wait, not the work.** There is nothing to abort — the
+ * flush keeps running and will very likely finish a moment later. That is the
+ * right trade here rather than a reason for a longer wait: the worker is
+ * already out of `activeWorkers` by this point, so nothing will ever await it
+ * again, and the closing words landing a second after the debate row says
+ * `completed` costs nobody anything. A moderator watching "Releasing the video
+ * stream…" is the one paying for the wait.
+ */
+export const WORKER_STOP_TIMEOUT_MS = 10_000;
+
+/**
+ * Resolve `promise`, or reject with a timeout once `ms` has passed.
+ *
+ * The underlying work is not cancelled; see the note above.
+ */
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export interface TeardownResult {
   egressStopped: boolean;
   muxCompleted: boolean;
@@ -69,7 +106,7 @@ export async function teardownDebateMedia(debateId: string): Promise<TeardownRes
   if (worker) {
     activeWorkers.delete(debateId);
     try {
-      await worker.stop();
+      await withTimeout(worker.stop(), WORKER_STOP_TIMEOUT_MS, 'worker stop');
       workerStopped = true;
     } catch (err) {
       errors.push(`worker stop failed: ${err instanceof Error ? err.message : String(err)}`);

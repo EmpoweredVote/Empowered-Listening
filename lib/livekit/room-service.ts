@@ -1,5 +1,6 @@
 import { RoomServiceClient, ServerError, TrackSource } from 'livekit-server-sdk';
 import { env } from '@/lib/env';
+import { livekitClientOptions } from './client-options';
 
 let _roomService: RoomServiceClient | null = null;
 
@@ -8,7 +9,12 @@ export function getRoomService(): RoomServiceClient {
     if (!env.LIVEKIT_URL || !env.LIVEKIT_API_KEY || !env.LIVEKIT_API_SECRET) {
       throw new Error('LiveKit credentials are not configured');
     }
-    _roomService = new RoomServiceClient(env.LIVEKIT_URL, env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+    _roomService = new RoomServiceClient(
+      env.LIVEKIT_URL,
+      env.LIVEKIT_API_KEY,
+      env.LIVEKIT_API_SECRET,
+      livekitClientOptions,
+    );
   }
   return _roomService;
 }

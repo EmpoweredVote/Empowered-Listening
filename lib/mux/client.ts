@@ -2,6 +2,7 @@ import 'server-only';
 import Mux from '@mux/mux-node';
 import { env } from '@/lib/env';
 import { pickRecording, type RecordingLookup } from './recording';
+import { MUX_MAX_RETRIES, MUX_REQUEST_TIMEOUT_MS } from './client-options';
 
 let _mux: Mux | null = null;
 
@@ -10,6 +11,8 @@ function getMux(): Mux {
     _mux = new Mux({
       tokenId: env.MUX_TOKEN_ID,
       tokenSecret: env.MUX_TOKEN_SECRET,
+      timeout: MUX_REQUEST_TIMEOUT_MS,
+      maxRetries: MUX_MAX_RETRIES,
     });
   }
   return _mux;
