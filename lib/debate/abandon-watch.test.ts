@@ -495,6 +495,8 @@ describe('shouldRunIdleWatch', () => {
   });
 });
 
+const flatSql = (s: unknown) => String(s).replace(/\s+/g, ' ');
+
 describe('ending an idle debate', () => {
   const NOW = T0 + IDLE_GRACE_MS + IDLE_WARNING_MS;
 
@@ -507,7 +509,8 @@ describe('ending an idle debate', () => {
     busy?: boolean;
     afterSelect?: () => void;
   }) {
-    const db = { warning: opts.warning, status: 'live' };
+    // `running` is the database's truth about a clock; the SELECT's busy is a snapshot.
+    const db = { warning: opts.warning, status: 'live', running: false };
     query.mockImplementation(async (sql: string, params?: unknown[]) => {
       if (/^\s*SELECT/i.test(sql)) {
         const snapshot = {
@@ -521,7 +524,7 @@ describe('ending an idle debate', () => {
       if (/SET\s+idle_warning_expires_at\s*=\s*NULL/i.test(sql) && /<=\s*NOW\(\)/i.test(sql)) {
         // The cancel. Evaluates its own WHERE against the row, as Postgres would.
         const lapsed = db.warning !== null && db.warning <= NOW;
-        if (db.status === 'live' && lapsed && params?.[0] === DEBATE) {
+        if (db.status === 'live' && lapsed && !(db.running && /NOT EXISTS/i.test(sql)) && params?.[0] === DEBATE) {
           db.warning = null;
           return { rows: [{ id: DEBATE }], rowCount: 1 };
         }
@@ -605,6 +608,30 @@ describe('ending an idle debate', () => {
     expect(endDebate).not.toHaveBeenCalledWith(DEBATE, 'cancelled');
   });
 
+  it('does not end one whose segment started after the pass read it', async () => {
+    // The moderator presses Start between the SELECT (busy = false, deadline
+    // lapsed) and the cancel. Starting is a documented way to answer the
+    // check-in, and nothing in the start path clears the warning.
+    const db = fakeDb({
+      warning: NOW - 1,
+      afterSelect: () => { db.running = true; },
+    });
+    const r = await sweepAbandonedDebates(NOW);
+
+    expect(r.idleEnded).toEqual([]);
+    expect(endDebate).not.toHaveBeenCalled();
+  });
+
+  it('asks the row about the clock with the very predicate the pass SELECT uses', async () => {
+    fakeDb({ warning: NOW - 1 });
+    await sweepAbandonedDebates(NOW);
+
+    const cancel = flatSql(query.mock.calls.find(c => /<=\s*NOW\(\)/i.test(String(c[0])))![0]);
+    const select = flatSql(query.mock.calls.find(c => /^\s*SELECT/i.test(String(c[0])))![0]);
+    const inner = /EXISTS \( (SELECT 1 FROM listening\.debate_segments .*?) \) AS busy/.exec(select)![1];
+    expect(cancel).toContain(`AND NOT EXISTS ( ${inner} ) RETURNING d.id`);
+  });
+
   it('ends through endDebate as cancelled, not by its own UPDATE', async () => {
     fakeDb({ warning: NOW - 1 });
     await sweepAbandonedDebates(NOW);
@@ -613,7 +640,7 @@ describe('ending an idle debate', () => {
     const writes = query.mock.calls.filter(c => /^\s*UPDATE/i.test(String(c[0])));
     expect(writes).toHaveLength(1);
     expect(String(writes[0][0])).not.toMatch(/status\s*=\s*'(cancelled|completed)'/i);
-    expect(String(writes[0][0])).toMatch(/RETURNING id/i);
+    expect(String(writes[0][0])).toMatch(/RETURNING d\.id/i);
   });
 
   it('decides from the row: the cancel carries the whole guard in its WHERE', async () => {
@@ -623,7 +650,7 @@ describe('ending an idle debate', () => {
     const cancel = query.mock.calls.find(c => /<=\s*NOW\(\)/i.test(String(c[0])));
     expect(cancel).toBeDefined();
     expect(String(cancel![0]).replace(/\s+/g, ' ')).toContain(
-      "WHERE id = $1 AND status = 'live' AND idle_warning_expires_at IS NOT NULL AND idle_warning_expires_at <= NOW() RETURNING id",
+      "WHERE d.id = $1 AND d.status = 'live' AND d.idle_warning_expires_at IS NOT NULL AND d.idle_warning_expires_at <= NOW() AND NOT EXISTS (",
     );
   });
 

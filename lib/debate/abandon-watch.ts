@@ -58,6 +58,34 @@ import { idleWarningDeadline, nextQuietSince, shouldWarnIdle } from './idle-rule
  * holds nothing, and the `d.status = 'live'` filter already excludes it.
  */
 
+/**
+ * "A clock is genuinely running" for the debate aliased `d`: an unpaused active
+ * segment still inside twice its allotment (a segment left 'active' for hours
+ * past that is not being run, Review Focus 4), or a prep under way. Same
+ * spelling as rescheduleActiveSegments and reschedulePendingPreps in
+ * expiry-registry.ts.
+ *
+ * 🔴 One constant, interpolated into the pass SELECT (as `busy`) and into the
+ * cancel's WHERE (as `NOT EXISTS`), so the two cannot drift. The cancel must ask
+ * the row whether the debate is quiet, not trust the SELECT's snapshot: a moderator
+ * pressing Start after the SELECT answers the check-in, and nothing in the
+ * segment-start path clears the warning.
+ */
+const CLOCK_RUNNING_SQL = `
+                SELECT 1
+                  FROM listening.debate_segments s
+                 WHERE s.debate_id = d.id
+                   AND (
+                     (s.status = 'active'
+                      AND s.paused_remaining_seconds IS NULL
+                      AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
+                     OR
+                     (s.status = 'upcoming'
+                      AND s.prep_started_at IS NOT NULL
+                      AND now() < s.prep_started_at + 480 * interval '1 second')
+                   )
+              `;
+
 /** How often the watcher looks. Grace is two minutes, so this costs little. */
 export const ABANDON_POLL_MS = 30_000;
 
@@ -134,25 +162,8 @@ export async function sweepAbandonedDebates(
                 '{}'
               ) AS identities,
               d.idle_warning_expires_at,
-              -- A clock is genuinely running: an unpaused active segment still
-              -- inside twice its allotment (a segment left 'active' for hours
-              -- past that is not being run, Review Focus 4), or a prep under
-              -- way. Same spelling as rescheduleActiveSegments and
-              -- reschedulePendingPreps in expiry-registry.ts.
-              EXISTS (
-                SELECT 1
-                  FROM listening.debate_segments s
-                 WHERE s.debate_id = d.id
-                   AND (
-                     (s.status = 'active'
-                      AND s.paused_remaining_seconds IS NULL
-                      AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
-                     OR
-                     (s.status = 'upcoming'
-                      AND s.prep_started_at IS NOT NULL
-                      AND now() < s.prep_started_at + 480 * interval '1 second')
-                   )
-              ) AS busy
+              -- See CLOCK_RUNNING_SQL.
+              EXISTS (${CLOCK_RUNNING_SQL}) AS busy
          FROM listening.debates d
          LEFT JOIN listening.debate_speakers ds ON ds.debate_id = d.id
         WHERE d.status = 'live'
@@ -305,13 +316,14 @@ async function applyIdle(
     // debate somebody just said they were sitting in. endDebate's own guard is
     // status alone and would not catch it, so nothing below this layer would.
     const { rows } = await getPool().query<{ id: string }>(
-      `UPDATE listening.debates
+      `UPDATE listening.debates d
           SET idle_warning_expires_at = NULL
-        WHERE id = $1
-          AND status = 'live'
-          AND idle_warning_expires_at IS NOT NULL
-          AND idle_warning_expires_at <= NOW()
-      RETURNING id`,
+        WHERE d.id = $1
+          AND d.status = 'live'
+          AND d.idle_warning_expires_at IS NOT NULL
+          AND d.idle_warning_expires_at <= NOW()
+          AND NOT EXISTS (${CLOCK_RUNNING_SQL})
+      RETURNING d.id`,
       [debateId],
     );
     if (rows.length === 0) return;
