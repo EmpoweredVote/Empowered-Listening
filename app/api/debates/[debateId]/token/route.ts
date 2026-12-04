@@ -36,11 +36,12 @@ export async function POST(
   const { rows } = await pool.query<{
     role: 'affirmative' | 'negative' | 'moderator';
     user_id: string | null;
+    account_deleted_at: string | null;
     livekit_identity: string;
     livekit_room_name: string;
     debate_status: string;
   }>(
-    `SELECT ds.role, ds.user_id, ds.livekit_identity, d.livekit_room_name, d.status AS debate_status
+    `SELECT ds.role, ds.user_id, ds.account_deleted_at, ds.livekit_identity, d.livekit_room_name, d.status AS debate_status
      FROM listening.debate_speakers ds
      JOIN listening.debates d ON d.id = ds.debate_id
      WHERE ds.id = $1 AND ds.debate_id = $2`,
@@ -59,16 +60,30 @@ export async function POST(
     return NextResponse.json({ error: 'This debate is not open to join' }, { status: 409 });
   }
 
+  // The seat of a member who deleted their account. Its `user_id` is empty, as
+  // an unclaimed seat's is, but it is not up for grabs: whoever held the share
+  // link would otherwise take the seat over (the moderator's included). See
+  // `lib/debate/deleted-member.ts`.
+  if (slot.account_deleted_at !== null) {
+    return NextResponse.json(
+      { error: 'This seat belonged to a member who has deleted their account' },
+      { status: 410 },
+    );
+  }
+
   if (slot.user_id === null) {
     // Claim the seat.  The status is re-checked inside the UPDATE because the
     // SELECT above is a separate statement — the debate can be cancelled in
-    // between — and `user_id IS NULL` makes the claim itself atomic.
+    // between — and `user_id IS NULL` makes the claim itself atomic. The
+    // deletion marker is re-checked for the same reason: an account can be
+    // deleted between the two statements.
     const claim = await pool.query(
       `UPDATE listening.debate_speakers ds
           SET user_id = $1
          FROM listening.debates d
         WHERE ds.id = $2
           AND ds.user_id IS NULL
+          AND ds.account_deleted_at IS NULL
           AND d.id = ds.debate_id
           AND d.status IN ('scheduled', 'live')`,
       [userId, speakerId],
