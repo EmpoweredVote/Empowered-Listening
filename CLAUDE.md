@@ -119,6 +119,26 @@ under `none` is a convenience and never the only way forward.
 200ms variance across connected clients, and the 4-state visual (normal / warning / red_mode /
 expired) must look identical on every surface.
 
+🔴 **A path that writes `listening.debates.status` locks that row first.** `start_segment`'s
+trailing `UPDATE … SET status = 'live'` was unconditional, so a Start landing after the idle
+watcher, `endDebate` or the expiry timer had finished a debate put it back to `live` — with its
+LiveKit room, Mux stream and Deepgram worker already torn down, which is the billing leak the
+watchers exist to prevent arriving from the one direction they cannot see. It now reads the
+debate row `FOR UPDATE` and refuses anything that is not `scheduled` or `live` (migration
+`20261204070551`). The 409 the segment route raises in front of it narrows that race and cannot
+close it: `d.status` is read on one statement and the RPC runs on a later one, under a later
+snapshot — and the pool bypasses RLS, so the gate has to be in the SQL.
+**Lock order is debates → segments → speakers**, matching `endDebate`, which updates the debate
+row before `settleClocks` touches segments. No other `listening` function locks the debates row;
+put a new writer in that order or it deadlocks against these.
+
+🔴 **Every `RAISE EXCEPTION` in that family has to match one of the segment route's patterns** —
+`/not authorized/i` → 403, `/cannot (end|start) that segment|invalid sequence|not found/i` → 409.
+Anything else reaches the moderator as a 500 carrying raw server text, mid-debate. This is the
+same hazard as the ASCII rule above, from the other end: that one is about an apply rewriting a
+message, this one about writing an unmatched message in the first place.
+`lib/debate/start-segment-debate-lock.test.ts` checks every message the function can raise.
+
 **Speaker and moderator UIs are desktop-only in v1.** On `/join/(speaker|moderator)/…`,
 `middleware.ts` sets an `x-mobile-gate: 1` header for a phone or tablet — it does not redirect,
 the gate renders inline on the same page. Observers are not gated; `/debates/[debateId]` is fully
