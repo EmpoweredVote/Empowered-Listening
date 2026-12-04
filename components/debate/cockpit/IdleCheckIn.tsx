@@ -27,6 +27,22 @@ function clockText(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+/**
+ * The route replies `NextResponse.json({ error })`, so the body is JSON and
+ * showing it verbatim puts braces in front of the room. Anything that is not
+ * that shape falls back to the status text.
+ */
+async function refusalReason(res: { status: number; statusText: string; text(): Promise<string> }): Promise<string> {
+  try {
+    const body: unknown = JSON.parse(await res.text());
+    const error = (body as { error?: unknown } | null)?.error;
+    if (typeof error === 'string' && error.trim()) return error;
+  } catch {
+    // not JSON; fall through
+  }
+  return res.statusText || `status ${res.status}`;
+}
+
 export function IdleCheckIn({ debateId, warningExpiresAt, view }: IdleCheckInProps) {
   const [sending, setSending] = useState(false);
   const [answeredFor, setAnsweredFor] = useState<string | null>(null);
@@ -42,11 +58,13 @@ export function IdleCheckIn({ debateId, warningExpiresAt, view }: IdleCheckInPro
     setError(null);
     try {
       const res = await authFetch(`/api/debates/${debateId}/still-here`, { method: 'POST' });
-      if (res.ok) {
+      // 409 means no warning is standing, which is exactly what a successful
+      // press leaves behind. The realistic way to meet it is a reply lost
+      // after the POST committed, so it is an answer, not a failure.
+      if (res.ok || res.status === 409) {
         setAnsweredFor(warningExpiresAt);
       } else {
-        const reason = await res.text().catch(() => '');
-        setError(`Could not confirm: ${reason || res.statusText || `status ${res.status}`}`);
+        setError(`Could not confirm: ${await refusalReason(res)}`);
       }
     } catch (err) {
       setError(`Could not confirm: ${err instanceof Error ? err.message : String(err)}`);

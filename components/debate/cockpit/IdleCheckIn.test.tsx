@@ -72,15 +72,49 @@ describe('IdleCheckIn', () => {
     expect(init).toMatchObject({ method: 'POST' });
   });
 
-  it('reports a refusal rather than pretending it worked', async () => {
-    authFetch.mockResolvedValue({ ok: false, status: 403, text: async () => 'Not a participant', statusText: 'Forbidden' });
+  it('reports a refusal in the shape the route sends, showing its message and not the JSON', async () => {
+    // The route answers NextResponse.json({ error }), never plain text.
+    authFetch.mockResolvedValue({
+      ok: false,
+      status: 403,
+      text: async () => JSON.stringify({ error: 'Forbidden' }),
+      statusText: 'Forbidden',
+    });
     const el = render({ visible: true, secondsLeft: 90, ending: false });
     await press(button(el));
     const alert = el.querySelector('[role="alert"]');
-    expect(alert?.textContent).toContain('Not a participant');
+    expect(alert?.textContent).toContain('Forbidden');
+    expect(alert?.textContent).not.toContain('{');
+    expect(alert?.textContent).not.toContain('"error"');
     expect(el.textContent).not.toMatch(/thanks|stays open/i);
     // The button is still there to try again.
     expect(button(el)!.disabled).toBe(false);
+  });
+
+  it('falls back to the status text when the body is not JSON or has no error field', async () => {
+    authFetch.mockResolvedValue({ ok: false, status: 502, text: async () => '<html>', statusText: 'Bad Gateway' });
+    const el = render({ visible: true, secondsLeft: 90, ending: false });
+    await press(button(el));
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Bad Gateway');
+    expect(el.querySelector('[role="alert"]')?.textContent).not.toContain('<html>');
+
+    authFetch.mockResolvedValue({ ok: false, status: 500, text: async () => '{}', statusText: 'Server Error' });
+    await press(button(el));
+    expect(el.querySelector('[role="alert"]')?.textContent).toContain('Server Error');
+  });
+
+  it('treats a 409 as already answered: no warning stands, which is what a success leaves', async () => {
+    authFetch.mockResolvedValue({
+      ok: false,
+      status: 409,
+      text: async () => JSON.stringify({ error: 'No idle warning is standing' }),
+      statusText: 'Conflict',
+    });
+    const el = render({ visible: true, secondsLeft: 90, ending: false });
+    await press(button(el));
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.textContent).toMatch(/thanks/i);
+    expect(el.textContent).not.toContain('Could not confirm');
   });
 
   it('reports a network failure too', async () => {
