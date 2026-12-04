@@ -281,19 +281,70 @@ describe('the idle clock', () => {
   const updates = () =>
     query.mock.calls.filter(c => /^\s*UPDATE/i.test(String(c[0])));
 
+  /** Collapse whitespace so the predicate is compared as written, not as laid out. */
+  const flat = (s: string) => s.replace(/\s+/g, ' ');
+  const SEGMENT_ARM =
+    "(s.status = 'active' AND s.paused_remaining_seconds IS NULL AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')";
+  const PREP_ARM =
+    "(s.status = 'upcoming' AND s.prep_started_at IS NOT NULL AND now() < s.prep_started_at + 480 * interval '1 second')";
+
   it('asks whether a clock is running in the same query as the seats', async () => {
     sit(true);
     await sweepAbandonedDebates(T0);
 
     const selects = query.mock.calls.filter(c => /^\s*SELECT/i.test(String(c[0])));
     expect(selects).toHaveLength(1);
-    const sql = String(selects[0][0]);
-    expect(sql).toMatch(/EXISTS/i);
-    expect(sql).toContain('busy');
-    expect(sql).toContain("status = 'live'");
-    expect(sql).toContain('paused_remaining_seconds IS NULL');
-    expect(sql).toContain('prep_started_at IS NOT NULL');
-    expect(sql).toContain('idle_warning_expires_at');
+    const sql = flat(String(selects[0][0]));
+    expect(sql).toContain("WHERE d.status = 'live'");
+    expect(sql).toContain('d.idle_warning_expires_at');
+    // The whole predicate, both arms and both bounds. A fragment match passes a
+    // prep arm with no overdue bound, which keeps a debate busy for ever.
+    expect(sql).toContain(
+      `EXISTS ( SELECT 1 FROM listening.debate_segments s WHERE s.debate_id = d.id AND ( ${SEGMENT_ARM} OR ${PREP_ARM} ) ) AS busy`,
+    );
+  });
+
+  it('reads a prep under way as busy and one older than 480s as quiet', async () => {
+    // Both halves are the SQL's decision; this pins the bound the rows rely on.
+    sit(true);
+    await sweepAbandonedDebates(T0);
+    const sql = flat(String(query.mock.calls[0][0]));
+    expect(sql).toContain(PREP_ARM);
+    // busy comes back true: no clock, no warning.
+    expect(pendingIdleClocks()).toBe(0);
+
+    sit(false);
+    await sweepAbandonedDebates(T0 + 1);
+    // quiet comes back false (an overdue prep): the clock starts.
+    expect(pendingIdleClocks()).toBe(1);
+  });
+
+  it('the segment arm carries the twice-its-length bound too', async () => {
+    sit(true);
+    await sweepAbandonedDebates(T0);
+    expect(flat(String(query.mock.calls[0][0]))).toContain(SEGMENT_ARM);
+  });
+
+  it('idle writes for every row are made before any room is asked about', async () => {
+    const OTHER = 'aaaaaaaa-0000-4000-8000-000000000000';
+    query.mockImplementation(async (sql: string) => {
+      if (/^\s*UPDATE/i.test(sql)) return { rows: [], rowCount: 1 };
+      return {
+        rows: [
+          { id: DEBATE, status: 'live', livekit_room_name: ROOM, identities: [AFF], busy: false, idle_warning_expires_at: null },
+          { id: OTHER, status: 'live', livekit_room_name: `ld-${OTHER}`, identities: [], busy: false, idle_warning_expires_at: null },
+        ],
+      };
+    });
+    const order: string[] = [];
+    countParticipants.mockImplementation(async () => { order.push('room'); return 2; });
+    await sweepAbandonedDebates(T0);
+    await sweepAbandonedDebates(T0 + IDLE_GRACE_MS);
+    // Second pass: both rows are warned (UPDATEs) before the first room lookup of that pass.
+    const calls = query.mock.calls.map(c => String(c[0]).trim().split(/\s/)[0]);
+    const lastPassStart = calls.lastIndexOf('SELECT');
+    expect(calls.slice(lastPassStart)).toEqual(['SELECT', 'UPDATE', 'UPDATE']);
+    expect(order.length).toBe(4);
   });
 
   it('leaves a busy debate alone', async () => {
@@ -304,16 +355,6 @@ describe('the idle clock', () => {
     expect(r.warned).toEqual([]);
     expect(updates()).toHaveLength(0);
     expect(pendingIdleClocks()).toBe(0);
-  });
-
-  // Review Focus 4
-  it('reads a segment overdue by more than twice its length as quiet', async () => {
-    sit(true);
-    await sweepAbandonedDebates(T0);
-    const sql = String(query.mock.calls[0][0]);
-    // Decided in SQL: a segment still active past twice its allotment is not running.
-    expect(sql).toMatch(/actual_start\s*\+[^)]*allocated_seconds\s*\*\s*2/);
-    expect(sql).toMatch(/now\(\)/i);
   });
 
   it('warns once the debate has been quiet for the grace window', async () => {

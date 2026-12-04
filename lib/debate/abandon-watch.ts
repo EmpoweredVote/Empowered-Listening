@@ -144,7 +144,9 @@ export async function sweepAbandonedDebates(
                       AND s.paused_remaining_seconds IS NULL
                       AND now() < s.actual_start + (s.allocated_seconds * 2) * interval '1 second')
                      OR
-                     (s.status = 'upcoming' AND s.prep_started_at IS NOT NULL)
+                     (s.status = 'upcoming'
+                      AND s.prep_started_at IS NOT NULL
+                      AND now() < s.prep_started_at + 480 * interval '1 second')
                    )
               ) AS busy
          FROM listening.debates d
@@ -164,13 +166,23 @@ export async function sweepAbandonedDebates(
       if (!live.has(id)) quietSince.delete(id);
     }
 
+    // Idle first, as its own loop. Interleaved with the presence loop, the Nth
+    // row would be decided after rows 1..N-1 had each awaited LiveKit and maybe
+    // a teardown, yet from a `nowMs` taken at pass start -- so the warning
+    // deadline would be short by the pass duration and the room would be given
+    // less than IDLE_WARNING_MS to answer. Still ahead of the room-name check, so
+    // a debate with no room is timed too.
     for (const row of rows) {
       try {
-        // The decision is synchronous; only a write is awaited, so a tick with
-        // nothing to write reaches the room lookup in the same turn it always did.
         const idle = watchIdle(row, nowMs);
         if (idle) await applyIdle(row.id, idle, nowMs, result);
+      } catch (err) {
+        console.error(`[abandon-watch] idle check for debate ${row.id} failed:`, err);
+      }
+    }
 
+    for (const row of rows) {
+      try {
         if (!row.livekit_room_name) {
           // Nullable column. A null handed to listParticipants would read as a
           // missing room, which reads as an empty one — cancelling a debate on
