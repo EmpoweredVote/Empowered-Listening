@@ -22,7 +22,7 @@ export async function GET(
   const pool = getPool();
 
   const debate = await pool.query(
-    `SELECT id, status, livekit_room_name, between_segments
+    `SELECT id, status, livekit_room_name, between_segments, idle_warning_expires_at
      FROM listening.debates
      WHERE id = $1 AND status IN ('live', 'completed')`,
     [debateId],
