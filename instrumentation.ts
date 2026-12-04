@@ -16,8 +16,15 @@ export async function register() {
         // A running prep has no segment clock, but it has a force-end floor.
         await reschedulePendingPreps();
       }
-      // The quiet clock is in memory too: a deadline from the last process would
-      // run out against a debate this one never saw go quiet. Its own switch.
+    } catch (err) {
+      console.error('[expiry] failed to re-arm segment timers:', err);
+    }
+    // The quiet clock is in memory too: a deadline from the last process would
+    // run out against a debate this one never saw go quiet. Its own switch.
+    // Its own try: a failure above must not skip this clear (the abandon watch
+    // starts next and would cancel on a stale deadline), and a failure here must
+    // not be logged as a segment-timer failure.
+    try {
       const { clearStaleIdleWarnings, shouldRunIdleWatch } =
         await import('./lib/debate/abandon-watch');
       if (shouldRunIdleWatch()) {
@@ -25,7 +32,7 @@ export async function register() {
         if (cleared > 0) console.log(`[idle-watch] cleared ${cleared} stale idle warning(s)`);
       }
     } catch (err) {
-      console.error('[expiry] failed to re-arm segment timers:', err);
+      console.error('[idle-watch] failed to clear stale idle warnings:', err);
     }
 
     // Ends a debate everybody has left. See lib/debate/abandon-watch.ts for

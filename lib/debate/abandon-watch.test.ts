@@ -497,6 +497,23 @@ describe('shouldRunIdleWatch', () => {
 
 const flatSql = (s: unknown) => String(s).replace(/\s+/g, ' ');
 
+/**
+ * Does this UPDATE guard on *this row's* segments? A NOT EXISTS over
+ * debate_segments, correlated to the updated row's alias. The keyword alone is
+ * not enough: a subquery that does not correlate (or correlates on the wrong
+ * column) would be vacuous, and the fake must then let the cancel through.
+ */
+function correlatesThisDebate(sql: string): boolean {
+  const s = flatSql(sql);
+  const alias = /^\s*UPDATE listening\.debates (\w+) /i.exec(s)?.[1];
+  if (!alias) return false;
+  return new RegExp(
+    'NOT EXISTS \\( SELECT 1 FROM listening\\.debate_segments s WHERE s\\.debate_id = ' +
+      alias + '\\.id\\b',
+    'i',
+  ).test(s);
+}
+
 describe('ending an idle debate', () => {
   const NOW = T0 + IDLE_GRACE_MS + IDLE_WARNING_MS;
 
@@ -524,7 +541,7 @@ describe('ending an idle debate', () => {
       if (/SET\s+idle_warning_expires_at\s*=\s*NULL/i.test(sql) && /<=\s*NOW\(\)/i.test(sql)) {
         // The cancel. Evaluates its own WHERE against the row, as Postgres would.
         const lapsed = db.warning !== null && db.warning <= NOW;
-        if (db.status === 'live' && lapsed && !(db.running && /NOT EXISTS/i.test(sql)) && params?.[0] === DEBATE) {
+        if (db.status === 'live' && lapsed && !(db.running && correlatesThisDebate(sql)) && params?.[0] === DEBATE) {
           db.warning = null;
           return { rows: [{ id: DEBATE }], rowCount: 1 };
         }
