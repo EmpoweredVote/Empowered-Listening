@@ -279,9 +279,20 @@ function watchIdle(row: LiveDebateRow, nowMs: number): IdleAction | null {
   if (since === null) {
     quietSince.delete(row.id);
     // 🔴 Only a running clock drops the quiet clock, so this is the one place
-    // "this quiet stretch" ends. The longer, answered window goes with it: the
-    // next silence is a fresh stretch and is asked about after IDLE_GRACE_MS.
+    // "this quiet stretch" ends -- and **both** memos go with it, here, before
+    // any of the returns below. The longer, answered window must not outlive
+    // the stretch it was granted for; neither must the record of a warning,
+    // because the reset further down reads that record as an answer and would
+    // hand the *next* silence fifteen minutes instead of ten.
+    //
+    // 🔴 The path that makes this matter: the moderator presses "We're still
+    // here" and starts a segment inside one tick window. The next tick then
+    // reads busy with nothing standing, which the clear branch below never
+    // sees, so dropping `warned` only when a warning is still on the row left
+    // it behind on exactly the sequence a moderator is likeliest to take --
+    // dismiss the nag, then get going.
     answered.delete(row.id);
+    warned.delete(row.id);
   } else {
     quietSince.set(row.id, since);
   }
@@ -351,10 +362,9 @@ async function applyIdle(
         WHERE id = $1 AND status = 'live' AND idle_warning_expires_at IS NOT NULL`,
       [debateId],
     );
-    // A busy tick already dropped the quiet clock; drop the memo with it, so a
-    // debate that goes quiet again is treated as newly quiet rather than as
-    // having just answered.
-    warned.delete(debateId);
+    // No memo to drop here: a 'clear' is only ever produced by a busy tick, and
+    // `watchIdle` dropped both memos with the quiet clock before deciding this.
+    // Doing it here as well was how the gap above hid -- it looked covered.
     await notifyDebateChanged(debateId, 'idle-warning-cleared');
     return;
   }

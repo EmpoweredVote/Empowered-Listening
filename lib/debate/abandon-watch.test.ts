@@ -490,6 +490,38 @@ describe('the idle clock', () => {
     expect(asked.warned).toEqual([DEBATE]);
   });
 
+  it('is back to the shorter window when the answer and the segment land in one tick', async () => {
+    // 🔴 The moderator dismisses the nag and gets going, both inside one
+    // 30-second window: the route nulls the column, then a segment starts. The
+    // next tick is the only one this module sees, and it reads busy with
+    // nothing standing -- so it produces no 'clear' action at all. The memo of
+    // the warning has to be dropped here too, or the *next* silence is read as
+    // an answered stretch and given fifteen minutes.
+    //
+    // Distinct from 'is back to the shorter window once the debate has run
+    // again', whose busy tick follows a tick that already emptied `warned`:
+    // that one passes either way, which is how this gap stayed hidden.
+    sit(false);
+    await sweepAbandonedDebates(T0);
+    expect((await sweepAbandonedDebates(T0 + IDLE_GRACE_MS)).warned).toEqual([DEBATE]);
+
+    // One tick later: pressed *and* started. Busy, and nothing on the row.
+    const busyAt = T0 + IDLE_GRACE_MS + 30_000;
+    sit(true, null);
+    await sweepAbandonedDebates(busyAt);
+
+    // It stops again. This is a fresh stretch, so the ask is at ten minutes.
+    const quietAgain = busyAt + 30_000;
+    sit(false, null);
+    query.mockClear();
+    await sweepAbandonedDebates(quietAgain);
+    await sweepAbandonedDebates(quietAgain + IDLE_GRACE_MS - 1);
+    expect(updates()).toHaveLength(0);
+
+    const asked = await sweepAbandonedDebates(quietAgain + IDLE_GRACE_MS);
+    expect(asked.warned).toEqual([DEBATE]);
+  });
+
   it('asks a debate that has never answered on the shorter window', async () => {
     // The first ask is the one that catches a walked-away moderator, and it is
     // unaffected by any of the above.

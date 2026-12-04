@@ -238,6 +238,21 @@ database], so it would end segments in a real debate"* (CLAUDE.md). Reusing
 documentation invites, silently cancels real sittings. Same three states:
 `1` on anywhere, `0` off in production, unset means production only.
 
+🔴 **The two switches are not independent, and the separation is
+one-directional.** *Corrected at review, 2026-12-04, after the first
+implementation's docs claimed otherwise in three places.* The idle clock runs
+*inside* the abandon watcher's pass — `shouldRunIdleWatch()` is read by
+`sweepAbandonedDebates`, which only ever runs from the interval
+`startAbandonWatch` creates — so `IDLE_WATCH` is **necessary and not
+sufficient**. `ABANDON_WATCH=0`, documented as the mid-sitting escape hatch,
+stops the idle clock too, i.e. the half that has twice cost a month's media
+budget; and `IDLE_WATCH=1` where `shouldStartAbandonWatch()` says no does
+nothing at all. What the separation buys is only the direction above: turning
+the abandon watcher *on* where it does not belong cannot cancel real sittings.
+Mid-sitting, reach for the narrower switch. The boot-time clear of stale
+deadlines is behind neither, because leaving a warning standing with nothing
+left to end it is worse than clearing one unnecessarily.
+
 ### Answering it
 
 Two things clear the warning and reset the quiet clock:
