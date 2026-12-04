@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireModeratorFromRequest, ModeratorGateError } from '@/lib/auth/require-moderator';
 import { getPool } from '@/lib/db/pool';
+import { MODERATOR_TRANSCRIPT_GATE_SQL } from '@/lib/debate/owner-sql';
 
 export const runtime = 'nodejs'; // pool.query requires the Node.js runtime
 
@@ -63,20 +64,7 @@ export async function GET(
   const pool = getPool();
 
   const { rows: debateRows } = await pool.query<{ status: string; moderator_name: string | null }>(
-    `SELECT d.status,
-            (SELECT ds2.display_name
-               FROM listening.debate_speakers ds2
-              WHERE ds2.debate_id = d.id AND ds2.role = 'moderator'
-              LIMIT 1) AS moderator_name
-       FROM listening.debates d
-      WHERE d.id = $1
-        AND EXISTS (
-          SELECT 1
-            FROM listening.debate_speakers ds
-           WHERE ds.debate_id = d.id
-             AND ds.user_id = $2
-             AND ds.role = 'moderator'
-        )`,
+    MODERATOR_TRANSCRIPT_GATE_SQL,
     [debateId, userId],
   );
 
