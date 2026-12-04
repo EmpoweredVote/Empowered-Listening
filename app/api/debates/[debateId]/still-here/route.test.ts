@@ -7,9 +7,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
  * that only mocked `rows: [{id}]` would pass whatever the SQL said. Instead
  * `query` is a small fake of Postgres for the two statements the route issues:
  * it holds debates and seat rows, and evaluates the statement's own EXISTS
- * against them (same debate, user_id equal to the caller, NULL never equal). Delete the EXISTS from the
- * UPDATE and the fake clears the warning for a stranger, so the refusal tests
- * go red.
+ * against them (same debate, user_id equal to the caller, NULL never equal).
+ * Every other predicate of the UPDATE (id, status = live, warning NOT NULL, and
+ * the SET to NULL) is likewise applied only if the statement carries it, so
+ * deleting any one of them from the route lets a row through and reddens a
+ * test. Drop the EXISTS and the refusal tests go red; drop the status clause
+ * and the cancelled-debate test does; drop the NOT NULL clause and the 409
+ * test does.
  */
 
 const notifyDebateChanged = vi.fn();
@@ -54,12 +58,21 @@ function participant(sql: string, debateId: string, caller: unknown): boolean {
 const query = vi.fn(async (sql: string, params: unknown[]) => {
   statements.push(sql);
   const [debateId, caller] = params as [string, unknown];
+  const flat = sql.replace(/\s+/g, ' ');
   const d = debates.find(x => x.id === debateId);
-  if (/^s*UPDATE/i.test(sql)) {
-    if (!d || d.status !== 'live' || d.idle_warning_expires_at === null) return { rows: [], rowCount: 0 };
-    if (!participant(sql, d.id, caller)) return { rows: [], rowCount: 0 };
-    d.idle_warning_expires_at = null;
-    return { rows: [{ id: d.id }], rowCount: 1 };
+  if (/^\s*UPDATE/i.test(sql)) {
+    // Each predicate applies only if the statement carries it, so dropping one
+    // from the route lets the row through and the test that relies on it goes red.
+    const rows = debates.filter(
+      x =>
+        (!/WHERE d\.id = \$1/i.test(flat) || x.id === debateId) &&
+        (!/AND d\.status = 'live'/i.test(flat) || x.status === 'live') &&
+        (!/AND d\.idle_warning_expires_at IS NOT NULL/i.test(flat) || x.idle_warning_expires_at !== null) &&
+        participant(sql, x.id, caller),
+    );
+    if (!/SET idle_warning_expires_at = NULL/i.test(flat)) return { rows: [], rowCount: 0 };
+    for (const r of rows) r.idle_warning_expires_at = null;
+    return { rows: rows.map(r => ({ id: r.id })), rowCount: rows.length };
   }
   if (!d) return { rows: [], rowCount: 0 };
   return { rows: [{ status: d.status, is_participant: participant(sql, d.id, caller) }], rowCount: 1 };
