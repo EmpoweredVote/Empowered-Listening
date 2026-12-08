@@ -12,6 +12,31 @@
   @media (orientation: portrait) { @slot; }
 }
 
+/*
+ * Dark mode follows the `dark` class on <html> (set from the estate-wide
+ * `ev_theme` cookie in app/layout.tsx), not the OS setting. Only the landing
+ * page has dark styles so far; other pages ignore the class.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Civic Spaces brand tokens, copied verbatim from civicspaces.empowered.vote so
+ * the two Connect products share one design system (bg-brand, text-brand-light,
+ * bg-brand-btn hover:bg-brand-hover, ...). Hand-written, outside the generated
+ * ev-ui block below. Grays, radii and shadows are Tailwind's defaults, as there.
+ */
+@theme {
+  --color-brand: #00657c;
+  --color-brand-btn: #005366;
+  --color-brand-hover: #003e4d;
+  --color-brand-light: #59b0c4;
+  --color-brand-muted: #f0f8fa;
+  --color-brand-coral: #ff5740;
+  --color-brand-coral-text: #cc4633;
+  --color-brand-yellow: #fed12e;
+  --color-brand-yellow-hover: #f2c21a;
+}
+
 /* iOS Safari scrollbar suppression for MobileTabs */
 .no-scrollbar::-webkit-scrollbar { display: none; }
 
@@ -31,8 +56,13 @@
 @theme {
   /* Manrope font — loaded via next/font/google in layout.tsx.
      Hand-written: ev-ui's `fonts` are family stacks, not the next/font
-     variable this app actually binds. */
-  --font-family-manrope: var(--font-manrope), system-ui, sans-serif;
+     variable this app actually binds.
+     It is the default sans, so every element uses it with no class. Tailwind v4
+     reads font utilities from `--font-*`; the old `--font-family-manrope` was v3
+     naming, generated no `font-manrope` class, and left the whole site on the
+     system font. (Not `--font-manrope`: next/font already owns that name, and
+     pointing it at itself would be a cycle.) */
+  --font-sans: var(--font-manrope), ui-sans-serif, system-ui, sans-serif;
 
 /* ev-ui:tokens:start */
   /*
