@@ -19,7 +19,8 @@ const h = vi.hoisted(() => ({
   SessionContext: null as unknown as React.Context<Session>,
 }));
 
-vi.mock('@/lib/auth/client-session', () => ({ authFetch: h.authFetch }));
+vi.mock('@/lib/auth/client-session', () => ({ authFetch: h.authFetch, redirectToLogin: () => {} }));
+vi.mock('@/components/landing/LandingHeader', () => ({ LandingHeader: () => null }));
 vi.mock('@/components/auth/LoginButton', () => ({ LoginButton: () => null }));
 vi.mock('@/components/auth/SessionProvider', () => ({
   useSession: () => useContext(h.SessionContext),

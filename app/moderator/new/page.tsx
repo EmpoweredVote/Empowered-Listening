@@ -1,14 +1,13 @@
+import { CreateDebateScreen } from '@/components/moderator/CreateDebateScreen';
+import { MODERATOR_ROUTES } from '@/lib/moderator/types';
 import { CreateDebateForm } from './CreateDebateForm';
 
-export default function NewDebatePage() {
+/** The setup form. `?when=instant` opens it on an instant debate; anything else schedules. */
+export default async function NewDebatePage({ searchParams }: { searchParams: Promise<{ when?: string }> }) {
+  const { when } = await searchParams;
   return (
-    <main className="mx-auto max-w-2xl px-4 py-12">
-      <h1 className="text-3xl font-semibold text-ev-muted-blue">Create a debate</h1>
-      <p className="mt-2 text-slate-600">
-        Fill out the topic and the two speakers&apos; display names.  You&apos;ll get share links
-        for each speaker on the next screen.
-      </p>
-      <CreateDebateForm />
-    </main>
+    <CreateDebateScreen routes={MODERATOR_ROUTES}>
+      <CreateDebateForm key={when} when={when === 'instant' ? 'instant' : 'scheduled'} />
+    </CreateDebateScreen>
   );
 }

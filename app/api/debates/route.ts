@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createDebate } from '@/lib/debate/create';
 import { requireModeratorFromRequest, ModeratorGateError } from '@/lib/auth/require-moderator';
+import { scheduledStartSchema } from '@/lib/moderator/schedule';
 
 // Required: this route reaches pg — directly and now also through the
 // moderator gate, which reads the role from public.user_roles. Without it the
@@ -15,6 +16,8 @@ const bodySchema = z.object({
   affirmativeName: z.string().trim().min(1).max(80),
   negativeName: z.string().trim().min(1).max(80),
   betweenSegments: z.enum(['none', 'moderator', 'prep']).optional(),
+  /** A debate scheduled for later. Omitted for an instant debate, which starts now. */
+  scheduledStart: scheduledStartSchema.optional(),
 });
 
 export async function POST(req: NextRequest) {
@@ -54,6 +57,7 @@ export async function POST(req: NextRequest) {
       affirmativeName: parsed.data.affirmativeName,
       negativeName: parsed.data.negativeName,
       betweenSegments: parsed.data.betweenSegments,
+      scheduledStart: parsed.data.scheduledStart,
     });
     return NextResponse.json(result, { status: 201 });
   } catch (err) {

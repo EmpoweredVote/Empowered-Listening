@@ -4,16 +4,46 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { SignOutButton } from '@/components/auth/SignOutButton';
+import { authFetch } from '@/lib/auth/client-session';
 
 const ITEM =
   'flex w-full items-center gap-3 px-4 py-3 text-sm text-gray-700 transition-colors hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800';
 
-/** The round account button and its menu, as in Civic Spaces. */
-export function AccountMenu() {
+/**
+ * The round account button and its menu, as in Civic Spaces.
+ *
+ * "Moderator dashboard" sits above Sign out for moderators. Moderator pages pass
+ * `dashboardHref`, because their gate has already said yes. Anywhere else
+ * the menu asks GET /api/moderator/me the first time it opens while signed
+ * in, so a member without the role never sees a link to a door that is shut.
+ */
+export function AccountMenu({ dashboardHref }: { dashboardHref?: string }) {
   const { token, loading } = useSession();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const signedIn = !!token;
+  const [isModerator, setIsModerator] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!open || !signedIn || dashboardHref || isModerator !== null) return;
+    let cancelled = false;
+    authFetch('/api/moderator/me')
+      .then((r) => !cancelled && setIsModerator(r.ok))
+      .catch(() => !cancelled && setIsModerator(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [open, signedIn, dashboardHref, isModerator]);
+
+  const debatesHref = dashboardHref ?? (isModerator ? '/moderator' : null);
+  const myDebates = debatesHref && (
+    <Link href={debatesHref} onClick={() => setOpen(false)} className={ITEM}>
+      <svg aria-hidden viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M8 10h8M8 14h5m-9 6l2.6-2.6A2 2 0 018 17h11a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v14z" />
+      </svg>
+      <span>Moderator dashboard</span>
+    </Link>
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -56,16 +86,20 @@ export function AccountMenu() {
                 </svg>
                 <span>Account Settings</span>
               </a>
+              {myDebates}
               <SignOutButton variant="menu" className={ITEM} />
             </>
           ) : (
             // "How are you joining?" first (app/sign-in), which then signs in and returns to the right place.
+            <>
+            {myDebates}
             <Link href="/sign-in" onClick={() => setOpen(false)} className={ITEM}>
               <svg aria-hidden viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4M10 17l5-5-5-5M15 12H3" />
               </svg>
               <span>Log in</span>
             </Link>
+            </>
           )}
 
           {/* Local-only role previews with sample data (app/preview/*.dev.tsx). The

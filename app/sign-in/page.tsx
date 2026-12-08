@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LandingHeader } from '@/components/landing/LandingHeader';
 import { CONTAINER } from '@/components/landing/container';
@@ -37,7 +38,7 @@ const CHOICES: Choice[] = [
     eyebrow: 'Moderate',
     title: 'Run a debate',
     body: 'Create a debate, send each speaker their seat link, and run the clock. Your account needs the moderator role.',
-    destination: '/moderator/new',
+    destination: '/moderator',
     primary: 'Log in as moderator',
     accent: 'text-brand dark:text-brand-light',
   },
@@ -79,6 +80,19 @@ export default function SignInPage() {
   const router = useRouter();
   const signedIn = !!token;
 
+  // "Run a debate" on the homepage links to /sign-in#moderator. A hash set by
+  // client-side navigation does not trigger CSS :target, so it is read here.
+  const [picked, setPicked] = useState<Role | null>(null);
+  useEffect(() => {
+    const read = () => {
+      const h = window.location.hash.slice(1);
+      setPicked(CHOICES.some((c) => c.role === h) ? (h as Role) : null);
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
+  }, []);
+
   function choose(c: Choice) {
     // Already signed in: go straight there. Otherwise sign in and come back to it.
     if (signedIn) router.push(c.destination);
@@ -100,8 +114,18 @@ export default function SignInPage() {
           {CHOICES.map((c) => (
             <article
               key={c.role}
-              className="flex flex-col gap-3 rounded-2xl border border-gray-200/60 bg-white p-6 shadow-sm dark:border-white/[0.06] dark:bg-gray-900"
+              id={c.role}
+              className={`relative flex flex-col gap-3 rounded-2xl border bg-white p-6 shadow-sm transition-shadow dark:bg-gray-900 ${
+                picked === c.role
+                  ? 'border-brand ring-2 ring-brand/30 dark:border-brand-light dark:ring-brand-light/30'
+                  : 'border-gray-200/60 dark:border-white/[0.06]'
+              }`}
             >
+              {picked === c.role && (
+                <span className="absolute -top-3 left-6 rounded-full bg-brand px-2.5 py-0.5 text-xs font-semibold text-white dark:bg-brand-light dark:text-gray-950">
+                  You picked this
+                </span>
+              )}
               <svg aria-hidden viewBox="0 0 24 24" className={`h-8 w-8 ${c.accent}`} fill="none" stroke="currentColor" strokeWidth={1.8}>
                 {ICONS[c.role]}
               </svg>

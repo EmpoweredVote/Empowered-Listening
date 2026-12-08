@@ -79,11 +79,21 @@ export function buildPreviewSnapshot(nowMs: number): {
       end_time: status === 'active' ? new Date(nowMs + ACTIVE_REMAINING_SECONDS * 1000).toISOString() : null,
       prep_time_end_time: null,
       paused_remaining_seconds: null,
+      prep_speaker_id: null,
+      prep_started_at: null,
+      prep_pool_seconds_used: 0,
+      prep_bonus_seconds_used: 0,
     };
   });
 
   return {
-    debate: { id: PREVIEW_DEBATE_ID, status: 'live', livekit_room_name: null },
+    debate: {
+      id: PREVIEW_DEBATE_ID,
+      status: 'live',
+      livekit_room_name: null,
+      between_segments: 'prep',
+      idle_warning_expires_at: null,
+    },
     segments,
     speakers,
   };

@@ -10,8 +10,9 @@ vi.mock('@/lib/auth/client-session', () => ({
 vi.mock('@/components/auth/SessionProvider', () => ({
   useSession: () => ({ token: 'tok', loading: false }),
 }));
+const push = vi.fn();
 vi.mock('next/navigation', () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push }),
 }));
 
 import { CreateDebateForm } from './CreateDebateForm';
@@ -34,12 +35,9 @@ async function render() {
   return container;
 }
 
-function radios(el: HTMLElement) {
-  return Array.from(el.querySelectorAll<HTMLInputElement>('input[type="radio"][name="betweenSegments"]'));
-}
-
-function setValue(input: HTMLInputElement, value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+function setValue(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')!.set!;
   act(() => {
     setter.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -65,24 +63,20 @@ afterEach(async () => {
 describe('CreateDebateForm', () => {
   it('offers all three gaps and preselects prep time', async () => {
     const el = await render();
-    const r = radios(el);
-
-    expect(r.map(x => x.value)).toEqual(['none', 'moderator', 'prep']);
-    expect(r.find(x => x.checked)?.value).toBe('prep');
-    const text = el.textContent ?? '';
-    expect(text).toContain('No downtime — the next segment starts the moment the last one ends');
-    expect(text).toContain("Moderator's call — the gap is as long as the moderator takes");
-    expect(text).toContain('Prep time — the next speaker may claim prep from their own pool');
+    const r = Array.from(el.querySelectorAll<HTMLInputElement>('input[type="radio"][name="betweenSegments"]'));
+    expect(r.map(i => i.value)).toEqual(['prep', 'moderator', 'none']);
+    expect(r.find(i => i.checked)?.value).toBe('prep');
   });
 
-  it('posts the chosen gap', async () => {
+  it('posts the chosen gap and opens the lobby', async () => {
     const el = await render();
-    const inputs = el.querySelectorAll<HTMLInputElement>('input:not([type="radio"])');
-    setValue(inputs[0], 'A topic worth debating');
-    setValue(inputs[1], 'Aff');
-    setValue(inputs[2], 'Neg');
+    const topic = el.querySelector<HTMLTextAreaElement>('textarea')!;
+    setValue(topic, 'A topic worth debating');
+    setValue(el.querySelector<HTMLInputElement>('[name="affirmativeName"]')!, 'Aff');
+    setValue(el.querySelector<HTMLInputElement>('[name="negativeName"]')!, 'Neg');
 
-    act(() => radios(el).find(x => x.value === 'none')!.click());
+    act(() => el.querySelector<HTMLInputElement>('input[value="none"]')!.click());
+    act(() => el.querySelector<HTMLInputElement>('input[value="instant"]')!.click());
     await act(async () => {
       el.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
@@ -90,6 +84,9 @@ describe('CreateDebateForm', () => {
 
     const post = authFetch.mock.calls.find(c => c[0] === '/api/debates');
     expect(post).toBeDefined();
-    expect(JSON.parse((post![1] as { body: string }).body).betweenSegments).toBe('none');
+    const body = JSON.parse((post![1] as { body: string }).body);
+    expect(body.betweenSegments).toBe('none');
+    expect(body).not.toHaveProperty('affirmativeEmail');
+    expect(push).toHaveBeenCalledWith('/moderator/d1');
   });
 });

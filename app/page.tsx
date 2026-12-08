@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { LandingHeader } from '@/components/landing/LandingHeader';
 import { DebateIllustration } from '@/components/landing/DebateIllustration';
 import { DebateCard } from '@/components/landing/DebateCard';
@@ -33,6 +34,22 @@ export default async function HomePage() {
                 Follow live debates on issues that matter to your community. See who’s speaking, what
                 comes next, and read along with the live transcript.
               </p>
+              <div className="mt-8 flex flex-wrap items-center gap-3">
+                <a
+                  href="#live"
+                  className="rounded-md bg-brand-btn px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-brand-hover"
+                >
+                  Watch a debate
+                </a>
+                {/* Straight to the form: the moderator gate signs a visitor in and
+                    brings them back, so there is no role picker in between. */}
+                <Link
+                  href="/moderator"
+                  className="rounded-md border border-gray-300 bg-white px-5 py-3 text-sm font-semibold text-gray-800 transition-colors hover:bg-gray-50 dark:border-gray-600 dark:bg-transparent dark:text-gray-100 dark:hover:bg-gray-800"
+                >
+                  Run a debate
+                </Link>
+              </div>
             </div>
             {/* Right edge on the account button's; scaled up from its 360px drawing on wide screens. */}
             <div className="hidden justify-self-center sm:block lg:justify-self-end lg:pr-6 lg:pb-6">

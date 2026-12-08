@@ -16,7 +16,8 @@ function subscribe(onChange: () => void) {
   return () => observer.disconnect();
 }
 
-export function LandingHeader() {
+/** `dashboardHref`: set by moderator pages, so the account menu offers the moderator dashboard. */
+export function LandingHeader({ dashboardHref }: { dashboardHref?: string } = {}) {
   const dark = useSyncExternalStore(
     subscribe,
     () => document.documentElement.classList.contains('dark'),
@@ -52,7 +53,7 @@ export function LandingHeader() {
 
         <div className="flex shrink-0 items-center justify-end gap-0.5 sm:gap-2">
           <ThemeToggle />
-          <AccountMenu />
+          <AccountMenu dashboardHref={dashboardHref} />
         </div>
       </div>
     </header>
