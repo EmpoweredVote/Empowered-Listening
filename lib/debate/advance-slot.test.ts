@@ -90,12 +90,17 @@ function input(over: Partial<AdvanceSlotInput> = {}): AdvanceSlotInput {
     userId: MOD.user_id,
     viewerRole: 'moderator',
     isModerator: true,
+    mySpeakerId: MOD.id,
     ...over,
   };
 }
 
-const asAff = { userId: AFF.user_id, viewerRole: 'affirmative' as const, isModerator: false };
-const asNeg = { userId: NEG.user_id, viewerRole: 'negative' as const, isModerator: false };
+// The seat each of these joined on travels with them: the end control's
+// wording asks whose segment is being stopped, so a fixture that said
+// "affirmative" without saying "on the affirmative seat" could not pin it.
+const asAff = { userId: AFF.user_id, viewerRole: 'affirmative' as const, isModerator: false, mySpeakerId: AFF.id };
+const asNeg = { userId: NEG.user_id, viewerRole: 'negative' as const, isModerator: false, mySpeakerId: NEG.id };
+
 
 /** Every slot of the decision empty — a real result, not an absence of one. */
 const NOTHING = { action: null, repeat: null, pause: null };
@@ -644,5 +649,66 @@ describe('advanceSlot pause', () => {
   it('offers no pause when nothing is running', () => {
     expect(advanceSlot(input({ segments: segs({ 1: 'completed' }) })).pause).toBeNull();
     expect(advanceSlot(input()).pause).toBeNull();
+  });
+});
+
+/**
+ * The end control's wording, which follows WHOSE segment is being stopped and
+ * not who is looking at it. It used to key on `viewerRole`, which was right
+ * for the only two people who could reach the control: a chair who never held
+ * a running seat, and a speaker who could only ever end their own.
+ *
+ * A chair who also debates is both of those people at once.
+ */
+describe('advanceSlot: the end label', () => {
+  /** The chair holds the moderator seat AND the affirmative one: two people. */
+  const chairDebates = [seat({ id: AFF.id, user_id: MOD.user_id, role: 'affirmative', display_name: 'Mo' }), NEG, MOD];
+  const asChairOnAff = {
+    userId: MOD.user_id,
+    viewerRole: 'affirmative' as const,
+    isModerator: true,
+    mySpeakerId: AFF.id,
+    speakers: chairDebates,
+  };
+
+  it("says I'm finished when the chair is ending their own speech", () => {
+    const r = advanceSlot(input({ ...asChairOnAff, segments: segs({ 1: 'active' }) }));
+    expect(r.action?.label).toBe("I'm finished");
+    expect(r.action?.busyLabel).toBe('Finishing…');
+  });
+
+  /**
+   * 🔴 The defect this fixes. Ending the opponent's paused segment — which
+   * `isModerator` lets them do — used to read "I'm finished" as well, which
+   * claims they have finished speaking when it is the other person being
+   * stopped.
+   */
+  it('says End segment when the same chair stops their opponent', () => {
+    const paused = patch(segs({ 2: 'paused' }), 'seg-2', { end_time: null });
+    const r = advanceSlot(input({ ...asChairOnAff, segments: paused }));
+    expect(r.action?.label).toBe('End segment');
+    expect(r.action?.busyLabel).toBe('Ending…');
+  });
+
+  it('leaves an ordinary chair reading End segment', () => {
+    const r = advanceSlot(input({ segments: segs({ 1: 'active' }) }));
+    expect(r.action?.label).toBe('End segment');
+  });
+
+  it("leaves an ordinary speaker reading I'm finished", () => {
+    const r = advanceSlot(input({ ...asAff, segments: segs({ 1: 'active' }) }));
+    expect(r.action?.label).toBe("I'm finished");
+  });
+
+  /**
+   * A cross-examination carries `speaker_id IS NULL` and belongs to nobody,
+   * so nobody is finishing: it reads End segment for whoever may end it.
+   */
+  it('says End segment for a cross-examination, which is nobody’s speech', () => {
+    const cx = LD_SEGMENTS.findIndex(s => s.activeSpeakerRole === 'both');
+    const r = advanceSlot(
+      input({ ...asChairOnAff, segments: segs({ [cx + 1]: 'active' }) }),
+    );
+    expect(r.action?.label).toBe('End segment');
   });
 });

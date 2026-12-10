@@ -437,3 +437,72 @@ describe('DebateRoom — the cockpit mounted', () => {
     expect(room!.style.height).not.toBe('');
   });
 });
+
+/**
+ * A two-person debate: the chair holds the moderator seat AND the affirmative
+ * one, and joins on the affirmative link — which they must, because
+ * `lib/transcription/worker.ts` attributes every line by the publishing
+ * identity, so joining as the chair would file their own constructive under
+ * the chair.
+ *
+ * 🔴 What this pins is that the rail follows the ACCOUNT's seats and not the
+ * joined one. Keyed on the joined seat, as it was, this person loses Start,
+ * Repeat, Pause and End debate — the entire rail, in the one sitting where
+ * they are the only person who has it.
+ */
+describe('DebateRoom — the moderator is also debating', () => {
+  /** The same three seats, with the chair's id on two of them. */
+  const DUAL_SEATED: DebateSpeakerRow[] = STORE_SPEAKERS.map(s =>
+    s.id === 'spk-aff' ? { ...s, user_id: 'user-mod', display_name: 'Mo' } : s,
+  );
+
+  function seedDual(segments: DebateSegmentRow[]) {
+    seed({ status: 'live', segments });
+    useDebateStore.setState({ speakers: Object.fromEntries(DUAL_SEATED.map(s => [s.id, s])) });
+    role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+  }
+
+  afterEach(() => {
+    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+  });
+
+  it('keeps the rail for a chair who joined on their speaking seat', () => {
+    seedDual([upcomingSegment()]);
+    const el = render({ speakerId: 'spk-aff' });
+
+    // Start is a moderator control and nothing else offers it.
+    const advance = q(el, '[data-control="advance"]');
+    expect(advance).not.toBeNull();
+    expect(advance!.textContent).toMatch(/start/i);
+  });
+
+  it('keeps End debate, which keys on the same fact', () => {
+    seedDual([activeSegment()]);
+    const el = render({ speakerId: 'spk-aff' });
+
+    expect(q(el, '[data-end-debate]')).not.toBeNull();
+  });
+
+
+  /**
+   * The floor still belongs to the seat they joined on: only the authority is
+   * the account's. Their own segment is running, so the control is the
+   * speaker's wording even though they are the moderator.
+   */
+  it("reads I'm finished on their own running segment", () => {
+    seedDual([activeSegment()]);
+    const el = render({ speakerId: 'spk-aff' });
+
+    expect(q(el, '[data-control="advance"]')!.textContent).toMatch(/i'm finished/i);
+  });
+
+  /** And an ordinary speaker, who holds no moderator seat, still gets none of it. */
+  it('gives a speaker who holds no moderator seat no rail', () => {
+    seed({ status: 'live', segments: [upcomingSegment()] });
+    const el = render({ speakerId: 'spk-aff' });
+
+    expect(q(el, '[data-control="advance"]')).toBeNull();
+    expect(q(el, '[data-end-debate]')).toBeNull();
+
+  });
+});

@@ -67,7 +67,17 @@ export interface AdvanceSlotInput {
   viewerRole: 'affirmative' | 'negative' | 'moderator';
   /** Holds the moderator SEAT (strict match, no fallback). */
   isModerator: boolean;
+  /**
+   * The `debate_speakers.id` this viewer joined on, or null when the seat
+   * cannot be read.
+   *
+   * Only the end control's wording depends on it, and only to answer "is this
+   * my own speech I am stopping?" — see the label below. Authority is
+   * `isModerator` and `canEndSegment`, neither of which consults this.
+   */
+  mySpeakerId: string | null;
 }
+
 
 export interface SlotDecision {
   action: SlotAction | null;
@@ -160,8 +170,9 @@ function pauseKeyFor(segment: DebateSegmentRow): string {
 }
 
 export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
-  const { debateStatus, betweenSegments, segments, speakers, userId, viewerRole, isModerator } =
+  const { debateStatus, betweenSegments, segments, speakers, userId, viewerRole, isModerator, mySpeakerId } =
     input;
+
 
   const ordered = [...segments].sort((a, b) => a.sequence_order - b.sequence_order);
   const running = ordered.find((s) => s.status === 'active' || s.status === 'paused') ?? null;
@@ -208,14 +219,31 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           ? canEndSegment({ segment: running, speakers, userId })
           : running.status === 'paused' && isModerator;
       if (endable) {
+        // 🔴 The wording follows WHOSE segment this is, not who is looking at
+        // it. It used to key on `viewerRole`, which is right for the only two
+        // people who could reach this control before: a chair reading "End
+        // segment" and a speaker reading "I'm finished".
+        //
+        // A chair who is also debating is both. Ending their own speech,
+        // "I'm finished" is the true thing; ending their opponent's paused
+        // one — which `isModerator` lets them do — the same words claim they
+        // have finished speaking when it is the other person being stopped.
+        //
+        // Unchanged for everybody else: an ordinary chair never holds the
+        // running seat, so they keep 'End segment', and a speaker can only
+        // ever end their own. A cross-examination has `speaker_id IS NULL`
+        // and belongs to nobody, so it reads 'End segment' for whoever may
+        // end it.
+        const endingOwnSegment = running.speaker_id !== null && running.speaker_id === mySpeakerId;
         action = {
           kind: 'end',
           segmentId: running.id,
           takeKey: takeKeyFor(running),
-          label: viewerRole === 'moderator' ? 'End segment' : "I'm finished",
-          busyLabel: viewerRole === 'moderator' ? 'Ending…' : 'Finishing…',
+          label: endingOwnSegment ? "I'm finished" : 'End segment',
+          busyLabel: endingOwnSegment ? 'Finishing…' : 'Ending…',
         };
       }
+
 
       // 🔴 Pause acts on a running clock and nothing else, and that is now a
       // known gap rather than a consequence: every gap under `prep` has a

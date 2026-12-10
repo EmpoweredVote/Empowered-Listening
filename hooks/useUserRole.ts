@@ -6,7 +6,8 @@ import { useDebateStore } from '@/store/debateStore';
 import { userIdFromToken } from '@/lib/auth/user-id';
 import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
 import { authFetch } from '@/lib/auth/client-session';
-import { resolveParticipantRole } from '@/lib/debate/user-role';
+import { moderatorSide, resolveParticipantRole } from '@/lib/debate/user-role';
+
 
 export type { UserRole } from '@/lib/debate/user-role';
 import type { UserRole } from '@/lib/debate/user-role';
@@ -16,10 +17,19 @@ export interface UserRoleState {
   userId: string | null;
   displayName: string | null;
   userRole: UserRole;
+  /**
+   * The side this viewer ALSO speaks for, when they hold the moderator seat
+   * and a debating one. Null for everyone else, which is almost everyone.
+   *
+   * `userRole` stays `moderator` for them — see `lib/debate/user-role.ts` for
+   * why that precedence is not relaxed.
+   */
+  moderatorSide: 'affirmative' | 'negative' | null;
   tier: Tier | null;
   token: string | null;
   loading: boolean;
 }
+
 
 /**
  * Derives the user's role within the debate context.
@@ -81,10 +91,15 @@ export function useUserRole(): UserRoleState {
 
   // Derive userRole from userId + the debate's seats.  Anonymous is decided
   // here, because it is a fact about the session rather than about the seats.
-  const userRole: UserRole =
-    !sessionLoading && token && userId
-      ? resolveParticipantRole(Object.values(speakers), userId)
-      : 'anonymous';
+  const seated = !sessionLoading && token && userId;
+  const userRole: UserRole = seated
+    ? resolveParticipantRole(Object.values(speakers), userId)
+    : 'anonymous';
+
+  // Asked of the same seats, and only once they are trustworthy: a half-loaded
+  // session must not report "this chair is also debating" and then take it
+  // back.
+  const alsoSpeaksFor = seated ? moderatorSide(Object.values(speakers), userId) : null;
 
   const loading = sessionLoading || tierLoading;
 
@@ -92,8 +107,10 @@ export function useUserRole(): UserRoleState {
     userId,
     displayName,
     userRole,
+    moderatorSide: alsoSpeaksFor,
     tier,
     token,
     loading,
   };
+
 }

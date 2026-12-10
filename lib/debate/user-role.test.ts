@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { resolveParticipantRole, type SpeakerSeat } from '@/lib/debate/user-role';
+import { moderatorSide, resolveParticipantRole, type SpeakerSeat } from '@/lib/debate/user-role';
+
 
 const ME = '11111111-1111-1111-1111-111111111111';
 const SOMEONE_ELSE = '22222222-2222-2222-2222-222222222222';
@@ -8,7 +9,57 @@ function seat(role: SpeakerSeat['role'], user_id: string | null = ME): SpeakerSe
   return { user_id, role };
 }
 
+/**
+ * 🔴 Asserted on purpose, not incidentally. A chair who also debates is still
+ * a `moderator` by the precedence PR #117 set, and two-person debates do NOT
+ * relax it: the role says what authority an account has, and giving it a
+ * fourth case would make every consumer of `UserRole` learn one — which is how
+ * issue #100 failed. The surface asks the narrower question through
+ * `moderatorSide` instead.
+ */
+describe('resolveParticipantRole, for a chair who also debates', () => {
+  it('is still the moderator, whichever order the seats arrive in', () => {
+    expect(resolveParticipantRole([seat('moderator'), seat('affirmative')], ME)).toBe('moderator');
+    expect(resolveParticipantRole([seat('affirmative'), seat('moderator')], ME)).toBe('moderator');
+  });
+});
+
+describe('moderatorSide', () => {
+  it('is the side a dual-seated chair speaks for', () => {
+    expect(moderatorSide([seat('moderator'), seat('affirmative')], ME)).toBe('affirmative');
+    expect(moderatorSide([seat('moderator'), seat('negative')], ME)).toBe('negative');
+  });
+
+  it('is null for a chair who only chairs', () => {
+    expect(moderatorSide([seat('moderator'), seat('affirmative', SOMEONE_ELSE)], ME)).toBeNull();
+  });
+
+  /** A debating seat alone is an ordinary speaker, however it is ordered. */
+  it('is null for a speaker who holds no moderator seat', () => {
+    expect(moderatorSide([seat('affirmative'), seat('moderator', SOMEONE_ELSE)], ME)).toBeNull();
+  });
+
+  it('is null for an observer and for nobody at all', () => {
+    expect(moderatorSide([seat('moderator', SOMEONE_ELSE)], ME)).toBeNull();
+    expect(moderatorSide([], ME)).toBeNull();
+  });
+
+  /**
+   * An unclaimed seat carries `user_id = null`. Without the guard a viewer
+   * with no id would match one and be told they are chairing a side.
+   */
+  it('is null when there is no user id, even beside unclaimed seats', () => {
+    expect(moderatorSide([seat('moderator', null), seat('affirmative', null)], null)).toBeNull();
+  });
+
+  /** A panelist seat is not a debating seat. */
+  it('ignores a panelist seat', () => {
+    expect(moderatorSide([seat('moderator'), seat('panelist')], ME)).toBeNull();
+  });
+});
+
 describe('resolveParticipantRole', () => {
+
   it('is an observer when the debate has no seats', () => {
     expect(resolveParticipantRole([], ME)).toBe('observer');
   });
