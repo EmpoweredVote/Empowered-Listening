@@ -225,41 +225,63 @@ Two moments are unaffected and worth knowing:
   works normally — right up until the first Start.
 - **Cross-examination** carries `activeSpeakerRole: 'both'`, so both are live.
 
-### 4.3 🔴 The one place the rule bites back: Pause
+### 4.3 Pause is carved out: a pause opens the floor
 
 `applyPauseMicPermissions` revokes **both debaters** whatever the segment is, and
-its own comment explains the moderator's exemption from it:
+its own comment explains why the moderator is exempt from it:
 
 > "The moderator is not touched either way: a pause is not silence, and the one
 > person who should be explaining is the one who can still be heard."
 
-Under §4.1, a moderator-debater's mic lives on a debating seat — so **pausing mutes
-the person who paused.** The chair stops the debate to deal with something and is
-silenced by their own press, with no way back to a microphone except Resume, which
-undoes the thing they just did.
+Under §4.1 a moderator-debater's mic lives on a debating seat, so today's pause
+would **mute the person who paused** — the chair stops the debate to deal with
+something and is silenced by their own press, with no way back to a microphone
+except Resume, which undoes the thing they just did.
 
-That is a strict loss against today's behaviour and it is not what "light touch"
-means — pause is not part of the turn-taking the decision is about. It is the
-interruption *outside* the turn-taking, which is why the moderator seat was carved
-out of it in the first place.
+Chris:
 
-**Recommendation:** carve out pause and only pause. When a paused segment's debate
-has a chair-held speaking seat, leave that seat publishing:
+> "carve out pause — during a pause both people can speak"
+
+**So a pause grants both debating seats the microphone rather than revoking them.**
+Resume restores the segment's own rule, unchanged.
+
+This is the right shape for a reason worth recording: pause is not part of the
+turn-taking that §4.1 is about. It is the interruption *outside* the turn-taking —
+a technical problem, a question about the format, something that needs sorting
+before the clock starts again — and that is a conversation, not a speech. The
+clock is stopped, so nobody is spending time to have it.
+
+It is also the **simpler** rule. Opening the floor to everyone needs no notion of
+who the chair is, so this carve-out adds no chair detection anywhere; the function
+gets shorter rather than longer:
 
 ```ts
-// In applyPauseMicPermissions only. The chair keeps the microphone while the
-// clock is stopped, because a pause exists so somebody can explain it.
-// Segment scheduling (§4.1) is untouched: in a running segment they are
-// constrained exactly as their opponent is.
-const chair = speakerRows.find(s => s.role === 'moderator')?.user_id ?? null;
-const targets = micPermissionTargets(speakerRows, 'both')
-  .filter(t => !isChairSeat(t.identity, speakerRows, chair))
-  .map(t => ({ ...t, canPublish: false }));
+export async function applyPauseMicPermissions(
+  debateId: string,
+  segmentId: string,
+  paused: boolean,
+): Promise<void> {
+  if (!paused) return applySegmentMicPermissions(debateId, segmentId);
+  // ... same segment / speaker / room reads as today ...
+
+  // 🔴 A pause opens the floor. `micPermissionTargets(seats, 'both')` already
+  // yields canPublish: true for every claimed debating seat, so this is the
+  // CX rule reused, not a new one. It used to map canPublish to false, which
+  // silenced whoever paused once a chair could also be a debater (§4.1).
+  // Resume restores the segment's own rule.
+  const targets = micPermissionTargets(speakerRows, 'both');
+  await applyTargets(debateRows[0].livekit_room_name, targets);
+}
 ```
 
-This is an open decision, flagged rather than taken — see §9.3. If the answer is
-no, the spec stands as §4.1 and the chair explains themselves by typing in notes
-or by ending the segment.
+🔴 **Pause speech is transcribed, and against the paused segment.** The
+transcription worker subscribes to published tracks, not to the clock, and
+`deepgram-connection.ts` stamps each row with `segment_id`. So whatever is said
+during a pause enters the record attributed to the segment that was stopped. That
+is accepted for v1 — the record being honest about what was said in the room is
+the product's whole premise — but it is the first time the transcript can contain
+speech that was never part of a speech, and if it proves untidy the fix is to stop
+the worker's writes while a segment is paused, not to re-mute the room.
 
 ---
 
@@ -420,11 +442,16 @@ waiting. The watcher's rule is "empty of speakers and moderator", so a count of 
 keeps it alive and the idle clock takes over. Right outcome, no code change; it
 belongs in the verification runbook.
 
-### 9.3 Pause (§4.3) — needs a decision
+### 9.3 Pause — decided, not open
 
-Carve the chair's speaking seat out of pause, or accept that pausing mutes the
-person who paused. Recommended: carve it out. This is the only open question that
-changes code.
+Resolved in §4.3: a pause opens the floor to both debaters. Recorded here because
+it changes behaviour for **ordinary three-person debates too**, which is wider than
+this project's blast radius and should be seen as such rather than discovered. In a
+three-person sitting, pausing used to leave only the moderator audible; it now
+leaves everyone audible. That is the intended reading of "during a pause both
+people can speak" and is better behaviour in its own right — a stopped clock is
+when the room sorts something out — but it is a change to a path two-person debates
+do not own.
 
 ### 9.4 Attribution of chairing speech
 
@@ -459,8 +486,10 @@ Unit, all pure, beside existing tests:
    on two rows, leaves `negative` unclaimed, and gives all three distinct
    `livekit_identity` values.
 8. `POST /api/debates` rejects a `moderatorSide` outside the two sides.
-9. If §9.3 is taken: `applyPauseMicPermissions` leaves a chair-held speaking seat
-   publishing and still revokes the opponent.
+9. `applyPauseMicPermissions` with `paused: true` grants **both** claimed debating
+   seats `canPublish: true` — including in an ordinary three-person debate, which
+   is the behaviour change §9.3 names. Resume still restores the segment's rule,
+   and a cross-examination resumes with both live.
 
 Sitting, in the verification runbook:
 
@@ -489,7 +518,7 @@ Sitting, in the verification runbook:
 | `lib/debate/advance-slot.ts` | end label follows whose segment it is (§5.2) |
 | `lib/debate/user-role.ts` | add `moderatorSide`; `resolveParticipantRole` unchanged |
 | `hooks/useUserRole.ts` | return `moderatorSide` |
-| `lib/debate/mic-control.ts` | **only if §9.3 is taken** — chair keeps the mic through a pause |
+| `lib/debate/mic-control.ts` | a pause opens the floor to both debaters (§4.3) — affects three-person debates too |
 | `lib/debate/mic-targets.ts` | **no change** — the chair is scheduled like any debater (§4.1) |
 | `components/debate/cockpit/*` | **no change** — the surface already composes (§5) |
 | **no migration** | the schema already allows it |
