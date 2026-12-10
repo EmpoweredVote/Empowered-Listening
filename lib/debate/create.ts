@@ -12,7 +12,17 @@ export interface CreateDebateInput {
   scheduledStart?: Date;
   /** Omitted: the column's default ('prep') applies. */
   betweenSegments?: BetweenSegments;
+  /**
+   * The side the creator will also speak for, if they are debating as well as
+   * chairing. Omitted for an ordinary three-person debate.
+   *
+   * 🔴 A single value, not a set, and that is the whole guard against one
+   * person taking both sides — the input's shape refuses it, so there is no
+   * check here to drift out of step with one somewhere else.
+   */
+  moderatorSide?: 'affirmative' | 'negative';
 }
+
 
 export interface CreateDebateResult {
   debateId: string;
@@ -20,7 +30,21 @@ export interface CreateDebateResult {
   affirmativeSpeakerId: string;
   negativeSpeakerId: string;
   moderatorSpeakerId: string;
+  /**
+   * The debating seat the creator also holds, or null for an ordinary chair.
+   *
+   * 🔴 This, and not `moderatorSpeakerId`, is the seat a chair who debates
+   * opens the debate on: they hold two identities and can occupy only one, and
+   * `lib/transcription/worker.ts` attributes every transcript row by the
+   * publishing identity. Join on the moderator identity and their own
+   * constructive is attributed to the chair; the egress composite follows the
+   * same identity, so the video would disagree with the transcript in the same
+   * direction. The rail follows the account's seats, not the joined one — see
+   * `components/debate/DebateRoom.tsx`.
+   */
+  moderatorSpeakingSeatId: string | null;
 }
+
 
 export async function createDebate(input: CreateDebateInput): Promise<CreateDebateResult> {
   const debateId = randomUUID();
@@ -46,18 +70,35 @@ export async function createDebate(input: CreateDebateInput): Promise<CreateDeba
     const negId = randomUUID();
     const modId = randomUUID();
 
+    // 🔴 Three rows whatever happens, and the creator's id may land on two of
+    // them. The seats are not interchangeable and must never be merged: the
+    // speaking seat is what the schedule, the transcript, the pools and the
+    // banking invariant point at, while the moderator seat is what ownership
+    // and the rail's authority point at. They answer different questions about
+    // the same person, which is why a chair who debates still gets both.
+    //
+    // The side they take carries THEIR display name, not one typed into the
+    // form: they are the speaker, and that is the name the audience sees on
+    // the tile and against every line of their transcript.
+    const chairDebates = input.moderatorSide !== undefined;
+    const affUserId = input.moderatorSide === 'affirmative' ? input.moderatorUserId : null;
+    const negUserId = input.moderatorSide === 'negative' ? input.moderatorUserId : null;
+    const affName = input.moderatorSide === 'affirmative' ? input.moderatorDisplayName : input.affirmativeName;
+    const negName = input.moderatorSide === 'negative' ? input.moderatorDisplayName : input.negativeName;
+
     await client.query(
       `INSERT INTO listening.debate_speakers (id, debate_id, user_id, role, display_name, livekit_identity)
        VALUES
-         ($1, $2, NULL,  'affirmative', $3, $4),
-         ($5, $2, NULL,  'negative',    $6, $7),
-         ($8, $2, $9,    'moderator',   $10, $11)`,
+         ($1,  $2, $3,  'affirmative', $4,  $5),
+         ($6,  $2, $7,  'negative',    $8,  $9),
+         ($10, $2, $11, 'moderator',   $12, $13)`,
       [
-        affId, debateId, input.affirmativeName, `${debateId}:aff:${affId}`,
-        negId,           input.negativeName,    `${debateId}:neg:${negId}`,
-        modId,           input.moderatorUserId,  input.moderatorDisplayName, `${debateId}:mod:${modId}`,
+        affId, debateId, affUserId, affName, `${debateId}:aff:${affId}`,
+        negId,           negUserId, negName, `${debateId}:neg:${negId}`,
+        modId,           input.moderatorUserId, input.moderatorDisplayName, `${debateId}:mod:${modId}`,
       ],
     );
+
 
     for (const seg of LD_SEGMENTS) {
       const speakerId =
@@ -74,7 +115,15 @@ export async function createDebate(input: CreateDebateInput): Promise<CreateDeba
     }
 
     await client.query('COMMIT');
-    return { debateId, roomName, affirmativeSpeakerId: affId, negativeSpeakerId: negId, moderatorSpeakerId: modId };
+    return {
+      debateId,
+      roomName,
+      affirmativeSpeakerId: affId,
+      negativeSpeakerId: negId,
+      moderatorSpeakerId: modId,
+      moderatorSpeakingSeatId: chairDebates ? (input.moderatorSide === 'affirmative' ? affId : negId) : null,
+    };
+
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
