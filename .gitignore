@@ -55,3 +55,12 @@ Thumbs.db
 # Named for exactly what the route sets in Content-Disposition, so an
 # unrelated PDF is never silently ignored.
 debate-notes-*.pdf
+
+# Written by `next dev` on every run (see
+# node_modules/next/dist/server/lib/generate-agent-files.js), so deleting it
+# just brings it back on the next dev server. It carries Next 16's own note to
+# coding agents: the APIs changed, read node_modules/next/dist/docs/ rather
+# than trusting what you remember. Ignored rather than committed because it is
+# a generated file — anyone running the dev server gets their own copy, and
+# CLAUDE.md already names the stack for those who do not.
+AGENTS.md
