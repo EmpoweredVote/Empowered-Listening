@@ -64,10 +64,12 @@ frequent — exactly the pressure those watchers were built to take.
    the moderator seat they always get.
 2. One surface. They see the cockpit as a debater, with the advance controls on it.
 3. Their words are attributed to the side they speak for, not to the chair.
-4. **Their microphone is constrained exactly as their opponent's is.** No
-   privileged mic.
-5. The abandon watcher counts them as one person present.
-6. Clocks, prep, bonus and banking behave as they do today. No new arithmetic.
+4. **Their microphone is constrained exactly as their opponent's is** while a
+   segment runs. No privileged mic.
+5. A pause never silences the person who pressed it, and the moderator can turn
+   any debater's microphone on or off while the clock is stopped.
+6. The abandon watcher counts them as one person present.
+7. Clocks, prep, bonus and banking behave as they do today. No new arithmetic.
 
 ## Non-goals
 
@@ -79,6 +81,8 @@ frequent — exactly the pressure those watchers were built to take.
 - **`panelist`.** Still unused in v1.
 - **A spoken-moderation two-person debate.** Ruled out by the decision above, and
   §4 is the whole consequence.
+- **A moderator mic control outside a pause.** §4.4 is scoped to a paused segment;
+  letting it reach a running clock would undo §4.1 by hand.
 
 ---
 
@@ -225,7 +229,7 @@ Two moments are unaffected and worth knowing:
   works normally — right up until the first Start.
 - **Cross-examination** carries `activeSpeakerRole: 'both'`, so both are live.
 
-### 4.3 Pause is carved out: a pause opens the floor
+### 4.3 Pause is carved out, and its default depends on who is in the room
 
 `applyPauseMicPermissions` revokes **both debaters** whatever the segment is, and
 its own comment explains why the moderator is exempt from it:
@@ -238,22 +242,32 @@ would **mute the person who paused** — the chair stops the debate to deal with
 something and is silenced by their own press, with no way back to a microphone
 except Resume, which undoes the thing they just did.
 
-Chris:
+Chris, on a two-person debate:
 
 > "carve out pause — during a pause both people can speak"
 
-**So a pause grants both debating seats the microphone rather than revoking them.**
-Resume restores the segment's own rule, unchanged.
+and on a three-person one:
 
-This is the right shape for a reason worth recording: pause is not part of the
-turn-taking that §4.1 is about. It is the interruption *outside* the turn-taking —
-a technical problem, a question about the format, something that needs sorting
-before the clock starts again — and that is a conversation, not a speech. The
-clock is stopped, so nobody is spending time to have it.
+> "in a 3 person, just the moderator can speak, but they can turn on the other
+> two. Not default to removing their voices."
 
-It is also the **simpler** rule. Opening the floor to everyone needs no notion of
-who the chair is, so this carve-out adds no chair detection anywhere; the function
-gets shorter rather than longer:
+**So the default differs by who is in the room, and the moderator can override it
+either way (§4.4).**
+
+| | three people | two people |
+|---|---|---|
+| chair holds a debating seat | no | yes |
+| on pause | moderator audible, debaters muted — today's behaviour | both debaters audible: open floor |
+| moderator can then | turn either debater **on** | turn the opponent **off** |
+
+The two rows are the same rule seen from both sides: **a pause always leaves the
+chair audible, and never leaves them alone by accident.** In a three-person debate
+the chair's voice is on the moderator seat, which pause has always left alone, so
+muting the debaters costs the chair nothing. In a two-person debate the chair's
+voice is on a *debating* seat, so the same mute would silence the person who
+pressed pause — which is why that case opens the floor instead.
+
+The branch is exactly one question, asked of the rows already in hand:
 
 ```ts
 export async function applyPauseMicPermissions(
@@ -264,15 +278,78 @@ export async function applyPauseMicPermissions(
   if (!paused) return applySegmentMicPermissions(debateId, segmentId);
   // ... same segment / speaker / room reads as today ...
 
-  // 🔴 A pause opens the floor. `micPermissionTargets(seats, 'both')` already
-  // yields canPublish: true for every claimed debating seat, so this is the
-  // CX rule reused, not a new one. It used to map canPublish to false, which
-  // silenced whoever paused once a chair could also be a debater (§4.1).
-  // Resume restores the segment's own rule.
-  const targets = micPermissionTargets(speakerRows, 'both');
+  // 🔴 Does the chair debate? If so their microphone is on a debating seat,
+  // and revoking the debaters would silence whoever just pressed Pause. Open
+  // the floor instead: `micPermissionTargets(seats, 'both')` already yields
+  // canPublish: true for every claimed debating seat, so this is the CX rule
+  // reused rather than a new one.
+  //
+  // With a chair who only chairs, nothing changes: their seat is exempt from
+  // this function already, so muting both debaters leaves exactly the one
+  // person who should be explaining. §4.4 is how they bring the others back.
+  const chair = speakerRows.find(s => s.role === 'moderator')?.user_id ?? null;
+  const chairDebates =
+    chair !== null && speakerRows.some(s => s.role !== 'moderator' && s.user_id === chair);
+
+  const open = micPermissionTargets(speakerRows, 'both');
+  const targets = chairDebates ? open : open.map(t => ({ ...t, canPublish: false }));
   await applyTargets(debateRows[0].livekit_room_name, targets);
 }
 ```
+
+Resume restores the segment's own rule in both cases, unchanged.
+
+🔴 **Three-person debates keep today's behaviour exactly**, which is the point of
+branching rather than opening the floor for everyone. An earlier draft of this spec
+opened it unconditionally and would have changed how every existing debate pauses —
+wider than this project should reach.
+
+### 4.4 The moderator can turn a debater's microphone on or off
+
+This control does not exist today and is in scope for this project.
+
+**What exists now:** `TileControls` is self-mute only, on your own tile. No
+moderator control reaches anyone else's microphone, and `app/api` has no
+mic route at all — permissions are set by the server and only by the server, on
+segment transitions, on pause and resume, and on bonus exhaustion. "They can turn
+on the other two" is therefore a new control, a new route, and a new authorization
+decision.
+
+**Scope: while a segment is paused.** That is the case Chris named, it is where the
+control has an unambiguous meaning, and it keeps the blast radius off the running
+clock. Offering it mid-speech would let a moderator break turn-taking silently, and
+§4.1 just finished deciding that turn-taking is enforced. Widening it later is one
+guard and a line of copy.
+
+**The route.** `PATCH /api/debates/[debateId]/mic`, body
+`{ speakerId: uuid, canPublish: boolean }`, `runtime = 'nodejs'`.
+
+🔴 Three conditions, all in the SQL, because the pool bypasses RLS:
+
+1. the caller holds the **moderator seat** on *this* debate — the seat test, not
+   just the `listening_moderator` role, which says only that they may moderate
+   something;
+2. the target seat is a **debating seat on this debate** — a moderator may not
+   aim this at a seat in someone else's sitting;
+3. the debate's current segment is **`paused`**.
+
+Any of them failing is a 409 with one message, the way the schedule route answers
+"not yours", "no such debate" and "already started" identically rather than
+confirming what exists.
+
+**The control.** A mic button on each debater's tile, visible to the moderator and
+only while paused, reading the seat's current permission. It reuses `MicIcon` and
+the one-press rule `TileControls` documents: *"A control named for an action
+performs that action on one press."* It is not a menu.
+
+🔴 **A manual grant does not survive the next transition.** Resume calls
+`applySegmentMicPermissions`, which recomputes from the schedule and overwrites
+whatever was set by hand. That is correct — the schedule is the authority once the
+clock runs again — but it must be said in the interface, or a moderator will turn
+someone on, resume, and watch it undo itself with no explanation. The copy belongs
+on the control, not in a tooltip.
+
+### 4.5 What pause costs the record
 
 🔴 **Pause speech is transcribed, and against the paused segment.** The
 transcription worker subscribes to published tracks, not to the clock, and
@@ -444,14 +521,12 @@ belongs in the verification runbook.
 
 ### 9.3 Pause — decided, not open
 
-Resolved in §4.3: a pause opens the floor to both debaters. Recorded here because
-it changes behaviour for **ordinary three-person debates too**, which is wider than
-this project's blast radius and should be seen as such rather than discovered. In a
-three-person sitting, pausing used to leave only the moderator audible; it now
-leaves everyone audible. That is the intended reading of "during a pause both
-people can speak" and is better behaviour in its own right — a stopped clock is
-when the room sorts something out — but it is a change to a path two-person debates
-do not own.
+Resolved in §4.3 and §4.4: the pause default branches on whether the chair holds a
+debating seat, and the moderator can override it in either direction. Recorded here
+because an earlier draft opened the floor unconditionally, which would have changed
+how **every existing three-person debate** pauses. It does not: a chair who only
+chairs sees exactly today's behaviour, and the only new thing in their sitting is
+the control in §4.4.
 
 ### 9.4 Attribution of chairing speech
 
@@ -486,23 +561,31 @@ Unit, all pure, beside existing tests:
    on two rows, leaves `negative` unclaimed, and gives all three distinct
    `livekit_identity` values.
 8. `POST /api/debates` rejects a `moderatorSide` outside the two sides.
-9. `applyPauseMicPermissions` with `paused: true` grants **both** claimed debating
-   seats `canPublish: true` — including in an ordinary three-person debate, which
-   is the behaviour change §9.3 names. Resume still restores the segment's rule,
-   and a cross-examination resumes with both live.
+9. `applyPauseMicPermissions` with `paused: true`, **chair who only chairs**:
+   revokes both debating seats and never targets the moderator seat — today's
+   behaviour, asserted as a regression guard.
+10. `applyPauseMicPermissions` with `paused: true`, **chair who also debates**:
+    grants both debating seats `canPublish: true`, so the person who pressed Pause
+    is not silenced by their own press.
+11. Resume restores the segment's rule in both cases, and a cross-examination
+    resumes with both live.
+12. `PATCH /api/debates/[debateId]/mic` (§4.4): 409 when the caller holds no
+    moderator seat on this debate, when the target seat belongs to another debate,
+    and when no segment is paused — all with the same message. 200 flips the one
+    seat and touches no other.
 
 Sitting, in the verification runbook:
 
-10. Two browsers, one debate, chair on affirmative. Run all seven segments. Assert
+13. Two browsers, one debate, chair on affirmative. Run all seven segments. Assert
     the chair is muted through the negative constructive and the gap after it, live
     through their own segments and CX, and that the rail advances the debate
     throughout.
-11. Chair closes their tab mid-debate. Assert the debate is **not** cancelled while
+14. Chair closes their tab mid-debate. Assert the debate is **not** cancelled while
     the remaining speaker sits in the room (§9.2).
-12. Both leave. Assert the watcher ends it within its grace window and
+15. Both leave. Assert the watcher ends it within its grace window and
     `teardownDebateMedia` releases egress, the Mux stream and the transcription
     worker.
-13. Transcript spot-check: the chair's constructive is attributed to the
+16. Transcript spot-check: the chair's constructive is attributed to the
     affirmative seat, not the moderator seat.
 
 ---
@@ -518,7 +601,9 @@ Sitting, in the verification runbook:
 | `lib/debate/advance-slot.ts` | end label follows whose segment it is (§5.2) |
 | `lib/debate/user-role.ts` | add `moderatorSide`; `resolveParticipantRole` unchanged |
 | `hooks/useUserRole.ts` | return `moderatorSide` |
-| `lib/debate/mic-control.ts` | a pause opens the floor to both debaters (§4.3) — affects three-person debates too |
+| `lib/debate/mic-control.ts` | pause default branches on whether the chair debates (§4.3); three-person debates unchanged |
+| `app/api/debates/[debateId]/mic/route.ts` | **new** — moderator turns a debater's mic on or off while paused (§4.4) |
+| `components/debate/` tile controls | **new** — the moderator's per-debater mic button, paused only (§4.4) |
 | `lib/debate/mic-targets.ts` | **no change** — the chair is scheduled like any debater (§4.1) |
 | `components/debate/cockpit/*` | **no change** — the surface already composes (§5) |
 | **no migration** | the schema already allows it |
