@@ -68,7 +68,7 @@
   /*
    * GENERATED — do not edit by hand.
    *
-   * Source: @empoweredvote/ev-ui@0.21.0 (`./tokens`)
+   * Source: @empoweredvote/ev-ui@0.22.0 (`./tokens`)
    * Regenerate: npm run tokens     Verify: npm run tokens:check
    *
    * Colours only, all prefixed --color-ev-*. Spacing, font sizes, radii and
@@ -80,7 +80,7 @@
    * by a slash would close this comment early and break the stylesheet.)
    */
 
-  /* Brand and semantic colours — ev-ui 0.21.0 `colors` */
+  /* Brand and semantic colours — ev-ui 0.22.0 `colors` */
   --color-ev-coral: #FF5740;
   --color-ev-muted-blue: #00657C;
   --color-ev-light-blue: #59B0C4;
