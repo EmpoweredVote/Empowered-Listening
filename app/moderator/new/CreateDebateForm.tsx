@@ -52,13 +52,20 @@ export function CreateDebateForm({ when = 'scheduled' }: { when?: 'scheduled' | 
         // Emails are not collected while invites are off (see `invites` below).
         body: JSON.stringify({
           topic: values.topic,
-          affirmativeName: values.affirmativeName,
-          negativeName: values.negativeName,
+          // 🔴 Both names are still sent, even for the side the moderator is
+          // taking: the API requires each to be 1–80 characters, and the
+          // server overwrites the one that is theirs with their account's
+          // name. Sending an empty string here would be a 400 on a form that
+          // is correctly filled in.
+          affirmativeName: values.moderatorSide === 'affirmative' ? moderatorDisplayName : values.affirmativeName,
+          negativeName: values.moderatorSide === 'negative' ? moderatorDisplayName : values.negativeName,
           betweenSegments: values.betweenSegments,
           // Absent for an instant debate: the server starts its clock now.
           ...(values.scheduledStart && { scheduledStart: values.scheduledStart }),
+          ...(values.moderatorSide && { moderatorSide: values.moderatorSide }),
           moderatorDisplayName,
         }),
+
       });
       if (!res.ok) {
         console.error('[create-debate] failed', res.status, await res.text().catch(() => ''));
@@ -104,5 +111,13 @@ export function CreateDebateForm({ when = 'scheduled' }: { when?: 'scheduled' | 
 
   // `invites` stays off until email sending exists (docs/moderator-email-invites.md):
   // the live form must not ask for addresses it cannot send to.
-  return <CreateDebateView invites={false} initialWhen={when} onSubmit={submit} />;
+  return (
+    <CreateDebateView
+      invites={false}
+      initialWhen={when}
+      moderatorName={moderatorDisplayName}
+      onSubmit={submit}
+    />
+  );
+
 }

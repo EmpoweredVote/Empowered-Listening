@@ -95,7 +95,14 @@ export interface CockpitStageProps {
   floorRole: 'affirmative' | 'negative' | 'both' | null;
   /** True while the viewer holds the floor. */
   wide: boolean;
+  /**
+   * The moderator's microphone control, for a paused segment (§4.4 of the
+   * two-person debate design). Passed only when the viewer holds the
+   * moderator seat; the tile decides the rest.
+   */
+  onModeratorMicToggle?: (seatId: string, canPublish: boolean) => Promise<string | null>;
 }
+
 
 /** A struck-through eye: stop showing me this feed. Decorative; the button is labelled. */
 function EyeOffIcon() {
@@ -119,7 +126,14 @@ function EyeOffIcon() {
   );
 }
 
-export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageProps) {
+export function CockpitStage({
+  seats,
+  mySeatId,
+  floorRole,
+  wide,
+  onModeratorMicToggle,
+}: CockpitStageProps) {
+
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
 
   const layout = stageLayout({ seats, hidden: hiddenIds, mySeatId, floorRole, wide });
@@ -161,7 +175,14 @@ export function CockpitStage({ seats, mySeatId, floorRole, wide }: CockpitStageP
             role={seat.role}
             // 🔴 Height comes from this box, never from the tile's own width.
             fill
+            // Bound to the seat, so the handler cannot be aimed at the wrong
+            // one by a later edit. Left undefined for everyone but the
+            // moderator, which is how every other tile stays read-only.
+            onModeratorMicToggle={
+              onModeratorMicToggle ? (canPublish) => onModeratorMicToggle(id, canPublish) : undefined
+            }
           />
+
           {canHideSeat(id, mySeatId) && (
             // Top-left, which is the one corner of a tile nothing else
             // claims: `SpeakerTile` puts the name at bottom-left and

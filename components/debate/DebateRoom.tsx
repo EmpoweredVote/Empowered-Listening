@@ -16,7 +16,11 @@ import { useDebateSync } from '@/hooks/useDebateSync';
 import { useMicAutoPublish } from '@/hooks/useMicAutoPublish';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useDebateStore } from '@/store/debateStore';
+import { authFetch } from '@/lib/auth/client-session';
 import { advanceSlot } from '@/lib/debate/advance-slot';
+
+import { resolveParticipantRole } from '@/lib/debate/user-role';
+
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
 interface DebateRoomProps {
@@ -110,7 +114,32 @@ function InnerRoom({
   // unreadable seat gets nothing it cannot use: no Start, no Repeat, no prep
   // buttons and no End debate. 🔴 Both `advanceSlot` and `EndDebateControl`
   // key on this and never on `viewerRole`.
-  const isModerator = mySeat?.role === 'moderator';
+  //
+  // 🔴 **Not `mySeat.role`.** Authority belongs to *holding* the moderator
+  // seat, not to having joined on it. A chair who is also debating joins on
+  // their speaking link — they must, because the transcript attributes every
+  // line by the publishing identity — and keying this on the joined seat lost
+  // them Start, Repeat, Pause and End debate: the entire rail, in the one
+  // sitting where they are the only person who has it.
+  //
+  // The floor still belongs to the seat above; only the authority is the
+  // account's. This also closes a gap between code and comment that predates
+  // two-person debates: `advance-slot.ts` has always documented `isModerator`
+  // as "holds the moderator SEAT" — the account-level reading — and the two
+  // agreed only while nobody held both.
+  // 🔴 The account's seats come from the STORE, not from the `speakers` prop:
+  // `DebateSpeakerInfo` carries no `user_id` on purpose, and its own comment
+  // says where to go for one. `resolveParticipantRole` is reused rather than
+  // restated so the precedence among several seats stays in one place.
+  //
+  // The seat reading is kept as the first half of the OR so an ordinary chair
+  // has the rail from the first paint, before the snapshot lands. Once it
+  // does, the two agree.
+  const isModerator =
+    mySeat?.role === 'moderator' ||
+    resolveParticipantRole(Object.values(storeSpeakers), userId) === 'moderator';
+
+
 
   // Only a running segment has a floor. Prep (`paused`) hands it to nobody:
   // the speaker is building their case, not delivering it, so no tile is
@@ -152,7 +181,9 @@ function InnerRoom({
     userId,
     viewerRole,
     isModerator,
+    mySpeakerId: mySeat?.id ?? null,
   });
+
 
   const speakersMap = Object.fromEntries(
     Object.values(storeSpeakers).map(s => [
@@ -194,6 +225,34 @@ function InnerRoom({
   const beforeKickoff = debateStatus === 'scheduled';
   const cancelled = debateStatus === 'cancelled';
 
+  /**
+   * The moderator turning one debater's microphone on or off while the clock
+   * is stopped.
+   *
+   * Nothing is stored here and nothing is assumed: LiveKit broadcasts the new
+   * permission and the tile reads it back from the room, so a refusal leaves
+   * the button showing what is true rather than what was asked for.
+   */
+  const setSeatMic = async (seatId: string, canPublish: boolean): Promise<string | null> => {
+    try {
+      const res = await authFetch(`/api/debates/${debateId}/mic`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ speakerId: seatId, canPublish }),
+      });
+      if (res.ok) return null;
+      // 409 is every way of being refused, answered with one message on
+      // purpose — including the one that will actually happen: the debate was
+      // resumed from another tab while this button was on screen.
+      if (res.status === 409) return 'That microphone can only be changed while a segment is paused.';
+      if (res.status === 401) return 'Your sign-in has expired. Reload the page.';
+      return 'That microphone could not be changed. Try again in a moment.';
+    } catch {
+      return 'That microphone could not be changed. Check your connection.';
+    }
+  };
+
+
   return (
     <CockpitShell
       debateId={debateId}
@@ -225,7 +284,13 @@ function InnerRoom({
               mySeatId={mySeat?.id ?? null}
               floorRole={floorRole}
               wide={wide}
+              // Only the moderator is handed one, and the tile offers it only
+              // while a segment is paused. The route checks all of it again in
+              // SQL — this pool bypasses RLS, so a gate that lives in a
+              // component is not a gate.
+              onModeratorMicToggle={isModerator ? setSeatMic : undefined}
             />
+
           )}
         </div>
       }

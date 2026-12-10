@@ -170,3 +170,69 @@ describe('mediaStartFailureMessage', () => {
     expect(message.length).toBeGreaterThan(10);
   });
 });
+
+/**
+ * 🔴 While the clock is stopped the schedule has no opinion, so the server's
+ * grant decides. Without this the client switched every debating seat's
+ * microphone off whenever a segment was paused, whatever LiveKit had been
+ * told — which would have made both halves of the pause design unreachable:
+ * the open floor a two-person debate gets by default, and the moderator
+ * turning one microphone on or off by hand.
+ */
+describe('shouldPublishMic, while a segment is paused', () => {
+  const PAUSED = {
+    segmentStatus: 'paused',
+    activeSpeakerRole: 'affirmative' as const,
+    myRole: 'affirmative' as const,
+    selfMuted: false,
+  };
+
+  it('publishes when the server has granted it', () => {
+    expect(shouldPublishMic({ ...PAUSED, canPublishGranted: true })).toBe(true);
+  });
+
+  /** The three-person default: pause revokes both debaters, and they stay off. */
+  it('stays silent when the server has revoked it', () => {
+    expect(shouldPublishMic({ ...PAUSED, canPublishGranted: false })).toBe(false);
+  });
+
+  /** Absent is treated as revoked: a microphone is never opened by a gap in what we know. */
+  it('stays silent when nothing is known about the grant', () => {
+    expect(shouldPublishMic(PAUSED)).toBe(false);
+  });
+
+  /**
+   * The grant answers "may you", never "do you want to". A pause must not
+   * un-mute someone who chose to be quiet.
+   */
+  it('does not un-mute someone who muted themselves', () => {
+    expect(shouldPublishMic({ ...PAUSED, selfMuted: true, canPublishGranted: true })).toBe(false);
+  });
+
+  /** It applies to the seat the schedule was not giving the floor to, too. */
+  it('publishes an opponent the moderator has turned on', () => {
+    expect(
+      shouldPublishMic({ ...PAUSED, myRole: 'negative', canPublishGranted: true }),
+    ).toBe(true);
+  });
+
+  /** The moderator seat is off the schedule and off this decision. */
+  it('still says nothing about the moderator seat', () => {
+    expect(
+      shouldPublishMic({ ...PAUSED, myRole: 'moderator', canPublishGranted: true }),
+    ).toBe(false);
+  });
+
+  /**
+   * A grant left over from a running segment must not keep a microphone open
+   * once the segment is over. Only `paused` defers to it.
+   */
+  it('ignores the grant for every other status', () => {
+    expect(
+      shouldPublishMic({ ...PAUSED, segmentStatus: 'completed', canPublishGranted: true }),
+    ).toBe(false);
+    expect(
+      shouldPublishMic({ ...PAUSED, segmentStatus: undefined, canPublishGranted: true }),
+    ).toBe(false);
+  });
+});

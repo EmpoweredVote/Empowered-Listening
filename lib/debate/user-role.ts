@@ -53,3 +53,34 @@ export function resolveParticipantRole(
   // speaker surface in v1, so they see what an observer sees.
   return 'observer';
 }
+
+/**
+ * The side a moderator also speaks for, if any.  Null for an ordinary chair,
+ * for a speaker who holds no moderator seat, and for nobody at all.
+ *
+ * 🔴 This does NOT change what `resolveParticipantRole` answers, and the two
+ * must not be collapsed.  The role says what authority an account has in this
+ * debate, and a chair who debates is still a `moderator` by the precedence
+ * set in PR #117 — deliberately, because every consumer of `UserRole` would
+ * otherwise have to learn a fourth case, which is how issue #100 failed.  This
+ * answers the narrower question the surface asks: is this chair also a
+ * debater, and on which side.
+ *
+ * Both seats are required to say yes.  A moderator seat alone is an ordinary
+ * chair; a debating seat alone is an ordinary speaker.
+ */
+export function moderatorSide(
+  seats: readonly SpeakerSeat[],
+  userId: string | null,
+): 'affirmative' | 'negative' | null {
+  // The same guard as above, and for the same reason: an unclaimed seat
+  // carries `user_id = null`, so a viewer with no id would match one.
+  if (!userId) return null;
+
+  const mine = seats.filter((s) => s.user_id === userId);
+  if (!mine.some((s) => s.role === 'moderator')) return null;
+
+  const speaking = mine.find((s) => s.role === 'affirmative' || s.role === 'negative');
+  return speaking ? (speaking.role as 'affirmative' | 'negative') : null;
+}
+

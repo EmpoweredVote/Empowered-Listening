@@ -27,6 +27,21 @@ export interface ModeratorDebateSummary {
   scheduledStart: string;
   /** The moderator's own seat, for "Return to debate". */
   moderatorSeatId: string | null;
+  /**
+   * The debating seat the moderator ALSO holds — a two-person debate — or
+   * null, which is the ordinary case.
+   *
+   * 🔴 When it is set, this and not `moderatorSeatId` is the seat they open
+   * the debate on. They hold two identities and can occupy only one, and
+   * `lib/transcription/worker.ts` attributes every transcript row by the
+   * publishing identity: join on the moderator identity and their own
+   * constructive is filed under the chair, with the egress composite
+   * following the same identity. The rail comes from the account's seats, not
+   * the joined one, so nothing is lost by joining as a speaker.
+   */
+  moderatorSpeakingSeatId?: string | null;
+
+
   affirmative: SpeakerSummary | null;
   negative: SpeakerSummary | null;
   /** Each speaker's invitation. Absent until email invites exist (docs/moderator-email-invites.md). */

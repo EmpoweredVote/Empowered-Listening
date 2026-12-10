@@ -69,7 +69,31 @@ export async function applySegmentMicPermissions(debateId: string, segmentId: st
  *
  * The moderator is not touched either way: a pause is not silence, and the one
  * person who should be explaining is the one who can still be heard.
+ *
+ * 🔴 **Which is why the default branches on whether the chair debates.** That
+ * sentence above is only true while the chair's voice is on the moderator
+ * seat, which this function has always left alone. In a two-person debate
+ * their voice is on a *debating* seat, so revoking both debaters would silence
+ * the person who just pressed Pause — and leave them no way back to a
+ * microphone except Resume, which undoes the thing they stopped the debate to
+ * do.
+ *
+ * So: a pause always leaves the chair audible, and never leaves them alone by
+ * accident.
+ *
+ * | | three people | two people |
+ * |---|---|---|
+ * | on pause | chair audible, debaters muted | both debaters audible: open floor |
+ * | the chair can then | turn either debater **on** | turn the opponent **off** |
+ *
+ * Both overrides are `PATCH /api/debates/[debateId]/mic`.
+ *
+ * 🔴 A three-person debate pauses exactly as it did before this branch
+ * existed. An earlier draft opened the floor unconditionally, which would have
+ * changed how every debate ever scheduled behaves — far wider than the feature
+ * that needed it.
  */
+
 export async function applyPauseMicPermissions(
   debateId: string,
   segmentId: string,
@@ -94,10 +118,26 @@ export async function applyPauseMicPermissions(
   );
   if (debateRows.length === 0) throw new Error('Debate not found');
 
-  // 'both' only chooses *who* is a target (claimed debating seats, never the
-  // moderator); every one of them is then told to stop publishing.
-  const targets = micPermissionTargets(speakerRows, 'both').map(t => ({ ...t, canPublish: false }));
+  // 'both' only chooses *who* is a target: the claimed debating seats, never
+  // the moderator. What they are then told depends on one question, asked of
+  // the rows already in hand — does the chair hold a debating seat?
+  //
+  // No: every target is told to stop publishing, which is what this function
+  // has always done.
+  //
+  // Yes: the floor opens, and `micPermissionTargets(rows, 'both')` already
+  // returns `canPublish: true` for every one of them. That is the
+  // cross-examination rule reused rather than a second rule written, which is
+  // the whole reason this is a branch on the targets and not a branch on the
+  // query.
+  const chair = speakerRows.find(s => s.role === 'moderator')?.user_id ?? null;
+  const chairDebates =
+    chair !== null && speakerRows.some(s => s.role !== 'moderator' && s.user_id === chair);
+
+  const open = micPermissionTargets(speakerRows, 'both');
+  const targets = chairDebates ? open : open.map(t => ({ ...t, canPublish: false }));
   await applyTargets(debateRows[0].livekit_room_name, targets);
+
 }
 
 async function applyTargets(roomName: string, targets: MicTarget[]): Promise<void> {

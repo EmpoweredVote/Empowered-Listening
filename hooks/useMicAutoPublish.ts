@@ -50,7 +50,13 @@ export function useMicAutoPublish(): void {
         activeSpeakerRole: meta?.activeSpeakerRole,
         myRole: localSpeaker.role,
         selfMuted,
+        // Read here, inside `check`, and never lifted into a React value: this
+        // is the one input the SERVER changes, and `participantPermissionsChanged`
+        // below is the event that brings us back to re-read it. It decides the
+        // answer only while a segment is paused — see `shouldPublishMic`.
+        canPublishGranted: localParticipant.permissions?.canPublish ?? false,
       });
+
 
       // Failures were silently dropped by `void`. A refused microphone is the
       // single most visible thing that can go wrong for a speaker, and it used

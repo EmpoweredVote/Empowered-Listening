@@ -13,7 +13,10 @@ interface SeatRow {
   role: 'affirmative' | 'negative' | 'moderator';
   display_name: string;
   claimed: boolean;
+  /** Held by the moderator asking. True for both seats when they also debate. */
+  mine?: boolean;
 }
+
 
 interface Lobby {
   topic: string;
@@ -117,6 +120,14 @@ export function LobbyClient({ debateId }: { debateId: string }) {
       invite: { kind: 'not-set-up' },
     }));
   const moderator = lobby.speakers.find((s) => s.role === 'moderator');
+  // 🔴 A chair who is also debating opens the debate on their SPEAKING seat,
+  // never the moderator one. They hold two identities and occupy one, and the
+  // transcription worker attributes every line by the publishing identity —
+  // so entering as the chair would file their own constructive under the
+  // chair, with the egress composite following the same identity. The rail
+  // comes from the account's seats, so they lose nothing by it.
+  const mySpeakingSeat = lobby.speakers.find((s) => s.role !== 'moderator' && s.mine);
+
 
   return (
     <LobbyView
@@ -124,7 +135,14 @@ export function LobbyClient({ debateId }: { debateId: string }) {
       status={lobby.status}
       scheduledStart={lobby.scheduledStart}
       speakers={speakers}
-      moderatorUrl={moderator ? `${origin}/join/moderator/${debateId}?s=${moderator.id}` : null}
+      moderatorUrl={
+        mySpeakingSeat
+          ? `${origin}/join/speaker/${debateId}?s=${mySpeakingSeat.id}`
+          : moderator
+            ? `${origin}/join/moderator/${debateId}?s=${moderator.id}`
+            : null
+      }
+
       routes={MODERATOR_ROUTES}
       summaryHref={`/debates/${debateId}`}
     />

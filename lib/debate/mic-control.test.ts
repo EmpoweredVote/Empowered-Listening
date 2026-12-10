@@ -105,3 +105,76 @@ describe('applyPauseMicPermissions', () => {
     expect(setMicPermission).not.toHaveBeenCalled();
   });
 });
+
+describe('applyPauseMicPermissions, and who is in the room', () => {
+  /** The chair's id on the moderator seat AND on a debating one: two people. */
+  const CHAIR_AFF = { role: 'affirmative', livekit_identity: 'id-aff', user_id: 'u-mod' };
+
+  /**
+   * 🔴 The failure this branch exists to prevent. With the chair's voice on a
+   * debating seat, revoking both debaters silences the person who just pressed
+   * Pause — and leaves them no way back to a microphone except Resume, which
+   * undoes the thing they stopped the debate to do.
+   */
+  it('opens the floor when the chair also debates, so Pause cannot silence them', async () => {
+    seed('affirmative_constructive', [CHAIR_AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(sent()).toEqual({ 'id-aff': true, 'id-neg': true });
+  });
+
+  it('opens the floor during a cross-examination too', async () => {
+    seed('cross_examination_by_neg', [CHAIR_AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(sent()).toEqual({ 'id-aff': true, 'id-neg': true });
+  });
+
+  it('opens the floor whichever side the chair took', async () => {
+    seed('affirmative_constructive', [AFF, { ...NEG, user_id: 'u-mod' }, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(sent()).toEqual({ 'id-aff': true, 'id-neg': true });
+  });
+
+  /**
+   * 🔴 The regression guard that matters most here. Every debate scheduled
+   * before this feature existed has a chair who only chairs, and all of them
+   * must pause exactly as they did: debaters muted, the one person who should
+   * be explaining still audible. An earlier draft of the design opened the
+   * floor unconditionally and would have changed all of them.
+   */
+  it('still mutes both debaters when the chair only chairs', async () => {
+    seed('affirmative_constructive', [AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(sent()).toEqual({ 'id-aff': false, 'id-neg': false });
+  });
+
+  /** An unclaimed seat is nobody's; the chair's own seat is still scheduled. */
+  it('leaves an unclaimed opponent out of it', async () => {
+    seed('affirmative_constructive', [CHAIR_AFF, UNCLAIMED_NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(sent()).toEqual({ 'id-aff': true });
+  });
+
+  /** The moderator seat is exempt from this function, held by a debater or not. */
+  it('never targets the moderator seat', async () => {
+    seed('affirmative_constructive', [CHAIR_AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, true);
+    expect(Object.keys(sent())).not.toContain('id-mod');
+  });
+
+  /**
+   * Resume hands the room back to the schedule in both shapes — it calls
+   * `applySegmentMicPermissions` rather than copying it, so the chair's seat
+   * is scheduled like any debater's the moment the clock runs again.
+   */
+  it('resume restores the segment’s own rule when the chair debates', async () => {
+    seed('negative_constructive', [CHAIR_AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, false);
+    expect(sent()).toEqual({ 'id-aff': false, 'id-neg': true });
+  });
+
+  it('resume leaves both live when a cross-examination is what was paused', async () => {
+    seed('cross_examination_by_aff', [CHAIR_AFF, NEG, MOD]);
+    await applyPauseMicPermissions(DEBATE, SEGMENT, false);
+    expect(sent()).toEqual({ 'id-aff': true, 'id-neg': true });
+  });
+});

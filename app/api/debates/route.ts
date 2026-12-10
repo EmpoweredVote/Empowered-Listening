@@ -19,7 +19,17 @@ const bodySchema = z.object({
   betweenSegments: z.enum(['none', 'moderator', 'prep']).optional(),
   /** A debate scheduled for later. Omitted for an instant debate, which starts now. */
   scheduledStart: scheduledStartSchema.optional(),
+  /**
+   * A two-person debate: the creator chairs AND speaks for this side.
+   *
+   * One value, never a set, so no request can ask for both sides — the schema
+   * is the guard, and `lib/debate/create.ts` has no check of its own to drift
+   * away from it. Anything other than these two strings is a 400 with the
+   * field named, like every other invalid input here.
+   */
+  moderatorSide: z.enum(['affirmative', 'negative']).optional(),
 });
+
 
 /**
  * GET /api/debates — the public list, for the landing page.
@@ -75,7 +85,9 @@ export async function POST(req: NextRequest) {
       negativeName: parsed.data.negativeName,
       betweenSegments: parsed.data.betweenSegments,
       scheduledStart: parsed.data.scheduledStart,
+      moderatorSide: parsed.data.moderatorSide,
     });
+
     return NextResponse.json(result, { status: 201 });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

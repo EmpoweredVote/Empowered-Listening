@@ -4,7 +4,10 @@ import { useRemoteParticipants, useLocalParticipant, VideoTrack, useTracks } fro
 import { Track } from 'livekit-client';
 import type { Participant } from 'livekit-client';
 import { TileControls } from './TileControls';
+import { ModeratorMicToggle } from './ModeratorMicToggle';
 import { MicIcon } from './MicIcon';
+import { canOfferMicControl } from '@/lib/debate/moderator-mic';
+
 import { useMicStore } from '@/store/micStore';
 import { useDebateStore } from '@/store/debateStore';
 import { shouldPublishMic, isSilentOnOwnSegment, mediaStartFailureMessage } from '@/lib/debate/mic-rules';
@@ -35,9 +38,24 @@ interface SpeakerTileProps {
    * letterbox inside that box rather than be cropped by `object-cover`.
    */
   fill?: boolean;
+  /**
+   * The moderator's microphone control for THIS seat, while a segment is
+   * paused. Passed only when the viewer holds the moderator seat; its absence
+   * is how every other tile stays read-only.
+   *
+   * Resolves to a message to show, or null when the change went through.
+   */
+  onModeratorMicToggle?: (canPublish: boolean) => Promise<string | null>;
 }
 
-export function SpeakerTile({ expectedIdentity, displayName, role, fill = false }: SpeakerTileProps) {
+export function SpeakerTile({
+  expectedIdentity,
+  displayName,
+  role,
+  fill = false,
+  onModeratorMicToggle,
+}: SpeakerTileProps) {
+
   const remoteParticipants = useRemoteParticipants();
   const { localParticipant } = useLocalParticipant();
 
@@ -78,12 +96,24 @@ export function SpeakerTile({ expectedIdentity, displayName, role, fill = false 
       selfMuted: false,
     });
 
+  // Only while the clock is stopped, only on a debating seat, and only for
+  // someone who is actually in the room — the rule, and why, are in
+  // `lib/debate/moderator-mic.ts`. The route applies every condition again in
+  // SQL; this decides whether a button exists, not whether it would work.
+  const offerMicControl = canOfferMicControl({
+    isModerator: !!onModeratorMicToggle,
+    segmentStatus: activeSegment?.status,
+    seatRole: role ?? 'panelist',
+    participantPresent: !!participant,
+  });
+
   return (
     <div
       className={`relative w-full overflow-hidden rounded-lg bg-slate-900 ${
         fill ? 'h-full min-h-0' : 'aspect-video'
       }`}
     >
+
       {videoRef ? (
         <VideoTrack
           trackRef={videoRef}
@@ -154,9 +184,22 @@ export function SpeakerTile({ expectedIdentity, displayName, role, fill = false 
             // cannot unmute needs to know immediately, not at the buzzer.
             errorMessage={deviceError}
           />
+        ) : offerMicControl && onModeratorMicToggle ? (
+          <ModeratorMicToggle
+            displayName={displayName}
+            // 🔴 What LiveKit ALLOWS, not whether a microphone is open.
+            // `micOn` is the track's state and the person owns it — they may
+            // be muted by choice with every permission they need. The control
+            // grants and revokes permission, so it has to read permission, or
+            // pressing it on someone who muted themselves would report a
+            // change that never happened.
+            canPublish={participant?.permissions?.canPublish ?? false}
+            onToggle={onModeratorMicToggle}
+          />
         ) : (
           <MicBadge on={micOn} />
         )}
+
       </div>
     </div>
   );

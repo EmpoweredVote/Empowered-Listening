@@ -13,7 +13,17 @@ export interface MicDecisionInput {
   activeSpeakerRole: 'affirmative' | 'negative' | 'both' | undefined;
   myRole: SeatRole;
   selfMuted: boolean;
+  /**
+   * What LiveKit says this participant may do right now —
+   * `localParticipant.permissions?.canPublish`.
+   *
+   * Read fresh at the moment of the decision, never captured in React state:
+   * the server changes it, and `participantPermissionsChanged` is what tells
+   * us it has.
+   */
+  canPublishGranted?: boolean;
 }
+
 
 /**
  * Whether this participant's mic should be published right now.
@@ -35,6 +45,27 @@ export interface MicDecisionInput {
 export function shouldPublishMic(input: MicDecisionInput): boolean {
   if (input.myRole === 'moderator') return false;
   if (input.selfMuted) return false;
+
+  // 🔴 **While the clock is stopped the schedule has no opinion, and the
+  // server's grant is the authority.** Without this branch a paused segment
+  // disabled every debating seat's microphone from the client, whatever
+  // LiveKit had been told — which would have made both halves of the pause
+  // design unreachable: the open floor a two-person debate gets by default
+  // (`applyPauseMicPermissions`), and the moderator turning one person's
+  // microphone on or off by hand (`PATCH /api/debates/[id]/mic`). The grant
+  // would have landed on the server and the client would have switched the
+  // microphone straight back off, with nothing in the interface to say why.
+  //
+  // Safe for a three-person debate because pause revokes both debaters before
+  // anyone is told the segment is paused: the pause route applies the
+  // permissions and only then calls `notifyDebateChanged`, so by the time this
+  // reads `paused` the grant it consults is already the pause's own. The
+  // ordering is not incidental — `resume` documents its half of it.
+  //
+  // `selfMuted` is still checked first: a pause does not un-mute someone who
+  // chose to be quiet.
+  if (input.segmentStatus === 'paused') return input.canPublishGranted === true;
+
   if (input.segmentStatus !== 'active') return false;
 
   return (
@@ -42,6 +73,7 @@ export function shouldPublishMic(input: MicDecisionInput): boolean {
     input.activeSpeakerRole === input.myRole
   );
 }
+
 
 export interface SelfMuteState {
   /** The segment the mute was set during, or null when not muted. */
