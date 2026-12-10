@@ -339,3 +339,122 @@ debate where a speaker is late, drops, or reloads at the wrong moment.
   microphone with Google Meet open; with Meet closed the switcher worked. Most
   webcams cannot be opened twice on Windows. This is why #135 was filed in the
   first place.
+---
+
+# Sitting 3 — 2026-12-10, against `7ce84c7` (production)
+
+**The first two-person debate.** Debate `6e3b5999-6eb6-4076-87cd-6bef66ede61c`
+("Empowered Vote should accept corporate donations"), 17:27:05Z to 17:34:25Z.
+Kades held **both** the `moderator` seat and the `negative` seat;
+chrisandrewsedu held `affirmative`. One observer watched. All seven segments ran
+and the debate completed.
+
+Run against the deploy of #177 (`dep-dcd61hvlk1mc73d5uqjg`, live 08:21:51Z), so
+this is the moderator-as-debater build exercising itself the day it shipped.
+
+## Two of the four spec checks pass — §10.13 and §10.16
+
+### §10.13 — all seven segments, run by a chair who is also debating · PASS
+
+Every segment reached `completed`, in order, with no manual repair. Segment 7
+ended at 17:34:25.890, which is also the debate's `end_time` — the completion
+path closed the debate off the last segment, as designed.
+
+### §10.16 — the transcript credits the chair's side, not the chair · PASS
+
+**This is the check that mattered.** `lib/transcription/worker.ts` attributes
+every line by the publishing participant's `livekit_identity`, so a chair who
+joined on the moderator seat would have had their own constructive filed under
+the moderator — invisible until somebody read the transcript months later.
+
+| seat | display name | rows |
+|---|---|---|
+| affirmative | chrisandrewsedu | 31 |
+| negative | Kades (the chair) | 34 |
+| **moderator** | **Kades** | **0** |
+
+Zero rows on the moderator seat. The join-link fix in #177 — sending a chair who
+debates to `/join/speaker?s=<their speaking seat>` instead of
+`/join/moderator?s=<the moderator seat>` — is doing exactly what it was written
+for, on real speech.
+
+### Still unrun from §10
+
+- **§10.14** — the chair closes their tab mid-debate; the debate must *not* be
+  cancelled while the opponent is still sitting there.
+- **§10.15** — both leave, and the abandon watcher ends it.
+
+## Banking, on a two-person debate
+
+Nobody overran. Every segment ended early, so banking ran seven times and
+charging ran zero times:
+
+| seat | pool after | started at |
+|---|---|---|
+| affirmative (chrisandrewsedu) | **383s** | 60 |
+| negative (Kades, the chair) | **397s** | 60 |
+| moderator (Kades, same account) | 60 | 60 |
+
+Banked across the debate: 161 + 177 + 89 + 160 + 73 = 660s, split between the
+two debaters. Pools far above 60 are **normal now** (PR #164) and they extend
+how long the server lets a later segment run. Worth noting for its own sake: the
+chair's two seats keep **separate pools** — the moderator seat sat untouched at
+60 while the negative seat banked to 397. One account, two budgets, no bleed.
+
+## 🔴 The observer saw a transcript and nothing else — no video, no audio
+
+Reported by the observer during the sitting. **The cause is not in this repo.**
+At 17:27:06.772Z, one second after segment 1 started:
+
+    [egress] bootstrap failed — debate continues without video:
+    Too Many Requests: egress minutes exceeded
+      at async f.startRoomCompositeEgress (lib/livekit/egress-service.ts)
+
+**LiveKit's free-tier transcode allowance was spent.** No egress means no RTMP,
+which means no Mux stream, which means `mux_playback_id` stays null and the
+observer page has nothing to hand `HlsPlayer`. Video and audio both ride that
+one composited stream, which is why the observer lost both.
+
+The transcript survived because **Deepgram subscribes to the LiveKit tracks
+directly** — an entirely separate path from egress. Words without a picture is
+the exact signature of this failure, and it is worth recognising on sight.
+
+### What went right inside the failure
+
+- **The debate ran anyway.** `[egress] bootstrap failed — debate continues
+  without video` is the designed behaviour (#144's lesson applied): egress is not
+  allowed to take the sitting down with it.
+- **#99 is fixed, and it worked in the wild.** The rollback **deleted** the Mux
+  stream it had just created rather than completing it. The Mux account still
+  holds only the six streams from 1–3 December; nothing was orphaned. This is the
+  first time that path has run since the fix.
+
+### The allowance, with the real numbers
+
+LiveKit's **Build (free) tier includes 60 transcode minutes per calendar
+month**, they do not roll over, and when they are gone new requests **fail
+rather than billing overage** — a hard cap, which is precisely the 429 above.
+Room composite egress is what spends them.
+
+December's recordings before this sitting, from the Mux assets:
+
+| created | duration |
+|---|---|
+| 1 Dec 17:12Z | 12.3 min |
+| 2 Dec 03:01Z | 21.8 min |
+| 2 Dec 03:34Z | 16.6 min |
+| 2 Dec 03:59Z | 0.8 min |
+| 2 Dec 19:29Z | 8.1 min |
+| 3 Dec 16:11Z | 14.4 min |
+| **total** | **≈74 min** |
+
+The 2 December sitting alone spent about 47 minutes. **Two real sittings exhaust
+the month**, and this sitting was the third. Nothing was wasted and nothing
+leaked — the allowance is simply smaller than one evening of testing.
+
+🔴 **This corrects the runbook.** §5 of `05-UAT-RUNBOOK.md` stated that the
+November blocker was **Mux's** allowance and not LiveKit's, and sent the reader
+to the Mux dashboard when video fails. Today's evidence says otherwise: LiveKit
+threw, Mux was healthy throughout, and LiveKit's documented Build cap is 60
+minutes — which December's ≈74 minutes had already passed. **Open the LiveKit
+dashboard first when video fails.**

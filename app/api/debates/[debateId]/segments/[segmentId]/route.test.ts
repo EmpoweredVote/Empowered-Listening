@@ -4,9 +4,12 @@ import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
  * The egress bootstrap's rollback path — issue #99.
  *
  * Starting a segment creates a Mux live stream and then asks LiveKit to
- * composite the room into it. LiveKit's transcode allowance is spent until
- * ~1 Dec 2026, so that second call fails every time, and the rollback has to
- * put the unused Mux stream back.
+ * composite the room into it. When LiveKit's transcode allowance for the month
+ * is spent that second call fails, and the rollback has to put the unused Mux
+ * stream back. On the Build tier that is 60 minutes per calendar month, no
+ * roll-over, a hard refusal rather than an overage charge — so it is a
+ * recurring state, not a date that passes. It happened for real on 2026-12-10
+ * and this rollback released the stream correctly.
  *
  * It called `complete()`, which ends a live *session* and leaves the stream
  * object in place as `idle`. A stream that never received a frame has no
