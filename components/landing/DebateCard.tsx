@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { DebateListItem } from '@/mocks/debates';
+import type { PublicDebate } from '@/lib/debate/public-list';
 
 // Styled with the Civic Spaces design system (brand-* tokens, gray surfaces,
 // rounded-2xl cards). Times are shown in Eastern, as the design does; a fixed
@@ -51,14 +51,15 @@ const BUTTON = 'mt-auto flex w-full items-center justify-center rounded-md px-4 
 const PRIMARY = `${BUTTON} bg-brand-btn text-white hover:bg-brand-hover`;
 const OUTLINE = `${BUTTON} border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800`;
 
-function CardButton({ id, label, variant }: { id: string | null; label: string; variant: 'primary' | 'outline' }) {
+function CardButton({ id, label, variant }: { id: string; label: string; variant: 'primary' | 'outline' }) {
   const className = variant === 'primary' ? PRIMARY : OUTLINE;
-  // A design row with no debate behind it has nowhere to go.
-  if (!id) return <button type="button" className={className}>{label}</button>;
+  // Every card now comes from a real row, so every button goes somewhere. The
+  // dead `<button>` this replaced was the mock's doing: it styled itself
+  // exactly like the live CTA and did nothing on press.
   return <Link href={`/debates/${id}`} className={className}>{label}</Link>;
 }
 
-export function DebateCard({ debate }: { debate: DebateListItem }) {
+export function DebateCard({ debate }: { debate: PublicDebate }) {
   const start = new Date(debate.scheduled_start);
   const badge = BADGE[debate.status];
   const isLive = debate.status === 'live';

@@ -3,18 +3,32 @@ import { LandingHeader } from '@/components/landing/LandingHeader';
 import { DebateIllustration } from '@/components/landing/DebateIllustration';
 import { DebateCard } from '@/components/landing/DebateCard';
 import { CONTAINER } from '@/components/landing/container';
-import { listDebates } from '@/mocks/debates';
+import { listPublicDebates, splitForLanding } from '@/lib/debate/public-list';
 
 // Civic Spaces design system: brand-* tokens, Tailwind grays, gray-50 / gray-950
 // page surfaces, rounded-2xl cards. Every row, header included, sits in the same
 // CONTAINER so left and right edges line up down the whole page.
 const HEADING = 'text-2xl font-medium tracking-tight text-gray-900 dark:text-gray-100';
 
+/**
+ * What a section shows when it has nothing to show.
+ *
+ * A real one, not a placeholder row: this app lists what exists and never
+ * invents a debate to fill a grid (CLAUDE.md, "Real data, current code").
+ */
+function EmptyState({ children }: { children: React.ReactNode }) {
+  return (
+    <p className="mt-6 rounded-2xl border border-dashed border-gray-300 bg-white/50 px-6 py-10 text-center text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-900/40 dark:text-gray-400">
+      {children}
+    </p>
+  );
+}
+
 export default async function HomePage() {
-  // Stands in for GET /api/debates until that route exists. See mocks/debates.ts.
-  const { debates } = await listDebates();
-  const current = debates.filter((d) => d.status === 'live' || d.status === 'scheduled');
-  const recorded = debates.filter((d) => d.status === 'completed');
+  // Real rows, straight from the pool — not through our own HTTP route, which
+  // would be a second hop for the same query. `GET /api/debates` serves the
+  // same function to anyone who wants it over the wire.
+  const { current, recorded } = splitForLanding(await listPublicDebates());
 
   return (
     <div className="flex min-h-screen flex-col bg-gray-50 dark:bg-gray-950">
@@ -63,11 +77,17 @@ export default async function HomePage() {
         <section id="live" className="scroll-mt-20 bg-white py-14 dark:bg-gray-950">
           <div className={CONTAINER}>
             <h2 className={HEADING}>Live &amp; Upcoming Debates</h2>
-            <div className="mt-6 grid gap-5 md:grid-cols-3">
-              {current.map((d, i) => (
-                <DebateCard key={d.id ?? `current-${i}`} debate={d} />
-              ))}
-            </div>
+            {current.length === 0 ? (
+              <EmptyState>
+                No debates are scheduled right now. Check back soon, or run one yourself.
+              </EmptyState>
+            ) : (
+              <div className="mt-6 grid gap-5 md:grid-cols-3">
+                {current.map((d) => (
+                  <DebateCard key={d.id} debate={d} />
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -77,11 +97,17 @@ export default async function HomePage() {
         >
           <div className={CONTAINER}>
             <h2 className={HEADING}>Previously Recorded Debates</h2>
-            <div className="mt-6 grid gap-5 md:grid-cols-3">
-              {recorded.map((d, i) => (
-                <DebateCard key={d.id ?? `recorded-${i}`} debate={d} />
-              ))}
-            </div>
+            {recorded.length === 0 ? (
+              <EmptyState>
+                Once a debate finishes, its recording and transcript appear here.
+              </EmptyState>
+            ) : (
+              <div className="mt-6 grid gap-5 md:grid-cols-3">
+                {recorded.map((d) => (
+                  <DebateCard key={d.id} debate={d} />
+                ))}
+              </div>
+            )}
           </div>
         </section>
       </main>
