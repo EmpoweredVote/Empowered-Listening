@@ -8,6 +8,11 @@ interface SpeakerRow {
   id: string;
   role: 'affirmative' | 'negative' | 'moderator';
   display_name: string;
+  /** Whether someone has opened this seat's link and claimed it. Never the account id. */
+  claimed: boolean;
+  topic: string;
+  status: string;
+  scheduled_start: Date;
 }
 
 /**
@@ -45,7 +50,8 @@ export async function GET(
 
   const pool = getPool();
   const { rows } = await pool.query<SpeakerRow>(
-    `SELECT ds.id, ds.role, ds.display_name
+    `SELECT ds.id, ds.role, ds.display_name,
+            (ds.user_id IS NOT NULL) AS claimed, d.topic, d.status, d.scheduled_start
        FROM listening.debate_speakers ds
        JOIN listening.debates d ON d.id = ds.debate_id
       WHERE ds.debate_id = $1 AND d.created_by = $2
@@ -59,5 +65,12 @@ export async function GET(
     return NextResponse.json({ error: 'Debate not found' }, { status: 404 });
   }
 
-  return NextResponse.json({ speakers: rows });
+  // The lobby shows the topic, the debate's status and who has arrived, so
+  // they ride along with the links rather than costing a second request.
+  return NextResponse.json({
+    topic: rows[0].topic,
+    status: rows[0].status,
+    scheduledStart: new Date(rows[0].scheduled_start).toISOString(),
+    speakers: rows.map(({ id, role, display_name, claimed }) => ({ id, role, display_name, claimed })),
+  });
 }

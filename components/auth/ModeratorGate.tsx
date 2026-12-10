@@ -1,10 +1,13 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useSession } from '@/components/auth/SessionProvider';
 import { LoginButton } from '@/components/auth/LoginButton';
 import { SignOutButton } from '@/components/auth/SignOutButton';
-import { authFetch } from '@/lib/auth/client-session';
+import { authFetch, redirectToLogin } from '@/lib/auth/client-session';
+import { LandingHeader } from '@/components/landing/LandingHeader';
+import { CONTAINER } from '@/components/landing/container';
 import { userIdFromToken } from '@/lib/auth/user-id';
 
 type GateState = 'checking' | 'allowed' | 'anonymous' | 'denied' | 'unreachable';
@@ -82,47 +85,84 @@ export function ModeratorGate({ children }: { children: React.ReactNode }) {
         ? answer.state
         : 'checking';
 
+  // Signed out: straight to the shared sign-in, which returns to this page.
+  // The moderator already chose to run a debate, so there is nothing to ask.
+  // The heading and button below stay as a fallback if the redirect is slow.
+  useEffect(() => {
+    if (state === 'anonymous') redirectToLogin();
+  }, [state]);
+
   if (state === 'allowed') return <>{children}</>;
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-12">
-      {state === 'checking' && <p className="text-slate-500">Checking your access...</p>}
+    <div className="flex min-h-screen flex-col bg-gray-50 dark:bg-gray-950">
+      <LandingHeader />
+      <main className={`${CONTAINER} flex-1 py-16`}>
+        <div className="max-w-xl rounded-2xl border border-gray-200/60 bg-white p-8 shadow-sm dark:border-white/[0.06] dark:bg-gray-900">
+          {state === 'checking' && (
+            <p aria-busy className="animate-pulse text-gray-500 dark:text-gray-400">
+              Checking your access...
+            </p>
+          )}
 
-      {state === 'anonymous' && (
-        <>
-          <h1 className="text-2xl font-semibold text-ev-muted-blue">Moderator sign-in required</h1>
-          <p className="mt-2 text-slate-600">
-            Moderator tools are for the account that runs the debate.  Log in and you&apos;ll come
-            straight back here.
-          </p>
-          <div className="mt-6">
-            <LoginButton />
-          </div>
-        </>
-      )}
+          {state === 'anonymous' && (
+            <>
+              <h1 className={HEADING}>Moderator sign-in required</h1>
+              <p className={BODY}>Taking you to sign in. You&apos;ll come straight back here.</p>
+              <div className="mt-6">
+                <LoginButton />
+              </div>
+            </>
+          )}
 
-      {state === 'denied' && (
-        <>
-          <h1 className="text-2xl font-semibold text-ev-muted-blue">You need the moderator role</h1>
-          <p className="mt-2 rounded bg-amber-50 p-4 text-amber-900">
-            You&apos;re signed in, but this account doesn&apos;t hold the moderator role.  Contact
-            support@empowered.vote if that&apos;s unexpected.
-          </p>
-          <p className="mt-4 text-slate-600">
-            Using the wrong account? <SignOutButton /> and log in with the moderator account.
-          </p>
-        </>
-      )}
+          {state === 'denied' && (
+            <>
+              <h1 className={HEADING}>You need the moderator role</h1>
+              <p className={BODY}>
+                You&apos;re signed in, but this account can&apos;t run debates. Moderator access is given by
+                the Empowered team; contact support@empowered.vote if you expected to have it.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center gap-3">
+                <Link
+                  href="/#live"
+                  className="rounded-md bg-brand-btn px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-hover"
+                >
+                  Watch a debate
+                </Link>
+                <span className="text-sm text-gray-600 dark:text-gray-400">
+                  Wrong account? <SignOutButton />
+                </span>
+              </div>
+            </>
+          )}
 
-      {state === 'unreachable' && (
-        <>
-          <h1 className="text-2xl font-semibold text-ev-muted-blue">Couldn&apos;t check your access</h1>
-          <p className="mt-2 rounded bg-amber-50 p-4 text-amber-900">
-            Something went wrong on our side, so we can&apos;t tell whether you have the moderator
-            role.  Reload to try again.
-          </p>
-        </>
-      )}
-    </main>
+          {state === 'unreachable' && (
+            <>
+              <h1 className={HEADING}>Couldn&apos;t check your access</h1>
+              <p className={BODY}>
+                Something went wrong on our side, so we can&apos;t tell whether you have the moderator
+                role. Reload to try again.
+              </p>
+              {/* On a local checkout this is the expected answer: the check needs the
+                  database, and a local server is kept off the shared one. Inlined out
+                  of production builds. */}
+              {process.env.NODE_ENV === 'development' && (
+                <p className="mt-4 text-sm text-gray-600 dark:text-gray-400">
+                  Running locally? This check needs the database, which a local copy doesn&apos;t
+                  have.{' '}
+                  <a href="/preview/moderator" className="font-semibold text-brand underline dark:text-brand-light">
+                    Open the moderator preview
+                  </a>{' '}
+                  instead.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+    </div>
   );
 }
+
+const HEADING = 'text-2xl font-medium tracking-tight text-gray-900 dark:text-gray-100';
+const BODY = 'mt-2 text-base text-gray-600 dark:text-gray-400';

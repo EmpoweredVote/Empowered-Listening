@@ -5,139 +5,104 @@ import { useRouter } from 'next/navigation';
 import { useSession } from '@/components/auth/SessionProvider';
 import { ACCOUNTS_API_BASE } from '@/lib/auth/accounts-api';
 import { authFetch } from '@/lib/auth/client-session';
-import type { BetweenSegments } from '@/lib/debate/segments';
+import { CreateDebateView, type CreateDebateValues } from '@/components/moderator/CreateDebateView';
 
-interface FormState {
-  topic: string;
-  affirmativeName: string;
-  negativeName: string;
-  betweenSegments: BetweenSegments;
+type AccountState = 'loading' | 'unavailable' | 'ready';
+
+const PANEL =
+  'rounded-2xl border border-gray-200/60 bg-white p-6 shadow-sm dark:border-white/[0.06] dark:bg-gray-900';
+
+/** Turns a failed POST /api/debates into something a moderator can act on. */
+function messageFor(status: number): string {
+  if (status === 400) {
+    return 'Something in the form needs another look: the topic needs 3 to 200 characters, and each name 1 to 80.';
+  }
+  if (status === 401) return 'Your sign-in has expired. Reload the page to sign in again; what you typed will need re-entering.';
+  if (status === 403) return "This account doesn't hold the moderator role, so it can't create debates.";
+  return "We couldn't create the debate just now. Try again in a moment, and contact support@empowered.vote if it keeps happening.";
 }
 
-const GAP_OPTIONS: { value: BetweenSegments; label: string }[] = [
-  { value: 'none', label: 'No downtime — the next segment starts the moment the last one ends' },
-  { value: 'moderator', label: "Moderator's call — the gap is as long as the moderator takes" },
-  { value: 'prep', label: 'Prep time — the next speaker may claim prep from their own pool' },
-];
-
-type SubmitState = 'loading-account' | 'account-unavailable' | 'ready' | 'submitting' | 'error';
-
-export function CreateDebateForm() {
+export function CreateDebateForm({ when = 'scheduled' }: { when?: 'scheduled' | 'instant' } = {}) {
   const router = useRouter();
-  const [submitState, setSubmitState] = useState<SubmitState>('loading-account');
+  const [account, setAccount] = useState<AccountState>('loading');
   const [moderatorDisplayName, setModeratorDisplayName] = useState('Moderator');
-  const [state, setState] = useState<FormState>({ topic: '', affirmativeName: '', negativeName: '', betweenSegments: 'prep' });
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { token, loading } = useSession();
   const signedIn = !!token;
 
+  // The debate records who moderates it, by display name as well as id.
   useEffect(() => {
     if (loading) return;
-    // No token rejects into the same .catch, so state is only set in callbacks.
     const me = signedIn
       ? authFetch(`${ACCOUNTS_API_BASE}/account/me`)
       : Promise.reject(new Error('no token'));
     me
-      .then(r => r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`)))
+      .then(r => (r.ok ? r.json() : Promise.reject(new Error(`status ${r.status}`))))
       .then((acct: Record<string, unknown>) => {
         setModeratorDisplayName((acct.display_name as string | undefined) ?? 'Moderator');
-        setSubmitState('ready');
+        setAccount('ready');
       })
-      .catch(() => setSubmitState('account-unavailable'));
+      .catch(() => setAccount('unavailable'));
   }, [loading, signedIn]);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setSubmitState('submitting');
-    setErrorMsg(null);
-    const res = await authFetch('/api/debates', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...state, moderatorDisplayName }),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => 'Unknown error');
-      setErrorMsg(body);
-      setSubmitState('error');
-      return;
+  async function submit(values: CreateDebateValues): Promise<string | null> {
+    try {
+      const res = await authFetch('/api/debates', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // Emails are not collected while invites are off (see `invites` below).
+        body: JSON.stringify({
+          topic: values.topic,
+          affirmativeName: values.affirmativeName,
+          negativeName: values.negativeName,
+          betweenSegments: values.betweenSegments,
+          // Absent for an instant debate: the server starts its clock now.
+          ...(values.scheduledStart && { scheduledStart: values.scheduledStart }),
+          moderatorDisplayName,
+        }),
+      });
+      if (!res.ok) {
+        console.error('[create-debate] failed', res.status, await res.text().catch(() => ''));
+        return messageFor(res.status);
+      }
+      const result = (await res.json()) as { debateId: string };
+      // Scheduled: back to the dashboard, which confirms it and lists it under
+      // Upcoming. Instant: straight into its lobby.
+      router.push(
+        values.when === 'scheduled' ? `/moderator?scheduled=${result.debateId}` : `/moderator/${result.debateId}`,
+      );
+      return null;
+    } catch {
+      return messageFor(0);
     }
-    const result = await res.json() as { debateId: string };
-    router.push(`/moderator/${result.debateId}/share`);
   }
 
-  if (submitState === 'loading-account') {
-    return <p className="mt-6 text-slate-500">Getting your details...</p>;
-  }
-  // The moderator role was already checked by the gate in app/moderator/layout.tsx,
-  // so a failure here is the account service, not a missing role.  This fetch
-  // is only for the display name the new debate records.
-  if (submitState === 'account-unavailable') {
+  if (account === 'loading') {
     return (
-      <p className="mt-6 rounded bg-amber-50 p-4 text-amber-900">
-        We couldn&apos;t load your account details, so the debate can&apos;t record who is
-        moderating it.  Reload to try again, and contact support@empowered.vote if it keeps
-        happening.
-      </p>
+      <div className={`${PANEL} animate-pulse`} aria-busy>
+        <p className="text-sm text-gray-500 dark:text-gray-400">Getting your details…</p>
+      </div>
+    );
+  }
+  if (account === 'unavailable') {
+    return (
+      <div role="alert" className={PANEL}>
+        <h2 className="text-base font-semibold text-gray-900 dark:text-gray-100">We couldn&apos;t load your account</h2>
+        <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
+          A debate records who moderates it, so it can&apos;t be created without your account details.
+          Reload to try again, and contact support@empowered.vote if it keeps happening.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="mt-4 rounded-md bg-brand-btn px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-brand-hover"
+        >
+          Reload
+        </button>
+      </div>
     );
   }
 
-  return (
-    <form onSubmit={handleSubmit} className="mt-8 space-y-5">
-      <label className="block">
-        <span className="block text-sm font-medium text-slate-700">Debate topic</span>
-        <input
-          required minLength={3} maxLength={200}
-          value={state.topic}
-          onChange={e => setState(s => ({ ...s, topic: e.target.value }))}
-          className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ev-muted-blue"
-          placeholder="e.g. Indiana should raise the minimum wage to $15 by 2028"
-        />
-      </label>
-      <label className="block">
-        <span className="block text-sm font-medium text-slate-700">Affirmative speaker name</span>
-        <input
-          required minLength={1} maxLength={80}
-          value={state.affirmativeName}
-          onChange={e => setState(s => ({ ...s, affirmativeName: e.target.value }))}
-          className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ev-muted-blue"
-        />
-      </label>
-      <label className="block">
-        <span className="block text-sm font-medium text-slate-700">Negative speaker name</span>
-        <input
-          required minLength={1} maxLength={80}
-          value={state.negativeName}
-          onChange={e => setState(s => ({ ...s, negativeName: e.target.value }))}
-          className="mt-1 w-full rounded border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ev-muted-blue"
-        />
-      </label>
-
-      <fieldset className="space-y-2">
-        <legend className="block text-sm font-medium text-slate-700">Between segments</legend>
-        {GAP_OPTIONS.map(o => (
-          <label key={o.value} className="flex items-start gap-2 text-sm text-slate-700">
-            <input
-              type="radio" name="betweenSegments" value={o.value}
-              checked={state.betweenSegments === o.value}
-              onChange={() => setState(s => ({ ...s, betweenSegments: o.value }))}
-              className="mt-0.5"
-            />
-            <span>{o.label}</span>
-          </label>
-        ))}
-      </fieldset>
-
-      {(submitState === 'error') && errorMsg && (
-        <p className="text-sm text-red-600">Error: {errorMsg}</p>
-      )}
-
-      <button
-        type="submit"
-        disabled={submitState === 'submitting'}
-        className="rounded bg-ev-muted-blue px-5 py-2 text-sm text-white disabled:opacity-60"
-      >
-        {submitState === 'submitting' ? 'Creating...' : 'Create debate'}
-      </button>
-    </form>
-  );
+  // `invites` stays off until email sending exists (docs/moderator-email-invites.md):
+  // the live form must not ask for addresses it cannot send to.
+  return <CreateDebateView invites={false} initialWhen={when} onSubmit={submit} />;
 }

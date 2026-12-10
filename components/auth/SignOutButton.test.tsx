@@ -11,8 +11,8 @@ import { createRoot, type Root } from 'react-dom/client';
  * clear that cookie (`POST /auth/logout`, credentials included), and then
  * forget the token so the page shows the signed-out state at once.
  *
- * These tests mount the real home page inside the real SessionProvider, with
- * only `fetch` stubbed.
+ * These tests mount the real site header (where Log in and Sign out live, in
+ * the account menu) inside the real SessionProvider, with only `fetch` stubbed.
  */
 
 const TOKEN = 'AT-signed-in-visitor';
@@ -65,15 +65,15 @@ afterEach(async () => {
 });
 
 async function mountHome() {
-  const [{ SessionProvider }, { default: HomePage }] = await Promise.all([
+  const [{ SessionProvider }, { LandingHeader }] = await Promise.all([
     import('./SessionProvider'),
-    import('@/app/page'),
+    import('@/components/landing/LandingHeader'),
   ]);
   root = createRoot(container);
   await act(async () => {
     root!.render(
       <SessionProvider>
-        <HomePage />
+        <LandingHeader />
       </SessionProvider>,
     );
   });
@@ -81,12 +81,15 @@ async function mountHome() {
   await act(async () => {
     await new Promise((r) => setTimeout(r, 0));
   });
+  // Log in and Sign out sit in the account menu: open it.
+  await click(container.querySelector<HTMLButtonElement>('button[aria-expanded]')!);
 }
 
 const signOutButton = () =>
   Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Sign out');
+// A link, not a button: it opens the "How are you joining?" page (app/sign-in).
 const loginButton = () =>
-  Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('Log in'));
+  Array.from(container.querySelectorAll('a, button')).find((b) => b.textContent?.includes('Log in'));
 
 async function click(el: HTMLElement) {
   await act(async () => {
@@ -99,7 +102,7 @@ describe('signing out of Listening', () => {
   it('shows a Sign out control to a signed-in visitor, and none to a signed-out one', async () => {
     await mountHome();
     // Positive control: the page did sign the visitor in from the cookie.
-    expect(container.textContent).toContain('Signed in as');
+    expect(container.textContent).toContain('Account Settings');
     expect(signOutButton()).toBeDefined();
 
     await act(async () => root!.unmount());
@@ -123,7 +126,7 @@ describe('signing out of Listening', () => {
     expect(logout!.init?.credentials).toBe('include');
     expect(new Headers(logout!.init?.headers).get('Authorization')).toBe(`Bearer ${TOKEN}`);
 
-    expect(container.textContent).not.toContain('Signed in as');
+    expect(container.textContent).not.toContain('Account Settings');
     expect(loginButton()).toBeDefined();
     expect(signOutButton()).toBeUndefined();
   });
