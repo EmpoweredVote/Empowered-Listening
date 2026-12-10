@@ -78,3 +78,58 @@ describe('isAbsentParticipantError', () => {
     expect(isAbsentParticipantError(new Error('socket hang up'))).toBe(false);
   });
 });
+
+/**
+ * 🔴 **The decision, asserted so it cannot be "fixed" later.**
+ *
+ * A chair who is also debating holds a claimed debating seat, which this
+ * function already schedules — it filters out the moderator SEAT, and that
+ * seat is not the one they occupy in the room. So their microphone obeys the
+ * segment schedule exactly as their opponent's does, and `mic-targets.ts`
+ * needed no change to make two-person debates work.
+ *
+ * It will look like a bug one day: the person running the debate is muted
+ * through their opponent's speech. It is not. Chairing a two-person debate is
+ * done with the rail, not with the voice — the whole of the design's §4
+ * follows from that, and this test is what stops it being undone by someone
+ * who has only seen the symptom.
+ */
+describe('micPermissionTargets, when the moderator also holds a debating seat', () => {
+  const CHAIR = 'user-mod';
+  // Three seats, two people: the chair's id is on the moderator seat AND on
+  // the affirmative one.
+  const CHAIR_AFF: SeatRow = { ...CLAIMED_AFF, user_id: CHAIR };
+  const SEATS = [CHAIR_AFF, CLAIMED_NEG, MODERATOR];
+
+  it('mutes the chair through their opponent’s segment, like any debater', () => {
+    expect(micPermissionTargets(SEATS, 'negative')).toEqual([
+      { identity: CHAIR_AFF.livekit_identity, canPublish: false },
+      { identity: CLAIMED_NEG.livekit_identity, canPublish: true },
+    ]);
+  });
+
+  it('gives them the floor on their own segment, like any debater', () => {
+    expect(micPermissionTargets(SEATS, 'affirmative')).toEqual([
+      { identity: CHAIR_AFF.livekit_identity, canPublish: true },
+      { identity: CLAIMED_NEG.livekit_identity, canPublish: false },
+    ]);
+  });
+
+  it('leaves both live during a cross-examination, like any debater', () => {
+    expect(micPermissionTargets(SEATS, 'both')).toEqual([
+      { identity: CHAIR_AFF.livekit_identity, canPublish: true },
+      { identity: CLAIMED_NEG.livekit_identity, canPublish: true },
+    ]);
+  });
+
+  /**
+   * The exemption is for a seat, not for a person. The moderator seat keeps
+   * its always-on manual microphone — the chair simply never occupies it in
+   * the room, because they join on their speaking identity so the transcript
+   * attributes their words to the side they argue for.
+   */
+  it('never targets the moderator seat, even though the chair holds it', () => {
+    const identities = micPermissionTargets(SEATS, 'affirmative').map(t => t.identity);
+    expect(identities).not.toContain(MODERATOR.livekit_identity);
+  });
+});
