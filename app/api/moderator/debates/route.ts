@@ -39,7 +39,11 @@ export async function GET(req: NextRequest) {
   const { rows } = await getPool().query<DebateSeatRow>(
     `SELECT d.id, d.topic, d.status, d.created_at, d.scheduled_start,
             ds.id AS speaker_id, ds.role, ds.display_name,
-            (ds.user_id IS NOT NULL) AS claimed
+            (ds.user_id IS NOT NULL) AS claimed,
+            -- A derived boolean, never the account id. It is what tells a
+            -- chair who is also debating which seat to open the debate on.
+            (ds.user_id = $1) AS mine
+
        FROM (SELECT id, topic, status, created_at, scheduled_start
                FROM listening.debates
               WHERE created_by = $1

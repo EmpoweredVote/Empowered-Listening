@@ -11,7 +11,14 @@ export interface DebateSeatRow {
   role: 'affirmative' | 'negative' | 'moderator';
   display_name: string;
   claimed: boolean;
+  /**
+   * Whether the asking moderator holds this seat. A derived boolean, never an
+   * account id — the same rule the share-links route keeps, for the same
+   * reason: a seat id is the capability to claim that seat.
+   */
+  mine?: boolean;
 }
+
 
 /** Folds one row per seat into one entry per debate, keeping the query's order. */
 export function summariseDebates(rows: DebateSeatRow[]): ModeratorDebateSummary[] {
@@ -26,13 +33,20 @@ export function summariseDebates(rows: DebateSeatRow[]): ModeratorDebateSummary[
         createdAt: new Date(r.created_at).toISOString(),
         scheduledStart: new Date(r.scheduled_start).toISOString(),
         moderatorSeatId: null,
+        moderatorSpeakingSeatId: null,
         affirmative: null,
         negative: null,
       };
       byId.set(r.id, d);
     }
     if (r.role === 'moderator') d.moderatorSeatId = r.speaker_id;
-    else d[r.role] = { name: r.display_name, joined: r.claimed };
+    else {
+      d[r.role] = { name: r.display_name, joined: r.claimed };
+      // A debating seat the asking moderator holds themselves: they are
+      // chairing AND speaking, and this is the seat they join on.
+      if (r.mine) d.moderatorSpeakingSeatId = r.speaker_id;
+    }
+
   }
   return [...byId.values()];
 }

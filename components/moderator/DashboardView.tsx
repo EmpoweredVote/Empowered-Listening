@@ -30,7 +30,14 @@ interface Props {
   debates: ModeratorDebateSummary[];
   routes: ModeratorRoutes;
   /** The moderator room for a seat, for "Return to debate". Null in the preview. */
-  roomHref: (debateId: string, moderatorSeatId: string) => string | null;
+  /**
+   * Where "Return to debate" goes. `asSpeaker` is true when the seat handed
+   * over is a DEBATING seat the moderator also holds — a two-person debate —
+   * because the two join routes are different pages and the identity they
+   * mint decides who the transcript credits.
+   */
+  roomHref: (debateId: string, seatId: string, asSpeaker: boolean) => string | null;
+
   /** The public page of a finished debate, for "View summary". */
   summaryHref: (debateId: string) => string;
   /** Move a scheduled debate. Resolves to an error message, or null when done. */
@@ -173,7 +180,14 @@ function Featured({
 }: Props & { debate: ModeratorDebateSummary; shown: DisplayStatus; zone: string }) {
   const live = shown === 'live';
   const failed = (['affirmative', 'negative'] as const).filter((s) => d.invites?.[s]?.kind === 'failed');
-  const href = live && d.moderatorSeatId ? roomHref(d.id, d.moderatorSeatId) : null;
+  // 🔴 `?? null` before the test, not `!== null` on the field: it is optional,
+  // and an `undefined` compared against null is "not null" — which would send
+  // every ordinary chair to a speaker join page with the moderator's seat id.
+  const speaking = d.moderatorSpeakingSeatId ?? null;
+  const seat = speaking ?? d.moderatorSeatId;
+  const href = live && seat ? roomHref(d.id, seat, speaking !== null) : null;
+
+
 
   return (
     <section className={`${MOD_CARD} mt-6 border-l-4 p-6 ${live ? 'border-l-red-500' : 'border-l-brand dark:border-l-brand-light'}`}>
@@ -336,7 +350,12 @@ function RowAction({
     );
   }
   if (shown === 'live') {
-    const href = d.moderatorSeatId ? roomHref(d.id, d.moderatorSeatId) : null;
+    // The speaking seat first, for a chair who is also debating: see `roomHref`.
+    const speaking = d.moderatorSpeakingSeatId ?? null;
+    const seat = speaking ?? d.moderatorSeatId;
+    const href = seat ? roomHref(d.id, seat, speaking !== null) : null;
+
+
     return href ? (
       <a href={href} className={`${BTN_PRIMARY} ${small}`}>
         Return to debate

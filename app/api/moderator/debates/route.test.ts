@@ -88,7 +88,10 @@ describe('GET /api/moderator/debates', () => {
     expect(body.debates.map((d: { id: string }) => d.id)).toEqual(['d2', 'd1']);
     expect(body.debates[0]).toEqual({
       id: 'd2',
+      // Null for an ordinary chair: they hold the moderator seat and no other.
+      moderatorSpeakingSeatId: null,
       topic: 'Topic d2',
+
       status: 'scheduled',
       createdAt: '2026-12-01T10:00:00.000Z',
       scheduledStart: '2026-12-05T18:00:00.000Z',

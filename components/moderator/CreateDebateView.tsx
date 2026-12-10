@@ -31,7 +31,13 @@ export interface CreateDebateValues {
   scheduledStart?: string;
   /** The zone the moderator chose, for showing the time back to them. */
   timeZone: string;
+  /**
+   * The side the moderator will also speak for — a two-person debate.
+   * Absent when they are only chairing, which is most of the time.
+   */
+  moderatorSide?: 'affirmative' | 'negative';
 }
+
 
 /** What the form holds while it is being filled in. */
 interface FormState {
@@ -46,7 +52,10 @@ interface FormState {
   time: string;
   /** Null until the moderator picks one: the browser's own zone applies. */
   timeZone: string | null;
+  /** Null while they are only chairing. */
+  moderatorSide: 'affirmative' | 'negative' | null;
 }
+
 
 type Field = 'topic' | 'affirmativeName' | 'negativeName' | 'affirmativeEmail' | 'negativeEmail' | 'date' | 'time';
 type Errors = Partial<Record<Field, string>>;
@@ -56,9 +65,18 @@ interface Props {
   initialWhen?: When;
   /** Ask for each speaker's email and send them their link. */
   invites: boolean;
+  /**
+   * The moderator's own display name, for the side they take when they debate
+   * as well as chair. It is the name the audience sees on their tile and
+   * against every line of their transcript, so it is shown back to them rather
+   * than typed again — and it is not a field, because it is not theirs to edit
+   * here.
+   */
+  moderatorName?: string;
   /** Resolves to an error message to show, or null on success (the caller navigates). */
   onSubmit: (values: CreateDebateValues) => Promise<string | null>;
 }
+
 
 const TOPIC_MIN = 3;
 const TOPIC_MAX = 200;
@@ -105,18 +123,24 @@ function validate(v: FormState, invites: boolean, timeZone: string, nowMs: numbe
   const e: Errors = {};
   const topic = v.topic.trim();
   if (topic.length < TOPIC_MIN) e.topic = 'Write the statement the speakers will debate.';
-  if (!v.affirmativeName.trim()) e.affirmativeName = "Enter the affirmative speaker's name.";
-  if (!v.negativeName.trim()) e.negativeName = "Enter the negative speaker's name.";
+  // The side the moderator takes needs neither a name nor an invitation: the
+  // name is theirs and the server writes it, and nobody has to be sent a link
+  // to a seat they are already sitting in.
+  const needsAff = v.moderatorSide !== 'affirmative';
+  const needsNeg = v.moderatorSide !== 'negative';
+  if (needsAff && !v.affirmativeName.trim()) e.affirmativeName = "Enter the affirmative speaker's name.";
+  if (needsNeg && !v.negativeName.trim()) e.negativeName = "Enter the negative speaker's name.";
   if (invites) {
     const a = (v.affirmativeEmail ?? '').trim().toLowerCase();
     const n = (v.negativeEmail ?? '').trim().toLowerCase();
-    if (!EMAIL_RE.test(a)) e.affirmativeEmail = a ? 'That email address doesn’t look right.' : 'Enter an email address.';
-    if (!EMAIL_RE.test(n)) e.negativeEmail = n ? 'That email address doesn’t look right.' : 'Enter an email address.';
+    if (needsAff && !EMAIL_RE.test(a)) e.affirmativeEmail = a ? 'That email address doesn’t look right.' : 'Enter an email address.';
+    if (needsNeg && !EMAIL_RE.test(n)) e.negativeEmail = n ? 'That email address doesn’t look right.' : 'Enter an email address.';
     // One person cannot take both sides: each link claims its seat for good.
-    if (!e.affirmativeEmail && !e.negativeEmail && a === n) {
+    if (needsAff && needsNeg && !e.affirmativeEmail && !e.negativeEmail && a === n) {
       e.negativeEmail = 'Both speakers have the same email. Each speaker needs their own address.';
     }
   }
+
   if (v.when === 'scheduled') {
     if (!v.date) e.date = 'Choose a date.';
     if (!v.time) e.time = 'Choose a start time.';
@@ -129,7 +153,12 @@ function validate(v: FormState, invites: boolean, timeZone: string, nowMs: numbe
   return e;
 }
 
-export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' }: Props) {
+export function CreateDebateView({
+  invites,
+  onSubmit,
+  initialWhen = 'scheduled',
+  moderatorName = 'You',
+}: Props) {
   const [values, setValues] = useState<FormState>({
     topic: '',
     affirmativeName: '',
@@ -141,7 +170,9 @@ export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' 
     date: '',
     time: '',
     timeZone: null,
+    moderatorSide: null,
   });
+
   const localZone = useLocalZone();
   const zone = values.timeZone ?? localZone;
   // Today in the chosen zone, so the date picker greys out the past.
@@ -184,7 +215,11 @@ export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' 
         affirmativeEmail: values.affirmativeEmail.trim(),
         negativeEmail: values.negativeEmail.trim(),
       }),
+      // Omitted rather than sent as null: the API takes an optional enum, and
+      // an ordinary three-person debate should not mention it at all.
+      ...(values.moderatorSide ? { moderatorSide: values.moderatorSide } : {}),
     };
+
     const message = await onSubmit(trimmed);
     // On success the caller navigates away; stay disabled so it cannot
     // double-submit. On failure every value typed is still in the form.
@@ -341,6 +376,78 @@ export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' 
             ? 'Each speaker will receive a private link to their side of the debate.'
             : "Next you'll get a private link for each speaker to send them yourself."}
         </p>
+        {/* A two-person debate. Off by default: three people is still the
+            ordinary shape, and this only widens who can hold one. Ticking it
+            does not take the moderator seat away — they keep it, and the side
+            is additional. */}
+        <div className={`${MOD_CARD} mt-3 p-5`}>
+          <label className="flex cursor-pointer items-start gap-3">
+            <input
+              type="checkbox"
+              name="moderatorDebates"
+              checked={values.moderatorSide !== null}
+              onChange={(e) => set('moderatorSide', e.target.checked ? 'affirmative' : null)}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded border-gray-300 text-brand focus:ring-brand dark:border-gray-600 dark:bg-gray-950"
+            />
+            <span className="min-w-0">
+              <span className="block font-semibold text-gray-900 dark:text-gray-100">
+                I&apos;m debating too
+              </span>
+              <span className="mt-0.5 block text-sm text-gray-600 dark:text-gray-400">
+                Take one side yourself and run the debate from the same screen — two people instead
+                of three. You keep Start, Pause and End, but your microphone follows the schedule
+                exactly as your opponent&apos;s does.
+              </span>
+            </span>
+          </label>
+
+          {values.moderatorSide !== null && (
+            <fieldset className="mt-4">
+              <legend className="text-sm font-semibold text-gray-900 dark:text-gray-100">
+                Which side are you taking?
+              </legend>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {(['affirmative', 'negative'] as const).map((sideValue) => {
+                  const checked = values.moderatorSide === sideValue;
+                  return (
+                    <label
+                      key={sideValue}
+                      className={`relative flex cursor-pointer items-center gap-2 rounded-xl border-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+                        checked
+                          ? 'border-brand text-brand dark:border-brand-light dark:text-brand-light'
+                          : 'border-gray-200/80 text-gray-700 hover:border-gray-300 dark:border-gray-800 dark:text-gray-300 dark:hover:border-gray-700'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="moderatorSide"
+                        value={sideValue}
+                        checked={checked}
+                        onChange={() => set('moderatorSide', sideValue)}
+                        className="peer sr-only"
+                      />
+                      <span
+                        aria-hidden
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2 ${
+                          checked ? 'border-brand dark:border-brand-light' : 'border-gray-300 dark:border-gray-600'
+                        }`}
+                      >
+                        {checked && <span className="h-2 w-2 rounded-full bg-brand dark:bg-brand-light" />}
+                      </span>
+                      {sideValue === 'affirmative' ? 'Affirmative' : 'Negative'}
+                      <span className="pointer-events-none absolute inset-0 rounded-xl peer-focus-visible:ring-2 peer-focus-visible:ring-brand/50" />
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                You&apos;ll get one link for the other speaker. Open your own side&apos;s link to
+                join — it carries both your seat and your controls.
+              </p>
+            </fieldset>
+          )}
+        </div>
+
         <div className="mt-3 grid gap-4 md:grid-cols-2">
           <SpeakerCard
             eyebrow="For the statement"
@@ -352,6 +459,7 @@ export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' 
             errors={errors}
             set={set}
             input={input}
+            moderatorName={moderatorName}
           />
           <SpeakerCard
             eyebrow="Against the statement"
@@ -363,9 +471,11 @@ export function CreateDebateView({ invites, onSubmit, initialWhen = 'scheduled' 
             errors={errors}
             set={set}
             input={input}
+            moderatorName={moderatorName}
           />
         </div>
       </section>
+
 
       {/* Between segments */}
       <fieldset>
@@ -455,6 +565,7 @@ function SpeakerCard({
   errors,
   set,
   input,
+  moderatorName,
 }: {
   eyebrow: string;
   side: string;
@@ -465,32 +576,56 @@ function SpeakerCard({
   errors: Errors;
   set: <K extends keyof FormState>(key: K, value: FormState[K]) => void;
   input: (f: Field) => string;
+  moderatorName: string;
 }) {
   const nameKey = `${prefix}Name` as const;
   const emailKey = `${prefix}Email` as const;
   const accent = tone === 'aff' ? 'border-t-brand dark:border-t-brand-light' : 'border-t-brand-coral';
   const eyebrowColor = tone === 'aff' ? 'text-brand dark:text-brand-light' : 'text-brand-coral-text dark:text-brand-coral';
+  // This is the moderator's own side. The name is theirs, the server writes
+  // it, and there is nobody to invite — so the field becomes a statement of
+  // fact rather than an input that could disagree with the account.
+  const mine = values.moderatorSide === prefix;
 
   return (
     <div className={`${MOD_CARD} border-t-[6px] p-5 sm:p-6 ${accent}`}>
       <p className={`text-xs font-bold uppercase tracking-[0.14em] ${eyebrowColor}`}>{eyebrow}</p>
       <h3 className="mt-1 text-2xl font-medium tracking-tight text-gray-900 dark:text-gray-100">{side}</h3>
 
-      <label className="mt-4 block">
-        <span className={LABEL}>Speaker name</span>
-        <input
-          name={nameKey}
-          maxLength={NAME_MAX}
-          autoComplete="off"
-          value={values[nameKey]}
-          onChange={(e) => set(nameKey, e.target.value)}
-          aria-invalid={!!errors[nameKey]}
-          className={input(nameKey)}
-        />
-        {errors[nameKey] && <span className="mt-1.5 block text-sm text-red-600 dark:text-red-400">{errors[nameKey]}</span>}
-      </label>
+      {mine ? (
+        <div className="mt-4">
+          <span className={LABEL}>Speaker name</span>
+          <p
+            data-moderator-seat={prefix}
+            className="mt-1.5 rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-2.5 text-base text-gray-900 dark:border-gray-700 dark:bg-gray-950 dark:text-gray-100"
+          >
+            {moderatorName}
+            <span className="ml-2 rounded-full bg-brand-muted px-2 py-0.5 text-[11px] font-semibold text-brand dark:bg-brand/20 dark:text-brand-light">
+              You
+            </span>
+          </p>
+          <p className="mt-1.5 text-sm text-gray-600 dark:text-gray-400">
+            Your account&apos;s name, which is what the audience sees beside everything you say.
+          </p>
+        </div>
+      ) : (
+        <label className="mt-4 block">
+          <span className={LABEL}>Speaker name</span>
+          <input
+            name={nameKey}
+            maxLength={NAME_MAX}
+            autoComplete="off"
+            value={values[nameKey]}
+            onChange={(e) => set(nameKey, e.target.value)}
+            aria-invalid={!!errors[nameKey]}
+            className={input(nameKey)}
+          />
+          {errors[nameKey] && <span className="mt-1.5 block text-sm text-red-600 dark:text-red-400">{errors[nameKey]}</span>}
+        </label>
+      )}
 
-      {invites && (
+      {invites && !mine && (
+
         <label className="mt-3 block">
           <span className={LABEL}>Email address</span>
           <input

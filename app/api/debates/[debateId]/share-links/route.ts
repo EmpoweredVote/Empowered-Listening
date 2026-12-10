@@ -10,6 +10,9 @@ interface SpeakerRow {
   display_name: string;
   /** Whether someone has opened this seat's link and claimed it. Never the account id. */
   claimed: boolean;
+  /** Whether the asking moderator holds this seat. Also never the account id. */
+  mine: boolean;
+
   topic: string;
   status: string;
   scheduled_start: Date;
@@ -51,8 +54,13 @@ export async function GET(
   const pool = getPool();
   const { rows } = await pool.query<SpeakerRow>(
     `SELECT ds.id, ds.role, ds.display_name,
-            (ds.user_id IS NOT NULL) AS claimed, d.topic, d.status, d.scheduled_start
+            (ds.user_id IS NOT NULL) AS claimed,
+            -- Which of these seats are the asking moderator's own. A derived
+            -- boolean and never the account id, the same rule as claimed.
+            (ds.user_id = $2) AS mine,
+            d.topic, d.status, d.scheduled_start
        FROM listening.debate_speakers ds
+
        JOIN listening.debates d ON d.id = ds.debate_id
       WHERE ds.debate_id = $1 AND d.created_by = $2
       ORDER BY ds.role`,
@@ -71,6 +79,7 @@ export async function GET(
     topic: rows[0].topic,
     status: rows[0].status,
     scheduledStart: new Date(rows[0].scheduled_start).toISOString(),
-    speakers: rows.map(({ id, role, display_name, claimed }) => ({ id, role, display_name, claimed })),
+    speakers: rows.map(({ id, role, display_name, claimed, mine }) => ({ id, role, display_name, claimed, mine })),
+
   });
 }

@@ -68,7 +68,10 @@ export function DashboardClient({ justScheduledId }: { justScheduledId: string |
       justScheduledId={justScheduledId}
       debates={state.debates}
       routes={MODERATOR_ROUTES}
-      roomHref={(id, seat) => `/join/moderator/${id}?s=${seat}`}
+      roomHref={(id, seat, asSpeaker) =>
+        asSpeaker ? `/join/speaker/${id}?s=${seat}` : `/join/moderator/${id}?s=${seat}`
+      }
+
       summaryHref={(id) => `/debates/${id}`}
       emailsSpeakers={false}
       onReschedule={async (id, scheduledStart) => {
