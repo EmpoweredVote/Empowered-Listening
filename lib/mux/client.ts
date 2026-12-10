@@ -66,12 +66,20 @@ export async function completeMuxLiveStream(muxStreamId: string): Promise<void> 
  * `complete()` ends a session; it does not release the stream. A stream that
  * never received a frame has no session to end, so completing it leaves the
  * object behind as `idle` forever. That is issue #99: the egress bootstrap
- * creates a Mux stream, LiveKit then refuses the egress (the transcode
- * allowance is spent until ~1 Dec 2026), and the rollback called `complete()`
- * while believing it had released the stream. `mux_stream_id` is cleared in
- * the same rollback, so nothing in the app could ever find those streams
- * again — two were left behind by a single debate on 2026-11-18 and had to be
- * deleted by hand.
+ * creates a Mux stream, LiveKit then refuses the egress, and the rollback
+ * called `complete()` while believing it had released the stream.
+ * `mux_stream_id` is cleared in the same rollback, so nothing in the app could
+ * ever find those streams again — two were left behind by a single debate on
+ * 2026-11-18 and had to be deleted by hand.
+ *
+ * 🔴 **Do not read the refusal as a one-off.** An earlier version of this
+ * comment said the allowance was "spent until ~1 Dec 2026", as though waiting
+ * were the fix. It reset on 1 December and was spent again by 3 December.
+ * LiveKit's Build tier includes **60 transcode minutes per calendar month**,
+ * they do not roll over, and past them new requests fail rather than billing
+ * overage — so this path runs whenever the month's allowance is gone, which on
+ * the free tier is after roughly two sittings. It ran for real on 2026-12-10
+ * and released the stream correctly. Expect it, and keep it working.
  *
  * There is no recording to protect in that case: the stream never ingested, so
  * `recent_asset_ids` is empty and deleting costs nothing.

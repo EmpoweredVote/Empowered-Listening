@@ -462,13 +462,22 @@ either is fine:
 
 ## 5. Video: expected to work, and not a Phase 5 failure either way
 
-**The November runbook said flatly that there would be no video.** The
-**Mux** transcode allowance was spent — not LiveKit's, which the previous two
-revisions both misattributed, and that matters because it points at the wrong
-dashboard when video fails. It was due to reset on ~1 December, and on the
+**The November runbook said flatly that there would be no video.** On the
 2 December sitting egress ran end to end on two complete debates: Mux went
-`active` and left `ready` assets. So the expected outcome at the first segment
-start is video, and **neither outcome is a Phase 5 failure**:
+`active` and left `ready` assets. So video is possible — but it is not the
+default, and **neither outcome is a Phase 5 failure**:
+
+🔴 **Correction, 2026-12-10.** This section used to say the blocker was
+**Mux's** allowance "and not LiveKit's, which the previous two revisions both
+misattributed". That correction was itself wrong, and it sent the reader to
+the wrong dashboard. On the 10 December sitting LiveKit threw
+`Too Many Requests: egress minutes exceeded` from `startRoomCompositeEgress`
+while Mux was healthy throughout — no stream created, nothing orphaned.
+**LiveKit's Build tier includes 60 transcode minutes per calendar month**, no
+roll-over, and past them requests fail rather than billing overage. December's
+first three days had already spent about 74. **Open the LiveKit dashboard
+first when video fails**, and check the month's remaining minutes *before*
+scheduling a sitting that needs video. See `05-UAT.md`, sitting 3.
 
 - **Egress succeeds.** The observer page plays the debate. Good news, and it
   turns this sitting into partial evidence for the "video under load" question in
@@ -655,7 +664,7 @@ exists because of the speaker cockpit (#136, #137, #148) unless it says otherwis
 | 1, 4 | B2/B3 "new, never run" | both **PASS** (2 December, `05-UAT.md` sitting 2); repeated here only because the surfaces moved |
 | 3 | "confirm the deploy matches `origin/master`… both are `b8e111e`" | 🔴 **wrong build.** `b8e111e` is what the *superseded* revision targeted; this one needs `feat/speaker-cockpit`. **The sitting is off if the deploy is master** — the "Open transcript & notes ↗" button under the tiles is how you tell |
 | 4c | C4 watched the panels only | C4 also checks **tile sizing at 1440×900 during a CX** — all three tiles on screen with no stage scrollbar — and `V` then arrow keys |
-| 5 | "**LiveKit's** transcode allowance was spent… reset ~1 Dec, which is today" | it is **Mux's**, which is the dashboard to open when video fails; it reset, and egress ran end to end on 2 December |
+| 5 | "**LiveKit's** transcode allowance was spent… reset ~1 Dec, which is today" | ~~it is **Mux's**~~ — 🔴 **this row was wrong, see §5.** It is LiveKit's: 60 transcode minutes a month on the Build tier, proven by the 10 December 429. The original claim was right and this "correction" broke it |
 
 Four more rows, added after the whole-branch review on 2 December. Each one
 closes a gap the reviewer found in this document rather than in the code: a
