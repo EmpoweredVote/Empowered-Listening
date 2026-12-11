@@ -196,9 +196,9 @@ fails at verify time, not at boot.
   starts, and — since `lib/debate/egress-sweep-watch.ts` — every five minutes on a timer,
   because the segment-start trigger fires at the one moment it is least needed and could
   otherwise wait days. `EGRESS_SWEEP` is its switch (`1` on anywhere, `0` off in production);
-  unset means production only, the same shape as `SEGMENT_EXPIRY`. 🔴 **It is not registered
-  in ev-infra yet** — add the name with `sync: false` there, as `SEGMENT_EXPIRY` was, or the
-  escape hatch exists only in this file.
+  unset means production only, the same shape as `SEGMENT_EXPIRY`. It **is** registered in
+  ev-infra with `sync: false` (verified 2026-12-11), so the escape hatch is real: set the
+  value in the Render dashboard.
   An abandoned debate is now ended server-side: `lib/debate/abandon-watch.ts` polls
   LiveKit presence and cancels a `live` debate whose room has been empty of speakers
   and moderator for two minutes. Observers hold no LiveKit seat and so never keep a
@@ -238,7 +238,7 @@ fails at verify time, not at boot.
   `IDLE_WATCH` is necessary and not sufficient: `ABANDON_WATCH=0` — the mid-sitting escape hatch —
   silently stops the idle clock as well, i.e. the half that has twice cost a month's media budget.
   Turn off the narrower one. Neither switch gates the boot-time clear of stale deadlines, which
-  runs unconditionally. Not yet registered in ev-infra (`sync: false`).
+  runs unconditionally. Registered in ev-infra with `sync: false` (verified 2026-12-11).
 - ✅ **The bonus pool actually depletes.** `debate_speakers.bonus_time_seconds` is the
   pool; `listening.end_segment` charges a segment's overrun against it under a row
   lock, and `repeat_segment` hands the charge back when a take is discarded. Before

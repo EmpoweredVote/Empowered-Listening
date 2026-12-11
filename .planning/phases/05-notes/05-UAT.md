@@ -120,7 +120,10 @@ result: [pending]
 ### B1. Bonus-time transition render (issue #69)
 expected: Timer renders correctly through expiry into bonus and the segment end;
   no duplicated or frozen state on any surface
-result: [pending]
+result: [pending] — 🔴 **still pending.** Sitting 2's `B0` (the pool depletes in
+  the database) was recorded as "B1" for nine days and read as closing this. It
+  does not: B1 is what the *screen* does through the transition, on every
+  surface, and nobody has watched it. #69 stays open.
 
 ## Run note — checks 1, 3, 8–12 (2026-11-18)
 
@@ -261,12 +264,25 @@ Two people (moderator + affirmative), negative seat deliberately unclaimed.
 Three debates were started; the first died, the second ran complete, the third
 settled every open check.
 
-## Result: B1, B2 and B3 all PASS
+## Result: B0, B2 and B3 all PASS — but **not** B1
 
 These three had never run in the app's history. They ran here, on production,
 with the server doing the work.
 
-### B1 — the bonus pool depletes · PASS
+🔴 **The first one was labelled `B1` here until 2026-12-11, and it is not B1.**
+B1 is the check in the Tests list above — *bonus-time transition **render***,
+the timer going normal → warning → red → expired → bonus without duplicating or
+freezing on any surface. That is **issue #69**, it is a browser-side check, and
+it has never been run. What this sitting measured is the *database* half: that
+a charge is taken against the pool at all. Distinct check, so it is `B0` — the
+precondition B1 and B3 both sit on top of.
+
+The mislabel spread before it was caught: `STATE.md` and this runbook's summary
+box both said "B1 passed on 2 December", and #69 was recorded as probably
+closable. It is not. The runbook's own check table was right all along —
+B1 "needs a live segment".
+
+### B0 — the bonus pool depletes at all · PASS
 
 Debate `e373b429-bbd0-4644-b028-47ea4a533234`, segment 1: allocated 360s, ran
 388s, `bonus_seconds_used = 28`. Speaker pool 60 → 32. **First non-zero charge
@@ -322,6 +338,11 @@ its time on the timer checks.
   the moderator. Only one speaker seat was filled.
 - **R2** — a clean console across three tabs for a whole debate.
 - **Export PDF** — not opened.
+- **B1 (issue #69)** — the bonus-time transition *render*. Added to this list
+  2026-12-11: it was missing because `B0` had been filed under B1's name. Unlike
+  the rest of this list it needs no third person and **no video**, so the zero
+  LiveKit transcode minutes do not block it — two browsers and one segment left
+  to run past its clock will settle it.
 
 ## R1 — transcript readability: evidence gathered, decision outstanding
 
