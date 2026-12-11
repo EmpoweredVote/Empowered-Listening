@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireModeratorFromRequest, ModeratorGateError } from '@/lib/auth/require-moderator';
 import { getPool } from '@/lib/db/pool';
+import { SHARE_LINKS_SQL } from '@/lib/debate/owner-sql';
 
 export const runtime = 'nodejs';
 
@@ -53,17 +54,7 @@ export async function GET(
 
   const pool = getPool();
   const { rows } = await pool.query<SpeakerRow>(
-    `SELECT ds.id, ds.role, ds.display_name,
-            (ds.user_id IS NOT NULL) AS claimed,
-            -- Which of these seats are the asking moderator's own. A derived
-            -- boolean and never the account id, the same rule as claimed.
-            (ds.user_id = $2) AS mine,
-            d.topic, d.status, d.scheduled_start
-       FROM listening.debate_speakers ds
-
-       JOIN listening.debates d ON d.id = ds.debate_id
-      WHERE ds.debate_id = $1 AND d.created_by = $2
-      ORDER BY ds.role`,
+    SHARE_LINKS_SQL,
     [debateId, userId],
   );
 
