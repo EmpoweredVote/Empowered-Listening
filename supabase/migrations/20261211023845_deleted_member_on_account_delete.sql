@@ -1,9 +1,10 @@
 -- A seat whose member deleted their account shows "Deleted member", and nobody can claim it again.
 --
--- 🔴 PENDING — NOT APPLIED. A migration's filename follows the version the apply assigns (CLAUDE.md). Whoever
--- applies this moves it to supabase/migrations/<applied version>_deleted_member_on_account_delete.sql in the same PR.
--- Apply it BEFORE the code that reads `account_deleted_at` deploys: the token route selects that column, and
--- without it every seat claim fails.
+-- APPLIED to production 2026-12-11 as version 20261211023845, which is why that is this file's name — a
+-- migration's filename follows the version the apply assigns (CLAUDE.md). It was applied BEFORE the code that
+-- reads `account_deleted_at` deployed, which is the order this one needs: the token route selects that column,
+-- and until it exists every seat claim fails. The gap is safe in that direction and only that direction — the
+-- trigger is inert for an ordinary claim, where the old user_id is NULL and no marker is set.
 --
 -- WHY: ev-accounts D40 deletes accounts. ev-accounts CA_0463 (applied to production 2026-12-04) made six
 --   listening links to auth.users ON DELETE SET NULL, so the debate record stays and the link empties:
@@ -25,11 +26,12 @@
 --   - The same trigger refuses to put a user_id on a seat that carries the marker. The token route already
 --     refuses first; this is the floor under it, since the app's pool connects as postgres and bypasses RLS.
 --
--- OLD VALUES: none overwritten by this file. It adds a NULL column and a trigger; it changes no existing row.
---   (Measured in ev-accounts on 2026-12-04, before this: 6 people linked to listening rows, 5 of them staff, and
---   no deletion had yet emptied a debate_speakers link. If one has by the time this is applied, its seat still
---   shows the old name and has no marker; find it with `user_id IS NULL AND role = 'moderator'`, the one role
---   that is always created with an account, and fix it by hand.)
+-- OLD VALUES: none overwritten by this file. It adds a NULL column and a trigger; it changes no existing row,
+--   and the apply bore that out — 0 rows marked, 0 rows renamed. (Measured in ev-accounts on 2026-12-04: 6
+--   people linked to listening rows, 5 of them staff, and no deletion had yet emptied a debate_speakers link.
+--   None had by 2026-12-11 either, so the hand repair this note used to describe was not needed. If a future
+--   deletion lands before a fix like this one, find the seat with `user_id IS NULL AND role = 'moderator'` —
+--   the one role always created with an account.)
 --
 -- NOT CHANGED: the other five links. Nothing in this app names a person from them: created_by is only an
 --   ownership check (share links), edited_by is stored but never displayed, and votes, topic_proposals and
