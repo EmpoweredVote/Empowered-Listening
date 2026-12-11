@@ -28,8 +28,11 @@ defence against that is one person proving the path alone first.
 > you to use a UI that is gone. If you have a printout from it, throw it away.
 > §10 lists every change.
 >
-> The 2 December sitting (sitting 2 in `05-UAT.md`) already closed **B1, B2 and
-> B3** and re-confirmed transcript grouping and the Mux pipeline. They are kept
+> The 2 December sitting (sitting 2 in `05-UAT.md`) already closed **B2 and
+> B3** and re-confirmed transcript grouping and the Mux pipeline. 🔴 **It did
+> not close B1** — this line said it had until 2026-12-11. What passed was the
+> database half, now called `B0`; B1 is the on-screen transition and is still
+> open, exactly as the check table below has always said. They are kept
 > below because this sitting is the first one on the cockpit and the timer
 > surfaces all moved, but a repeat pass on them is a confirmation, not a
 > discovery. What is genuinely unexercised is checks **1, 2, 3, 5 (observer
@@ -575,8 +578,10 @@ sitting.
 1. Record every result in `05-UAT.md` against the check number, with the date and
    what was actually observed — not "PASS", but what you saw. **S1 and C1–C6 are
    new and have no rows there yet**; add them as a third sitting rather than
-   editing sitting 2's results. B1, B2 and B3 already have rows under sitting 2 —
-   note the re-run against them rather than starting new ones.
+   editing sitting 2's results. B2 and B3 already have rows under sitting 2 —
+   note the re-run against them rather than starting new ones. 🔴 **B1 does
+   not**, though this line claimed it did until 2026-12-11: sitting 2's row is
+   `B0`, the database half. B1 gets a first result, not a re-run.
 2. **Settle B3 with SQL rather than by eye.** The invariant is
    `bonus_time_seconds + SUM(bonus_seconds_used) = 60` per speaker:
 
