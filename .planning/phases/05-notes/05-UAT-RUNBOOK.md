@@ -263,9 +263,18 @@ either is fine:
 
 - a fourth person signs in and opens `/debates/<debateId>`, or
 - a speaker signs in on a second account, or
-- **cheapest:** anyone signed in opens an *old* debate they have no seat on —
-  `d72df79a-2bf5-400c-b134-fdb50b8d454a` works and needs no fixture. The notes
-  panel behaves the same on a completed debate.
+- ~~**cheapest:** anyone signed in opens an *old* debate they have no seat on —
+  `d72df79a-2bf5-400c-b134-fdb50b8d454a` works and needs no fixture.~~
+  🔴 **Gone.** That debate has been deleted, and checked on 2026-12-11
+  production holds three debates in all, with the tester seated on every one
+  of them. There is no debate left to open seatless, so use one of the two
+  routes above. The claim that a completed debate behaves the same in the
+  notes panel still holds — there is just nothing to try it on.
+
+🔴 **Do not free a seat by emptying `user_id`.** Since migration
+`20261211023845` that is indistinguishable from an account deletion: a trigger
+renames the holder to "Deleted member", clears their credentials and locks the
+seat against ever being claimed again. `05-UAT.md` has the full note.
 
 6. **Check 2** — one flat notes list. No "Rebuttal checklist" heading, no
    "+ Rebuttal" on hover.

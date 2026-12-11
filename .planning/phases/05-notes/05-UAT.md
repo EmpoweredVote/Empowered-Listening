@@ -132,6 +132,36 @@ matching speaker row, so holding both roles makes the result order-dependent
 rather than wrong-but-predictable (filed as #100). Check 3 was recorded from
 that same attempt — a moderator correctly saw a flat list with no checklist.
 
+🔴 **Both fixtures in this file are now destructive, and the reverts written
+with them no longer work.** They were safe when they ran. They are the record
+of what was done, not a recipe to repeat.
+
+Since migration `20261211023845` (PR #169, applied 2026-12-11) a
+`BEFORE UPDATE OF user_id` trigger watches `listening.debate_speakers`.
+Emptying a `user_id` that was *set* is exactly how an account deletion looks,
+so the trigger overwrites `display_name` with `'Deleted member'`, clears
+`credentials`, and stamps `account_deleted_at`. It then refuses any update
+that puts a `user_id` back on a stamped seat, raising `check_violation` —
+and that refusal is precisely the "restore the row to `4e6dde8f-…`" line
+both reverts below depend on.
+
+Recovery is possible but it is surgery, and this document does not hold what
+it needs: clear `account_deleted_at` in a statement of its own, restore
+`display_name` and `credentials` from somewhere else, and only then set
+`user_id`. Neither fixture recorded the name or the credentials line it was
+overwriting, because when they were written nothing could overwrite them.
+
+**Take a different route.** The fixtures could not be re-applied as written in
+any case: `db5b2241` and `80110ad3` have both been deleted, and so has
+`d72df79a-2bf5-400c-b134-fdb50b8d454a`, the no-fixture debate
+`05-UAT-RUNBOOK.md` Phase B still calls the cheapest option. Checked
+2026-12-11: production holds **three** debates in total, and the tester has a
+seat on all three, so "open an old debate you have no seat on" is not
+available either. That leaves the second-account route, which is the one
+sitting 3 used — two real accounts in the same debate. If a seat genuinely has
+to be freed, delete the speaker row and insert a fresh one rather than
+emptying `user_id` on a row you intend to keep.
+
 Fixture: the cancelled walkthrough debate `db5b2241` (no transcript, no notes)
 was repurposed. Its `moderator` speaker row (`946393b7`) had `user_id` set to
 NULL and the debate's status moved `cancelled` → `completed`, leaving the
@@ -173,6 +203,10 @@ checklist on `userRole === 'speaker'`. The checklist itself works as built — t
 tester was simply never in the role it is for — but the first-match resolution
 is its own defect, filed as #100.
 
+🔴 **Do not re-apply this one either** — see the block under "Run note —
+checks 1, 3, 8–12" above. A `user_id` emptied today renames the seat holder to
+"Deleted member" and locks the seat; the revert recorded below would fail.
+
 Fixture: `user_id` set to NULL on the `moderator` row
 (`e2444d67-e611-4eb4-b71e-b610552695c3`), leaving the tester matching the `negative` seat
 first. That seat is the right one: the transcript is entirely the *affirmative's*
@@ -189,8 +223,10 @@ gate). That is over — moderator access to this debate works again.
 
 Both reverts verified: no row in `listening.debate_speakers` has a NULL
 `user_id`, and all three seats on each debate point at their original accounts.
-Re-running checks 4–7 or 8–12 means re-applying the fixtures first; they are
-written above exactly as applied.
+Re-running checks 4–7 or 8–12 used to mean re-applying these fixtures, and
+they are written above exactly as applied — but 🔴 **applying either one now
+destroys the seat it touches.** Read the block under "Run note — checks 1, 3,
+8–12" before reaching for them, and take the second-account route instead.
 
 ### Side finding — orphaned Mux live streams
 
