@@ -184,6 +184,21 @@ fails at verify time, not at boot.
 
 ## Known gaps — do not mistake these for bugs
 
+- 🔴 **LiveKit is on a free year of Scale, and the free year is a billing cliff.** The Startup
+  Program was redeemed in mid-December 2026: $17,000 of credits across LiveKit Cloud and
+  Inference, and the $500/mo plan fee waived for twelve months. 🔴 **This removed the only hard
+  protection the account had.** On the free Build tier, exceeding the allowance failed closed
+  with a 429 and no charge was possible; Scale makes every limit a soft threshold, and
+  LiveKit's own approval email says the card on file "keeps your agents running if you exceed
+  your credits." **The risk is a date, not a volume.** One debate is about $0.68 of recording
+  at Scale rates, and even an egress wedged 24/7 for a year lands under the credit pool — but
+  twelve months after redemption the credits expire and the plan renews at **$500/mo plus
+  metered usage** unless somebody cancels. **Cancel by ~2027-11-12**, a month before the
+  earliest possible cliff of ~2027-12-11. ⚠ **The exact redemption date is unconfirmed** —
+  read it off the LiveKit billing page and pin it here, in `.planning/STATE.md`, and on the
+  tracking issue. Do not let the promo code into this repo or any commit. Two questions still
+  open with LiveKit: whether the subscription auto-renews at $500, and whether a spend cap can
+  be set at all.
 - ✅ **The live Mux pipeline is verified** (2026-11-17). LiveKit egress → RTMP → Mux → HLS
   works end to end: Mux reported `active`, and `stream.mux.com/<playback_id>.m3u8` served four
   renditions up to 720p. The free plan was never the blocker — this note previously claimed it
