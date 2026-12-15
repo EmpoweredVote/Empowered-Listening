@@ -183,10 +183,30 @@ describe('advanceSlot', () => {
     expect(advanceSlot(input({ segments: nc })).action?.busyLabel).toBe('Ending…');
   });
 
-  it('offers both debaters an end during cross-examination', () => {
+  /**
+   * 🔴 This used to assert that *both* debaters were offered the end. The
+   * cross-examination belongs to the side asking the questions
+   * (*Chris, 2026-12-14*), and the witness's control must be **absent**, not
+   * present and refusing — so the assertion is on `action` being null, which
+   * is what stops `AdvanceSlot` rendering a button at all.
+   */
+  it('offers the end of the first cross-examination to Negative alone', () => {
     const segments = segs({ 1: 'completed', 2: 'active' });
-    expect(advanceSlot(input({ ...asAff, segments })).action?.kind).toBe('end');
     expect(advanceSlot(input({ ...asNeg, segments })).action?.kind).toBe('end');
+    expect(advanceSlot(input({ ...asAff, segments })).action).toBeNull();
+  });
+
+  it('offers the end of the second cross-examination to Affirmative alone', () => {
+    const segments = segs({ 1: 'completed', 2: 'completed', 3: 'completed', 4: 'active' });
+    expect(advanceSlot(input({ ...asAff, segments })).action?.kind).toBe('end');
+    expect(advanceSlot(input({ ...asNeg, segments })).action).toBeNull();
+  });
+
+  it('still offers the moderator the end of either cross-examination', () => {
+    const cx1 = segs({ 1: 'completed', 2: 'active' });
+    const cx2 = segs({ 1: 'completed', 2: 'completed', 3: 'completed', 4: 'active' });
+    expect(advanceSlot(input({ segments: cx1 })).action?.kind).toBe('end');
+    expect(advanceSlot(input({ segments: cx2 })).action?.kind).toBe('end');
   });
   it('offers nothing to the seat that does not hold the floor', () => {
     // One account holds both debating seats; the floor belongs to neither.

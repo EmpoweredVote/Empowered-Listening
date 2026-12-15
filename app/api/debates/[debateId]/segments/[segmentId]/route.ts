@@ -53,8 +53,13 @@ async function mayEndSegment(
   const pool = getPool();
 
   const [segmentResult, seatResult] = await Promise.all([
-    pool.query<{ speaker_id: string | null; status: string }>(
-      `SELECT speaker_id, status FROM listening.debate_segments
+    // 🔴 `segment_type` is read for the cross-examination rule: a CX carries
+    // no `speaker_id`, and the type is what says which side is asking the
+    // questions and may therefore end it. Without it every CX would refuse
+    // both debaters here and 403 in front of a function that would have
+    // allowed the questioner.
+    pool.query<{ speaker_id: string | null; status: string; segment_type: string }>(
+      `SELECT speaker_id, status, segment_type FROM listening.debate_segments
         WHERE id = $1 AND debate_id = $2`,
       [segmentId, debateId],
     ),

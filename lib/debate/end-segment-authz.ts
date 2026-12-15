@@ -21,9 +21,25 @@
  * - The moderator may end any segment. That is the clause the SQL has always
  *   had, and widening the rule must not narrow it.
  * - The speaker the segment belongs to may end their own.
- * - A cross-examination segment carries `speaker_id = NULL` — the floor is
- *   shared — so during CX either debating seat may call it done.
+ * - A cross-examination belongs to the side **asking the questions**: the
+ *   first CX ends on Negative's word, the second on Affirmative's.
  * - Nobody else: an observer, a stranger, an anonymous visitor.
+ *
+ * 🔴 **That third clause was wider until 2026-12-14 and the narrowing is the
+ * point.** A CX carries `speaker_id = NULL` because the floor is shared, and
+ * the rule read that null as "either debater may call it done". The floor is
+ * shared; the questioning is not. Ending a cross-examination is a decision
+ * only the questioner can make — they are the one who knows whether they have
+ * another question — and in the sitting on 2026-12-14 that meant the witness
+ * could end their own cross-examination, which is the one person who must not
+ * (*Chris*). The moderator keeps both.
+ *
+ * So the rule is keyed on `segment_type` through `cxQuestionerRole`, not on
+ * `speaker_id IS NULL`. One consequence, deliberate: a *non*-CX segment whose
+ * `speaker_id` is somehow null no longer falls to both debaters. That is a
+ * broken debate rather than a shared floor, and the moderator can still clear
+ * it. Narrower, which is the safe direction — and the SQL is narrowed in the
+ * same commit, so the mirror still matches the gate.
  *
  * 🔴 **The seat match is on `debate_speakers.id`, not `user_id`.** A segment's
  * `speaker_id` points at a *seat*, and one account can hold two seats in the
@@ -52,11 +68,20 @@
  * `lib/debate/mic-rules.ts` and `lib/debate/teardown-rules.ts`.
  */
 
+import { cxQuestionerRole } from './segments';
+
 /** The segment under consideration, or `null` when none is running. */
 export interface EndSegmentSegment {
   /** The `debate_speakers` row that holds the floor; `null` during a CX. */
   speaker_id: string | null;
   status: string;
+  /**
+   * Which of the seven it is. Read for one thing only: a cross-examination
+   * has no owning seat, and this says which side is asking the questions.
+   * A plain string, because it comes from a `text` column and a value this
+   * build has never heard of must read as "not a CX" rather than fail.
+   */
+  segment_type: string;
 }
 
 /** One seat in the debate. `id` is the `debate_speakers` row id. */
@@ -74,9 +99,6 @@ export interface CanEndSegmentInput {
   userId: string | null;
 }
 
-/** The two seats that argue. A CX belongs to both of them at once. */
-const DEBATING_ROLES = new Set(['affirmative', 'negative']);
-
 export function canEndSegment({ segment, speakers, userId }: CanEndSegmentInput): boolean {
   // An anonymous caller holds no seat, and must not be matched against an
   // unclaimed one. Refused before anything is compared.
@@ -93,9 +115,11 @@ export function canEndSegment({ segment, speakers, userId }: CanEndSegmentInput)
   // The moderator may end any segment — the clause the SQL has always carried.
   if (mySeats.some((seat) => seat.role === 'moderator')) return true;
 
-  // A CX has no single owner: either debater may call it done.
-  if (segment.speaker_id === null) {
-    return mySeats.some((seat) => DEBATING_ROLES.has(seat.role));
+  // A CX has no owning seat. It belongs to the side asking the questions, and
+  // to nobody else on either side of the floor.
+  const questioner = cxQuestionerRole(segment.segment_type);
+  if (questioner) {
+    return mySeats.some((seat) => seat.role === questioner);
   }
 
   // Otherwise: the caller must hold the seat the segment belongs to, matched
