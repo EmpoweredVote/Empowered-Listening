@@ -91,7 +91,10 @@ describe('splitForLanding', () => {
       debate({ id: 'later', scheduled_start: '2026-12-20T18:00:00.000Z' }),
       debate({ id: 'soon', scheduled_start: '2026-12-11T18:00:00.000Z' }),
       debate({ id: 'now', status: 'live', scheduled_start: '2026-12-15T18:00:00.000Z' }),
-    ]);
+      // An explicit clock, before all three: this test is about the ordering,
+      // and without one the default `new Date()` would age `soon` out and
+      // quietly turn it into a staleness test.
+    ], new Date('2026-12-11T17:00:00.000Z'));
 
     expect(current.map((d) => d.id)).toEqual(['now', 'soon', 'later']);
   });
@@ -110,7 +113,9 @@ describe('splitForLanding', () => {
       debate({ id: 'a', status: 'live' }),
       debate({ id: 'b', status: 'scheduled' }),
       debate({ id: 'c', status: 'completed' }),
-    ]);
+      // Clock pinned before the fixtures' default start, for the same reason
+      // as above: the subject here is the partition, not the staleness window.
+    ], new Date('2026-12-10T17:00:00.000Z'));
 
     expect(current.map((d) => d.id)).toEqual(['a', 'b']);
     expect(recorded.map((d) => d.id)).toEqual(['c']);
@@ -118,5 +123,40 @@ describe('splitForLanding', () => {
 
   it('returns empty sections for an empty list, rather than inventing a row', () => {
     expect(splitForLanding([])).toEqual({ current: [], recorded: [] });
+  });
+
+  it('drops a scheduled debate whose start time is long past', () => {
+    // 🔴 A debate that was scheduled and never started stayed "upcoming" for
+    // ever, because this filter asked only for the status and never looked at
+    // the clock. Found 2026-12-14 on `2bb15ca5` — "Protected Bike Lanes",
+    // scheduled for the 10th, never started, still advertising itself on the
+    // public landing page four days later.
+    const now = new Date('2026-12-14T22:00:00.000Z');
+
+    const { current } = splitForLanding(
+      [
+        debate({ id: 'stale', scheduled_start: '2026-12-10T21:44:00.000Z' }),
+        debate({ id: 'soon', scheduled_start: '2026-12-14T23:00:00.000Z' }),
+      ],
+      now,
+    );
+
+    expect(current.map((d) => d.id)).toEqual(['soon']);
+  });
+
+  it('keeps a scheduled debate that is merely running late', () => {
+    // Pins the window rather than driving it: this passed before the filter
+    // existed. It is here because the failure it guards against is silent —
+    // tighten STALE_SCHEDULED_MS and a debate the audience is waiting for
+    // disappears from the page while the moderator is still setting up. The
+    // 2026-12-14 sitting started twenty-five minutes after its scheduled time.
+    const now = new Date('2026-12-14T22:30:00.000Z');
+
+    const { current } = splitForLanding(
+      [debate({ id: 'late', scheduled_start: '2026-12-14T21:40:00.000Z' })],
+      now,
+    );
+
+    expect(current.map((d) => d.id)).toEqual(['late']);
   });
 });
