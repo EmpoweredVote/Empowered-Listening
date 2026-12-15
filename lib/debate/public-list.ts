@@ -74,12 +74,42 @@ export async function listPublicDebates(): Promise<PublicDebate[]> {
  * Live first, then the soonest upcoming; replays newest first. Pure, so the
  * ordering is tested without a database.
  */
-export function splitForLanding(debates: readonly PublicDebate[]): {
+/**
+ * How far past its start time a `scheduled` debate may be and still count as
+ * upcoming.
+ *
+ * 🔴 Generous on purpose. A sitting routinely starts well after the time on
+ * the invitation — the 2026-12-14 debate was scheduled for 21:40 and its first
+ * segment began at 22:05, twenty-five minutes late — and a debate that is
+ * merely running behind must not vanish from the page the audience is
+ * watching. Three hours clears a late start, the thirty-two minutes of
+ * speaking, and every overrun the bonus pool allows, while a debate that was
+ * never started stops advertising itself the same evening rather than for ever.
+ *
+ * This is a display rule and nothing else: the row keeps its `scheduled`
+ * status, and the moderator's own pages are unaffected.
+ */
+export const STALE_SCHEDULED_MS = 3 * 60 * 60_000;
+
+export function splitForLanding(
+  debates: readonly PublicDebate[],
+  now: Date = new Date(),
+): {
   current: PublicDebate[];
   recorded: PublicDebate[];
 } {
+  const staleBefore = now.getTime() - STALE_SCHEDULED_MS;
+
   const current = debates
-    .filter((d) => d.status === 'live' || d.status === 'scheduled')
+    // 🔴 `live` is never aged out here. A debate that is actually running is
+    // the abandon watcher's and the idle clock's business, and they end it
+    // server-side; dropping it from the list would only hide it from the
+    // audience while it carried on.
+    .filter((d) => {
+      if (d.status === 'live') return true;
+      if (d.status !== 'scheduled') return false;
+      return new Date(d.scheduled_start).getTime() >= staleBefore;
+    })
     .sort((a, b) => {
       if (a.status !== b.status) return a.status === 'live' ? -1 : 1;
       // Soonest first: what is about to happen matters more than what is far off.
