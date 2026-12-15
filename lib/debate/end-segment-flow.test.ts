@@ -86,9 +86,19 @@ const SEGMENT_ROW = { id: SEGMENT, status: 'completed', sequence_order: 2 };
  * the mics and the notify and nothing else. What the gap does with the other
  * two settings is the business of the two describes below.
  */
-function answerQueries(debateStatus: string, opts: { room?: string | null } = {}) {
+function answerQueries(
+  debateStatus: string,
+  opts: { room?: string | null; segmentActive?: boolean } = {},
+) {
   const room = opts.room === undefined ? ROOM : opts.room;
   query.mockImplementation(async (sql: string) => {
+    // 🔴 Matched before the `debate_segments` branch below, and on
+    // `segment_active` rather than on the table: this query reads the debates
+    // row *and* an EXISTS over `listening.debate_segments`, so a matcher
+    // keyed on the table name would catch it and feed it the gap's row shape.
+    if (/segment_active/.test(sql)) {
+      return { rows: [{ status: debateStatus, segment_active: opts.segmentActive ?? false }] };
+    }
     if (/between_segments/.test(sql)) {
       return { rows: [{ status: debateStatus, between_segments: 'moderator', livekit_room_name: room }] };
     }
@@ -126,6 +136,28 @@ beforeEach(() => {
 });
 
 describe('performSegmentEnd', () => {
+  it('leaves the mics alone when another segment is already active', async () => {
+    // 🔴 The 2026-12-14 sitting. The expiry timer ended CX1 and started the
+    // Negative Constructive, granting the negative their microphone; the
+    // moderator's End press for the *same* CX1 arrived 800ms later, found the
+    // segment already `completed`, and `end_segment` returned without
+    // charging anything — correctly. What was not correct is what happened
+    // next: this function went on to revoke both debating mics, stripping the
+    // grant the new segment had just been given. The negative argued into a
+    // dead microphone for the whole 7m45s of their constructive, and the
+    // transcript for that segment is empty.
+    //
+    // `revokeSpeakerMics` states its own premise — "after a segment ends no
+    // segment is active, so neither speaker should hold a live microphone."
+    // When a segment *is* active that premise is false, and the revoke is
+    // somebody else's mic.
+    answerQueries('live', { segmentActive: true });
+
+    await performSegmentEnd({ debateId: DEBATE, segmentId: SEGMENT, callerUserId: MODERATOR });
+
+    expect(setMicPermission).not.toHaveBeenCalled();
+  });
+
   it('releases the media once the last segment has completed the debate', async () => {
     // end_segment flips the debate to 'completed' when the segment it just
     // ended was the last one. That is the moment the egress, the Mux stream

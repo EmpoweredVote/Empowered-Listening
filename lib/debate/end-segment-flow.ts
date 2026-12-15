@@ -48,8 +48,22 @@ export async function performSegmentEnd(args: {
   // end_segment flips the debate to 'completed' when this was the last
   // segment. That is the only case where the debate's media should be
   // released — a debate between segments is still running.
-  const { rows: statusRows } = await pool.query<{ status: string }>(
-    `SELECT status FROM listening.debates WHERE id = $1`,
+  // Two things, in one read, because they are asked at the same instant and a
+  // second round trip would only widen the window between them.
+  //
+  // 🔴 `segment_active` is what makes a repeat run safe. `end_segment` is
+  // already idempotent — it returns the prior row untouched when the segment
+  // is `completed` — but it returns the *same shape* either way, so nothing
+  // here could tell a real end from a no-op, and the side effects below ran
+  // again regardless.
+  const { rows: statusRows } = await pool.query<{ status: string; segment_active: boolean }>(
+    `SELECT d.status,
+            EXISTS (
+              SELECT 1 FROM listening.debate_segments s
+               WHERE s.debate_id = d.id AND s.status = 'active'
+            ) AS segment_active
+       FROM listening.debates d
+      WHERE d.id = $1`,
     [debateId],
   );
 
@@ -61,7 +75,27 @@ export async function performSegmentEnd(args: {
     await teardownDebateMedia(debateId);
   }
 
-  await revokeSpeakerMics(debateId);
+  // 🔴 **Only when nothing is running.** `revokeSpeakerMics` is debate-wide and
+  // unconditional — it silences both debating seats, not the ended segment's
+  // speaker — and its own premise is that "after a segment ends no segment is
+  // active". When one *is* active that premise is false and the microphone it
+  // would take down belongs to whoever is speaking now.
+  //
+  // That is not hypothetical. On 2026-12-14 the expiry timer ended CX1 and
+  // started the Negative Constructive while the moderator's End press for the
+  // same CX1 was in flight; the press arrived ~800ms later, `end_segment`
+  // returned the already-completed row, and this line stripped the grant the
+  // new segment had just been given. The negative spoke for 7m45s into a dead
+  // mic and that segment's transcript is empty. The press returned 200, not
+  // 409, because ending an already-ended segment is legitimate.
+  //
+  // Same shape as the `WHERE ... AND status IN (...)` guards on the debates
+  // row, for the same reason: this is a destructive write with no guard, and
+  // the pool bypasses RLS. It differs only in being a LiveKit side effect
+  // rather than SQL, which is exactly why the existing guards did not cover it.
+  if (!statusRows[0]?.segment_active) {
+    await revokeSpeakerMics(debateId);
+  }
 
   // Sent last, once the segment is closed, the media is released and the mics
   // are down: clients answer this by re-reading the snapshot, and if it
