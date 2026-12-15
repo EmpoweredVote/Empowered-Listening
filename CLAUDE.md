@@ -108,6 +108,16 @@ name the host anywhere else.
 (32 min), plus `LD_PREP_TIME_SECONDS` of 4 minutes. Do not re-derive the schedule anywhere else;
 display names are looked up from `LD_SEGMENTS`, not stored per row.
 
+🔴 **A cross-examination ends on the questioner's word.** The first CX is Negative's to end
+early, the second is Affirmative's, and the moderator may end either; the witness's control is
+**absent**, not present and refusing. The rule is keyed on `segment_type` through
+`cxQuestionerRole` (`lib/debate/segments.ts`), **never on `speaker_id IS NULL`** — that is what
+it used to key on, and reading the shared floor as "either debater" let the witness cut their
+own cross-examination short (found in the sitting of 2026-12-14). The gate is
+`listening.end_segment` (migration `20261215015042`); `lib/debate/end-segment-authz.ts` is the
+rendering copy and `app/api/debates/[debateId]/segments/[segmentId]/route.ts` the early refusal.
+All three change together, and if they disagree the SQL wins.
+
 **The gap between segments is a per-debate setting**, `listening.debates.between_segments`,
 typed as `BetweenSegments` in the same module. `none` — the server starts the next segment the
 moment one ends (`advanceToNextSegment`, `lib/debate/end-segment-flow.ts`). `moderator` — the gap

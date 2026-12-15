@@ -6,7 +6,16 @@ const SPEAKERS = [
   { id: 's-neg', user_id: 'u-neg', role: 'negative' },
   { id: 's-mod', user_id: 'u-mod', role: 'moderator' },
 ];
-const active = { speaker_id: 's-aff', status: 'active' };
+const active = {
+  speaker_id: 's-aff',
+  status: 'active',
+  segment_type: 'affirmative_constructive',
+};
+
+/** The first CX: Negative questions Affirmative, so Negative holds the end. */
+const cx1 = { speaker_id: null, status: 'active', segment_type: 'cross_examination_by_neg' };
+/** The second: Affirmative questions Negative. */
+const cx2 = { speaker_id: null, status: 'active', segment_type: 'cross_examination_by_aff' };
 
 describe('canEndSegment', () => {
   it('lets the moderator end any segment', () => {
@@ -21,11 +30,50 @@ describe('canEndSegment', () => {
     expect(canEndSegment({ segment: active, speakers: SPEAKERS, userId: 'u-neg' })).toBe(false);
   });
 
-  /** CX carries no speaker_id, and either side may call it done. */
-  it('lets either debater end a cross-examination', () => {
-    const cx = { speaker_id: null, status: 'active' };
-    expect(canEndSegment({ segment: cx, speakers: SPEAKERS, userId: 'u-neg' })).toBe(true);
-    expect(canEndSegment({ segment: cx, speakers: SPEAKERS, userId: 'u-aff' })).toBe(true);
+  /**
+   * 🔴 A CX carries no `speaker_id`, which used to mean *either* debater could
+   * end it. It no longer does (*Chris, 2026-12-14*). The floor is shared but
+   * the questioning is not: the side asking the questions decides when it has
+   * no more, and the side answering must not be able to cut the questioner
+   * off. The witness does not end the cross-examination.
+   */
+  it('lets the questioner end the first cross-examination', () => {
+    expect(canEndSegment({ segment: cx1, speakers: SPEAKERS, userId: 'u-neg' })).toBe(true);
+  });
+
+  it('does not let the witness end the first cross-examination', () => {
+    expect(canEndSegment({ segment: cx1, speakers: SPEAKERS, userId: 'u-aff' })).toBe(false);
+  });
+
+  it('lets the questioner end the second cross-examination', () => {
+    expect(canEndSegment({ segment: cx2, speakers: SPEAKERS, userId: 'u-aff' })).toBe(true);
+  });
+
+  it('does not let the witness end the second cross-examination', () => {
+    expect(canEndSegment({ segment: cx2, speakers: SPEAKERS, userId: 'u-neg' })).toBe(false);
+  });
+
+  it('still lets the moderator end either cross-examination', () => {
+    expect(canEndSegment({ segment: cx1, speakers: SPEAKERS, userId: 'u-mod' })).toBe(true);
+    expect(canEndSegment({ segment: cx2, speakers: SPEAKERS, userId: 'u-mod' })).toBe(true);
+  });
+
+  /**
+   * 🔴 The rule is keyed on the segment *type*, not on `speaker_id IS NULL`.
+   * A non-CX segment whose seat is somehow unowned is a broken debate, not a
+   * shared floor, and the old null test handed it to both debaters. Now only
+   * the moderator can clear it — narrower, which is the safe direction, and
+   * the SQL is narrowed in the same commit so the two still agree.
+   */
+  it('gives an ownerless non-CX segment to nobody but the moderator', () => {
+    const orphan = {
+      speaker_id: null,
+      status: 'active',
+      segment_type: 'negative_constructive',
+    };
+    expect(canEndSegment({ segment: orphan, speakers: SPEAKERS, userId: 'u-neg' })).toBe(false);
+    expect(canEndSegment({ segment: orphan, speakers: SPEAKERS, userId: 'u-aff' })).toBe(false);
+    expect(canEndSegment({ segment: orphan, speakers: SPEAKERS, userId: 'u-mod' })).toBe(true);
   });
 
   it('does not let an observer end anything', () => {
@@ -38,7 +86,7 @@ describe('canEndSegment', () => {
 
   /** Review Focus 5. Nothing is endable on a finished debate. */
   it('refuses a segment that is not active', () => {
-    expect(canEndSegment({ segment: { speaker_id: 's-aff', status: 'completed' }, speakers: SPEAKERS, userId: 'u-mod' })).toBe(false);
+    expect(canEndSegment({ segment: { ...active, status: 'completed' }, speakers: SPEAKERS, userId: 'u-mod' })).toBe(false);
     expect(canEndSegment({ segment: null, speakers: SPEAKERS, userId: 'u-mod' })).toBe(false);
   });
 
@@ -54,14 +102,14 @@ describe('canEndSegment', () => {
     ];
     expect(
       canEndSegment({
-        segment: { speaker_id: 's-aff', status: 'active' },
+        segment: { ...active, speaker_id: 's-aff' },
         speakers: twoSeats,
         userId: 'u-both',
       }),
     ).toBe(true);
     expect(
       canEndSegment({
-        segment: { speaker_id: 's-other', status: 'active' },
+        segment: { ...active, speaker_id: 's-other' },
         speakers: twoSeats,
         userId: 'u-both',
       }),

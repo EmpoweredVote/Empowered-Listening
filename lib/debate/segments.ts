@@ -99,6 +99,36 @@ export const LD_PREP_TIME_SECONDS = 4 * 60;
 
 export const LD_BONUS_TIME_SECONDS = 60;
 
+/**
+ * The side that asks the questions in a cross-examination; `null` for every
+ * segment that is not one.
+ *
+ * 🔴 **This is who may end a CX early**, and it lives here because
+ * `lib/debate/segments.ts` is canonical and nothing should re-derive the
+ * schedule (CLAUDE.md). `listening.end_segment` carries the same two-row
+ * mapping in SQL, which is the gate that binds; this is the rendering and
+ * early-refusal copy of it. If the two disagree, the SQL wins.
+ *
+ * It reads off the segment type rather than off `speaker_id IS NULL`, which
+ * is what the rule used to key on. A CX has no `speaker_id` because the floor
+ * is shared — but the *questioning* is not shared, and the witness must not be
+ * able to cut the questioner off mid-question (*Chris, 2026-12-14*).
+ *
+ * It takes a plain string, not `LDSegmentType`, because its callers read a
+ * `text` column out of the database and a row from an older or newer schedule
+ * must answer `null` rather than fail to compile.
+ */
+export function cxQuestionerRole(segmentType: string): 'affirmative' | 'negative' | null {
+  switch (segmentType) {
+    case 'cross_examination_by_neg':
+      return 'negative';
+    case 'cross_examination_by_aff':
+      return 'affirmative';
+    default:
+      return null;
+  }
+}
+
 export function getSegmentBySequence(sequenceOrder: number): LDSegment {
   const s = LD_SEGMENTS[sequenceOrder - 1];
   if (!s || s.sequenceOrder !== sequenceOrder) {

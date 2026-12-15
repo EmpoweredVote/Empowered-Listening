@@ -254,6 +254,9 @@ const MOD_USER = '9d2b1f44-0000-4000-8000-0000000000d3';
 function poolRespondsForEnd({
   speakerId = SEAT_AFF as string | null,
   status = 'active',
+  // 🔴 Read by the cross-examination rule: a CX has no `speaker_id`, and the
+  // type is what says which side is asking the questions and may end it.
+  segmentType = 'affirmative_constructive',
 } = {}) {
   query.mockImplementation(async (sql: string) => {
     if (/FROM\s+listening\.debate_speakers\b/i.test(sql)) {
@@ -267,7 +270,7 @@ function poolRespondsForEnd({
       };
     }
     if (/SELECT\s+speaker_id,\s*status/i.test(sql)) {
-      return { rows: [{ speaker_id: speakerId, status }], rowCount: 1 };
+      return { rows: [{ speaker_id: speakerId, status, segment_type: segmentType }], rowCount: 1 };
     }
     if (/FROM\s+listening\.debate_segments\b/i.test(sql)) {
       return { rows: [{ allocated_seconds: 360, debate_status: debateStatus }], rowCount: 1 };
@@ -306,9 +309,36 @@ describe('POST segments — who may end one (#136)', () => {
     expect(performSegmentEnd).not.toHaveBeenCalled();
   });
 
-  it('lets either debater end a cross-examination, which has no speaker', async () => {
+  /**
+   * 🔴 This caller holds the **affirmative** seat, so the second CX is theirs
+   * to end and the first is not. Until 2026-12-14 a CX's null `speaker_id`
+   * authorised both debaters here, which let the witness cut their own
+   * cross-examination short (*Chris*).
+   */
+  it('lets the questioner end a cross-examination, which has no speaker', async () => {
     hasModeratorRole.mockResolvedValue(false);
-    poolRespondsForEnd({ speakerId: null });
+    poolRespondsForEnd({ speakerId: null, segmentType: 'cross_examination_by_aff' });
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(200);
+    expect(performSegmentEnd).toHaveBeenCalled();
+  });
+
+  it('refuses the witness of a cross-examination with 403, not 500', async () => {
+    hasModeratorRole.mockResolvedValue(false);
+    poolRespondsForEnd({ speakerId: null, segmentType: 'cross_examination_by_neg' });
+
+    const res = await POST(request('end'), ctx());
+
+    expect(res.status).toBe(403);
+    await expect(res.json()).resolves.toEqual({ error: 'Not authorized to end this segment' });
+    expect(performSegmentEnd).not.toHaveBeenCalled();
+  });
+
+  it('still lets the moderator end a cross-examination they are not questioning', async () => {
+    hasModeratorRole.mockResolvedValue(true);
+    poolRespondsForEnd({ speakerId: null, segmentType: 'cross_examination_by_neg' });
 
     const res = await POST(request('end'), ctx());
 
