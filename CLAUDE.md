@@ -254,6 +254,16 @@ fails at verify time, not at boot.
   silently stops the idle clock as well, i.e. the half that has twice cost a month's media budget.
   Turn off the narrower one. Neither switch gates the boot-time clear of stale deadlines, which
   runs unconditionally. Registered in ev-infra with `sync: false` (verified 2026-12-11).
+- ✅ **A debate that was scheduled and never run is given up on after a day**
+  (`lib/debate/stale-scheduled-watch.ts`, hourly, plus one pass at boot). It goes through
+  `endDebate(id, 'cancelled')` — there is one ending, and a never-started debate is the case
+  where writing a second one looks harmless, because it holds no egress, no Mux stream and no
+  worker for as long as that stays true. `STALE_SCHEDULED_SWEEP` is its switch, the usual three
+  states; it needs nothing but the database, so an undeployed checkout would cancel real
+  debates. 🔴 **Its day is not the landing page's three hours**, and the two must not be
+  collapsed: `splitForLanding` stops *advertising* a debate nobody started, which is reversible
+  and costs a late moderator nothing, while this ends the row. Cancelling at three hours would
+  take a sitting away from people who are merely running late.
 - ✅ **The bonus pool actually depletes.** `debate_speakers.bonus_time_seconds` is the
   pool; `listening.end_segment` charges a segment's overrun against it under a row
   lock, and `repeat_segment` hands the charge back when a take is discarded. Before

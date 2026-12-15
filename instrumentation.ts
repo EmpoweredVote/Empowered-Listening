@@ -72,5 +72,31 @@ export async function register() {
     } catch (err) {
       console.error('[egress-sweep] failed to start:', err);
     }
+
+    // Gives up on a debate that was scheduled and never run. Unlike the two
+    // above it guards neither the bill nor a live sitting — it guards the
+    // record, and the landing page, from a debate that has been about to
+    // start for four days. One pass immediately, because the hourly timer
+    // would otherwise leave an hour of exactly the state it exists to clear
+    // after every deploy, and a deploy is when somebody is most likely to be
+    // looking. See lib/debate/stale-scheduled-watch.ts.
+    try {
+      const {
+        startStaleScheduledSweep,
+        sweepStaleScheduled,
+        shouldRunStaleScheduledSweep,
+        STALE_SCHEDULED_POLL_MS,
+      } = await import('./lib/debate/stale-scheduled-watch');
+      if (shouldRunStaleScheduledSweep()) {
+        const first = await sweepStaleScheduled();
+        startStaleScheduledSweep();
+        console.log(
+          `[stale-scheduled] started — sweeping every ${STALE_SCHEDULED_POLL_MS / 60_000}m; ` +
+          `first pass cancelled ${first.cancelled.length} of ${first.checked}`,
+        );
+      }
+    } catch (err) {
+      console.error('[stale-scheduled] failed to start:', err);
+    }
   }
 }
