@@ -349,6 +349,14 @@ fails at verify time, not at boot.
   segments and never mid-speech, so it stops no running clock; what ends it is
   `end_prep`, `start_segment` (`I'm ready`), `repeat_segment` and `endDebate`,
   and all four charge through it.
+  🔴 **The moderator can pause a prep** (`pause_prep` / `resume_prep`, #163),
+  and the pause is charged to nobody. A paused prep is still a prep — the row
+  stays `upcoming` with `prep_started_at` set — so all four of those paths
+  still find it; `charge_prep` measures to `COALESCE(prep_paused_at, NOW())`,
+  which is why none of them needed changing. Resume shifts `prep_started_at`
+  and the force-end floor forward by the pause and re-arms the force-end timer;
+  pause cancels it. A client clock reads elapsed prep through `prepElapsedMs`
+  (`lib/debate/prep-charge.ts`), never `now - prep_started_at`.
 - ✅ **`/moderator/*` is gated in the layout — not in middleware, and it cannot be.** This app
   holds its JWT in page memory and sends it as a bearer header, and the sign-in cookie belongs
   to the accounts API's domain, so `middleware.ts`, which sees only this app's cookies and

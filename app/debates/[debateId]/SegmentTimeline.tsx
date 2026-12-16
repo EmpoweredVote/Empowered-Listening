@@ -5,7 +5,7 @@ import { useDebateStore } from '@/store/debateStore';
 import { useShallow } from 'zustand/react/shallow';
 import { LD_SEGMENTS, getSegmentBySequence, type LDSegmentType } from '@/lib/debate/segments';
 import { serverNow } from '@/lib/debate/clock';
-import { prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
+import { prepElapsedMs, prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
 
 // Map segment type to abbreviation from the canonical LD_SEGMENTS list
 const SEGMENT_ABBREV: Record<LDSegmentType, string> = Object.fromEntries(
@@ -83,7 +83,9 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
     // observer reads the number the debater is reading — the prep pool down to
     // zero, then the bonus pool, which is the point at which the debater's
     // clock goes red. Chris's call, 2026-12-03.
-    const elapsedS = Math.max(0, (now - new Date(prepSegment.prep_started_at as string).getTime()) / 1000);
+    // Frozen while the moderator has the prep paused (#163), exactly as the
+    // debater's own clock is.
+    const elapsedS = prepElapsedMs(prepSegment, now) / 1000;
     const standing = prepStanding(elapsedS, owner?.prep_time_seconds ?? 0, owner?.bonus_time_seconds ?? 0);
     // 🔴 **Floored, like every other clock on every other surface.** This
     // ceiled once, which put it a whole second ahead of the cockpit at the
@@ -98,7 +100,10 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
     // on the word rather than on `prepStanding`.
     const pool =
       owner && prepPoolNamed(standing, owner.bonus_time_seconds) === 'bonus' ? 'bonus' : 'prep';
-    prepNote = `${who} is using ${pool} time · ${Math.floor(leftS / 60)}:${String(leftS % 60).padStart(2, '0')} left`;
+    const clock = `${Math.floor(leftS / 60)}:${String(leftS % 60).padStart(2, '0')} left`;
+    prepNote = prepSegment.prep_paused_at
+      ? `${who}'s ${pool} time is paused · ${clock}`
+      : `${who} is using ${pool} time · ${clock}`;
   }
 
   // Determine active speaker display name

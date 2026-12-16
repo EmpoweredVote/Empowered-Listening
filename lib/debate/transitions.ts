@@ -9,6 +9,12 @@ export interface SegmentRow {
   end_time: string | null; prep_time_end_time: string | null;
   /** Non-null exactly while a prep is running for this segment. See `startPrep`. */
   prep_started_at: string | null;
+  /**
+   * Non-null while the moderator has the prep on this segment paused. Only
+   * meaningful while `prep_started_at` is set: a paused prep is still a prep.
+   * See `pausePrep`.
+   */
+  prep_paused_at: string | null;
   prep_pool_seconds_used: number;
   prep_bonus_seconds_used: number;
   /**
@@ -151,6 +157,50 @@ export async function resumeSegment(args: {
     [args.debateId, args.segmentId, args.moderatorUserId],
   );
   if (rows.length === 0) throw new Error('resume_segment returned no rows');
+  return rows[0];
+}
+
+/**
+ * Stop the prep clock running between segments, for an interruption (#163).
+ *
+ * The prep twin of `pauseSegment`, and kept separate from it on purpose so
+ * segment pause stays exactly what it was. **The pause costs nobody**:
+ * `listening.pause_prep` stamps `prep_paused_at` and charges nothing, and
+ * `listening.charge_prep` — the one place either pool is debited — measures a
+ * prep only up to that stamp, so whichever path later ends the prep (Start,
+ * `I'm ready`, a retake, the debate ending) bills the thinking before the
+ * pause and none of the pause itself.
+ *
+ * The row stays `upcoming` with `prep_started_at` set: a paused prep is still
+ * a prep to every reader that asks. Moderator-only, enforced in the SQL. The
+ * caller must cancel the prep force-end timer, because a paused prep has no
+ * deadline.
+ */
+export async function pausePrep(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.pause_prep($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('pause_prep returned no rows');
+  return rows[0];
+}
+
+/**
+ * Restart a paused prep. The RPC shifts `prep_started_at` and the force-end
+ * floor (`prep_time_end_time`) forward by the length of the pause, so the
+ * caller must re-arm the prep force-end timer — every path that moves a
+ * deadline re-arms it.
+ */
+export async function resumePrep(args: {
+  debateId: string; segmentId: string; moderatorUserId: string;
+}): Promise<SegmentRow> {
+  const { rows } = await pool.query<SegmentRow>(
+    `SELECT * FROM listening.resume_prep($1, $2, $3)`,
+    [args.debateId, args.segmentId, args.moderatorUserId],
+  );
+  if (rows.length === 0) throw new Error('resume_prep returned no rows');
   return rows[0];
 }
 

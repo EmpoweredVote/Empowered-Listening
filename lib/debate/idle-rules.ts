@@ -27,7 +27,9 @@ import { LD_PREP_TIME_SECONDS } from './segments';
 /**
  * "A clock is genuinely running" for the debate aliased `d`: an unpaused active
  * segment still inside twice its allotment (a segment left 'active' for hours
- * past that is not being run, Review Focus 4), or a prep under way. Same
+ * past that is not being run, Review Focus 4), or an unpaused prep under way.
+ * A paused prep is quiet, exactly as a paused segment is (#163): the room is
+ * asked whether anyone is still there, and answering keeps it. Same
  * spelling as rescheduleActiveSegments and reschedulePendingPreps in
  * expiry-registry.ts.
  *
@@ -58,6 +60,7 @@ export const CLOCK_RUNNING_SQL = `
                      OR
                      (s.status = 'upcoming'
                       AND s.prep_started_at IS NOT NULL
+                      AND s.prep_paused_at IS NULL
                       AND now() < s.prep_started_at + ${LD_PREP_TIME_SECONDS * 2} * interval '1 second')
                    )
               `;

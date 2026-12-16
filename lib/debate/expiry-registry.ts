@@ -332,9 +332,10 @@ export async function schedulePrepForceEnd(debateId: string, segmentId: string):
   const { rows } = await pool.query<{
     status: string;
     prep_started_at: string | null;
+    prep_paused_at: string | null;
     prep_time_end_time: string | null;
   }>(
-    `SELECT status, prep_started_at, prep_time_end_time
+    `SELECT status, prep_started_at, prep_paused_at, prep_time_end_time
        FROM listening.debate_segments
       WHERE id = $1 AND debate_id = $2`,
     [segmentId, debateId],
@@ -343,6 +344,9 @@ export async function schedulePrepForceEnd(debateId: string, segmentId: string):
 
   const row = rows[0];
   if (row.status !== 'upcoming' || !row.prep_started_at) return;
+  // 🔴 A paused prep has no deadline (#163). `resume_prep` moves the floor
+  // forward by the pause and the route re-arms against the moved one.
+  if (row.prep_paused_at) return;
   if (!row.prep_time_end_time) return;
 
   const floorMs = new Date(row.prep_time_end_time).getTime();
@@ -418,11 +422,12 @@ async function forceEndPrep(debateId: string, segmentId: string): Promise<void> 
       status: string;
       debate_status: string;
       prep_started_at: string | null;
+      prep_paused_at: string | null;
       allocated_seconds: number;
       moderator_user_id: string | null;
       livekit_room_name: string | null;
     }>(
-      `SELECT s.status, s.prep_started_at, s.allocated_seconds,
+      `SELECT s.status, s.prep_started_at, s.prep_paused_at, s.allocated_seconds,
               (SELECT d.status FROM listening.debates d
                 WHERE d.id = s.debate_id) AS debate_status,
               (SELECT ds.user_id FROM listening.debate_speakers ds
@@ -436,6 +441,14 @@ async function forceEndPrep(debateId: string, segmentId: string): Promise<void> 
     );
     // Outcomes, not failures: nothing to end, or nobody to act as.
     if (rows.length === 0 || rows[0].status !== 'upcoming' || !rows[0].prep_started_at) {
+      prepRetryAttempts.delete(segmentId);
+      return;
+    }
+
+    // Paused since this timer was armed (#163): the pause route cancels the
+    // timer, but one already firing can still land here. A paused prep is not
+    // over, and starting the segment now would start it mid-interruption.
+    if (rows[0].prep_paused_at) {
       prepRetryAttempts.delete(segmentId);
       return;
     }
@@ -518,7 +531,8 @@ export async function reschedulePendingPreps(): Promise<number> {
          JOIN listening.debates d ON d.id = s.debate_id
         WHERE s.status = 'upcoming'
           AND d.status = 'live'
-          AND s.prep_started_at IS NOT NULL`,
+          AND s.prep_started_at IS NOT NULL
+          AND s.prep_paused_at IS NULL`,
     );
 
     for (const row of rows) {

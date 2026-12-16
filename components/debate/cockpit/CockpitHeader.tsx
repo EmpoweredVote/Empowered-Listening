@@ -135,6 +135,17 @@ export function CockpitHeader({
           {/* Deliberately not `aria-live`, here or below: these readings change
               five times a second, and a polite region announcing them would
               talk over everything else a screen reader has to say. */}
+          {/* Above both clocks: the moderator can stop a speech or, since
+              #163, the prep between segments, and either reads the same. */}
+          {paused && (
+            <span
+              data-paused
+              role="status"
+              className="rounded bg-amber-400 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-950"
+            >
+              Paused
+            </span>
+          )}
           {inPrep ? (
             <>
               {/* 🔴 The label names the pool, because the pivot is the thing
@@ -157,15 +168,6 @@ export function CockpitHeader({
             </>
           ) : (
             <>
-              {paused && (
-                <span
-                  data-paused
-                  role="status"
-                  className="rounded bg-amber-400 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-slate-950"
-                >
-                  Paused
-                </span>
-              )}
               <span className="text-xs uppercase tracking-wide text-slate-400">
                 {segmentLabel ?? 'Not started'}
               </span>

@@ -89,7 +89,10 @@ export interface SlotDecision {
    * screen could start that prep — and automatic prep starts it without
    * anybody, which *is* that repair.
    */
-  /** Moderator only, quiet. Stops the clock for an interruption; debits nobody. */
+  /**
+   * Moderator only, quiet. Stops the clock for an interruption; debits nobody.
+   * Targets the running speech, or — between segments — the running prep (#163).
+   */
   pause: {
     kind: 'pause' | 'resume';
     segmentId: string;
@@ -169,6 +172,18 @@ function pauseKeyFor(segment: DebateSegmentRow): string {
   return `${segment.id}#${segment.status}#${segment.end_time}`;
 }
 
+/**
+ * What a press on the prep's Pause or Resume is remembered against.
+ *
+ * `pause_prep` writes `prep_paused_at`; `resume_prep` clears it and moves
+ * `prep_started_at` forward, so every press of either lands on a value neither
+ * has been spent on — the same property `pauseKeyFor` gets from `end_time`.
+ * The `#prep#pause#` infix keeps it apart from both that key and `prepKeyFor`.
+ */
+function prepPauseKeyFor(segment: DebateSegmentRow): string {
+  return `${segment.id}#prep#pause#${segment.prep_started_at}#${segment.prep_paused_at ?? 'running'}`;
+}
+
 export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
   const { debateStatus, betweenSegments, segments, speakers, userId, viewerRole, isModerator, mySpeakerId } =
     input;
@@ -245,11 +260,8 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
       }
 
 
-      // 🔴 Pause acts on a running clock and nothing else, and that is now a
-      // known gap rather than a consequence: every gap under `prep` has a
-      // clock the moderator cannot stop, so an interruption between segments
-      // bills to whoever owns that window. The workaround is Start, then
-      // Pause. See the design's *Known gaps, accepted*.
+      // Pause here acts on the running speech. The prep between segments has
+      // its own Pause, in the branch below (#163).
       if (isModerator) {
         pause =
           running.status === 'active'
@@ -281,6 +293,27 @@ export function advanceSlot(input: AdvanceSlotInput): SlotDecision {
           takeKey: takeKeyFor(next),
           label: `Start ${abbreviationFor(next)}`,
           busyLabel: 'Starting…',
+        };
+      }
+
+      // 🔴 The gap's clock can be stopped too (#163). Under `prep` every gap
+      // from AC onward has a prep running, and without this an interruption
+      // between segments billed to whoever owned that window — the thing §6
+      // of the between-segment-prep design split Pause from prep to prevent.
+      //
+      // Keyed on any `upcoming` row with a prep on it, not on `prepWindow`:
+      // a prep the server is running is one the moderator must be able to
+      // stop, whatever the window rule now says about whose it would be.
+      // `listening.pause_prep` is the gate; this only decides what is drawn.
+      const prepping = ordered.find((s) => s.status === 'upcoming' && s.prep_started_at != null);
+      if (prepping) {
+        const paused = prepping.prep_paused_at != null;
+        pause = {
+          kind: paused ? 'resume' : 'pause',
+          segmentId: prepping.id,
+          takeKey: prepPauseKeyFor(prepping),
+          label: paused ? 'Resume prep' : 'Pause prep',
+          busyLabel: paused ? 'Resuming…' : 'Pausing…',
         };
       }
     } else if (window && prepSegment && userId !== null && window.ownerUserId === userId) {

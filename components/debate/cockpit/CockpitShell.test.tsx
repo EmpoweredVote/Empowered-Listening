@@ -50,6 +50,8 @@ function seedSegment(args: {
    * `upcoming` row, so pass `status: 'upcoming'` with it.
    */
   prepStartedAgoMs?: number;
+  /** How long ago the moderator paused that prep, which seeds `prep_paused_at` (#163). */
+  prepPausedAgoMs?: number;
   /**
    * `debate_segments.prep_speaker_id`. Defaults to the seat that is *not*
    * holding the floor, because that is the normal case: the moderator offers
@@ -91,6 +93,8 @@ function seedSegment(args: {
             : AFFIRMATIVE.id,
     prep_started_at:
       args.prepStartedAgoMs === undefined ? null : new Date(Date.now() - args.prepStartedAgoMs).toISOString(),
+    prep_paused_at:
+      args.prepPausedAgoMs === undefined ? null : new Date(Date.now() - args.prepPausedAgoMs).toISOString(),
     prep_pool_seconds_used: 0,
     prep_bonus_seconds_used: 0,
   };
@@ -431,7 +435,7 @@ describe('CockpitShell', () => {
    * owner's pool and bonus stay whole until it ends. The header counts the
    * pool down, pivots, and counts the bonus down — two numbers, never summed.
    */
-  function seedPrep(args: { startedAgoMs: number; prepPool?: number; bonus?: number }) {
+  function seedPrep(args: { startedAgoMs: number; pausedAgoMs?: number; prepPool?: number; bonus?: number }) {
     seedSegment({
       segmentType: 'negative_constructive',
       sequenceOrder: 3,
@@ -441,6 +445,7 @@ describe('CockpitShell', () => {
       speakerId: NEGATIVE.id,
       prepSpeakerId: AFFIRMATIVE.id,
       prepStartedAgoMs: args.startedAgoMs,
+      prepPausedAgoMs: args.pausedAgoMs,
     });
     useDebateStore.setState({
       speakers: {
@@ -536,6 +541,31 @@ describe('CockpitShell', () => {
       container = null;
       root = null;
     }
+  });
+
+  /**
+   * #163. Prep began 100s ago and the moderator paused it 60s ago: 40s have
+   * run, which is all the server will charge, so the clock reads 3:20 — not
+   * the 2:20 a clock still counting from `prep_started_at` would show.
+   */
+  it('freezes a paused prep at the moment of the pause, and says it is paused', () => {
+    seedPrep({ startedAgoMs: 100_000, pausedAgoMs: 60_000 });
+    for (const role of ['affirmative', 'negative', 'moderator'] as const) {
+      const el = render(role);
+      expect(el.querySelector('[data-prep-clock]')?.textContent).toBe('3:20');
+      expect(el.querySelector('[data-prep-label]')?.textContent).toBe('Prep · Ada');
+      expect(el.querySelector('[data-paused]')?.textContent).toMatch(/paused/i);
+      act(() => root?.unmount());
+      container?.remove();
+      container = null;
+      root = null;
+    }
+  });
+
+  it('shows no Paused badge on a prep that is running', () => {
+    seedPrep({ startedAgoMs: 59_500 });
+    const el = render('moderator');
+    expect(el.querySelector('[data-paused]')).toBeNull();
   });
 
   it('a moderator pause is a pause, not prep at 0:00, and says so', () => {

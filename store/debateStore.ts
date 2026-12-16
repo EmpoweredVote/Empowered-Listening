@@ -50,6 +50,17 @@ export interface DebateSegmentRow {
    * that correctness never depends on the server's force-end timer firing.
    */
   prep_started_at: string | null;
+  /**
+   * When the moderator paused that prep, or null when it is not paused (#163).
+   *
+   * 🔴 **A paused prep is still a prep.** The reader rule above is unchanged:
+   * the row stays `upcoming` with `prep_started_at` set, so every control that
+   * keys on "is there a prep here" still finds it. What changes is the clock —
+   * read elapsed time through `prepElapsedMs`, which stops at this stamp,
+   * rather than `now - prep_started_at`, which would keep counting through a
+   * pause the server charges to nobody.
+   */
+  prep_paused_at: string | null;
   /** Seconds of prep before this segment drawn from the speaker's 4-minute pool. Accumulates across takes. */
   prep_pool_seconds_used: number;
   /**

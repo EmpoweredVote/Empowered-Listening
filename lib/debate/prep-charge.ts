@@ -113,3 +113,28 @@ export function prepStanding(elapsed: number, pool: number, bonus: number): Prep
 export function prepPoolNamed(standing: PrepStanding, bonus: number): PrepPool {
   return standing.spending === 'bonus' && Math.max(0, bonus) > 0 ? 'bonus' : 'pool';
 }
+
+/**
+ * How long a prep has actually run, in milliseconds — the client's copy of
+ * what `listening.charge_prep` will charge for (#163).
+ *
+ * 🔴 **Measured to the pause, if there is one.** The server charges a prep
+ * from `prep_started_at` to `COALESCE(prep_paused_at, NOW())`, and resuming
+ * shifts `prep_started_at` forward by the pause, so a clock that read
+ * `now - prep_started_at` would run on through a pause the server bills to
+ * nobody — and then jump back when the resume landed. Every surface that shows
+ * a prep clock reads it through here, so they all freeze together.
+ *
+ * Zero for a row with no prep, and never negative.
+ */
+export function prepElapsedMs(
+  segment: { prep_started_at: string | null; prep_paused_at?: string | null },
+  nowMs: number,
+): number {
+  if (!segment.prep_started_at) return 0;
+  const startedMs = Date.parse(segment.prep_started_at);
+  if (Number.isNaN(startedMs)) return 0;
+  const pausedMs = segment.prep_paused_at ? Date.parse(segment.prep_paused_at) : NaN;
+  const untilMs = Number.isNaN(pausedMs) ? nowMs : pausedMs;
+  return Math.max(0, untilMs - startedMs);
+}

@@ -833,6 +833,15 @@ functions still carry `{postgres=X/postgres}`.
 
 ## Known gaps, accepted
 
+> **Closed by #163** (migration `20261216183000_pause_a_running_prep.sql`,
+> pending apply). Built as two sibling functions, `pause_prep` and
+> `resume_prep`, rather than by widening `pause_segment` / `resume_segment`, so
+> segment pause stays exactly as deployed. A paused prep stays `upcoming` with
+> `prep_started_at` set and gains `prep_paused_at`; `charge_prep` measures to
+> `COALESCE(prep_paused_at, NOW())`, and resume shifts `prep_started_at` and
+> `prep_time_end_time` forward by the pause. The text below is the gap as it
+> stood.
+
 **The moderator cannot pause a running prep, and should be able to.**
 *Chris's call, 2026-12-03: out of this round, but wanted.* §6 of the prep design
 justified Pause with "a debater who loses ninety seconds to somebody else's

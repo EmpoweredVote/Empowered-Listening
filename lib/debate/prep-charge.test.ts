@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { prepCharge, prepPoolNamed, prepStanding } from './prep-charge';
+import { prepCharge, prepElapsedMs, prepPoolNamed, prepStanding } from './prep-charge';
 
 /**
  * `prepCharge` is the contract `listening.charge_prep` implements. These cases
@@ -151,5 +151,26 @@ describe('prepPoolNamed', () => {
   /** A negative balance is an empty one, the same clamp as everywhere here. */
   it('treats a negative bonus as no bonus', () => {
     expect(prepPoolNamed({ spending: 'bonus', remaining: 0 }, -5)).toBe('pool');
+  });
+});
+
+/** #163. The client's copy of what `charge_prep` measures. */
+describe('prepElapsedMs', () => {
+  const START = '2026-12-02T10:30:00.000Z';
+  const startMs = Date.parse(START);
+
+  it('counts from the start while the prep runs', () => {
+    expect(prepElapsedMs({ prep_started_at: START, prep_paused_at: null }, startMs + 40_000)).toBe(40_000);
+  });
+
+  it('stops at the pause, however long the pause lasts', () => {
+    const seg = { prep_started_at: START, prep_paused_at: '2026-12-02T10:30:40.000Z' };
+    expect(prepElapsedMs(seg, startMs + 41_000)).toBe(40_000);
+    expect(prepElapsedMs(seg, startMs + 3_600_000)).toBe(40_000);
+  });
+
+  it('is zero with no prep, and never negative', () => {
+    expect(prepElapsedMs({ prep_started_at: null, prep_paused_at: null }, startMs)).toBe(0);
+    expect(prepElapsedMs({ prep_started_at: START }, startMs - 5_000)).toBe(0);
   });
 });

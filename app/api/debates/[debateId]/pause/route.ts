@@ -2,17 +2,23 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { verifyToken } from '@/lib/auth/jwks';
 import { getPool } from '@/lib/db/pool';
-import { pauseSegment, resumeSegment } from '@/lib/debate/transitions';
+import { pauseSegment, resumeSegment, pausePrep, resumePrep } from '@/lib/debate/transitions';
 import { applyPauseMicPermissions } from '@/lib/debate/mic-control';
-import { scheduleSegmentExpiry, cancelSegmentExpiry } from '@/lib/debate/expiry-registry';
+import {
+  scheduleSegmentExpiry,
+  cancelSegmentExpiry,
+  schedulePrepForceEnd,
+  cancelPrepForceEnd,
+} from '@/lib/debate/expiry-registry';
 import { notifyDebateChanged } from '@/lib/debate/notify';
 
 // Required: reaches pg and, through the mic calls, LiveKit.
 export const runtime = 'nodejs';
 
 /**
- * No segment id in the body: a debate has one running or paused segment, and
- * the server finds it rather than trusting a caller to name one.
+ * No segment id in the body: a debate has one running or paused segment, or
+ * between segments one running or paused prep, and the server finds it rather
+ * than trusting a caller to name one.
  */
 const bodySchema = z.object({ action: z.enum(['pause', 'resume']) });
 
@@ -39,21 +45,62 @@ export async function POST(
   if (!parsed.success) return NextResponse.json({ error: 'Invalid body' }, { status: 400 });
   const { action } = parsed.data;
 
-  // 🔴 Moderator-only, and the gate is `listening.pause_segment` /
-  // `resume_segment`: this pool bypasses RLS. Nothing here decides who may.
+  // 🔴 Moderator-only, and the gate is in the SQL — `pause_segment` /
+  // `resume_segment` for a speech, `pause_prep` / `resume_prep` for the prep
+  // between segments. This pool bypasses RLS. Nothing here decides who may.
+  //
+  // A speech wins over a prep: the two cannot coexist (`start_prep` refuses
+  // while a segment runs, and starting a segment charges and clears its prep),
+  // so the order only matters if the data is already wrong, and then the
+  // speech is the clock people are watching. Segment pause is unchanged by
+  // #163 — this branch is the whole of what it was.
   const wanted = action === 'pause' ? 'active' : 'paused';
   const { rows } = await getPool().query<{ id: string }>(
     `SELECT id FROM listening.debate_segments WHERE debate_id = $1 AND status = $2`,
     [debateId, wanted],
   );
-  if (rows.length === 0) {
-    return NextResponse.json(
-      { error: action === 'pause' ? 'No segment is running' : 'No segment is paused' },
-      { status: 409 },
-    );
-  }
-  const segmentId = rows[0].id;
   const moderatorUserId = callerUserId;
+
+  if (rows.length === 0) {
+    // Between segments: the prep, if one is running (to pause) or paused (to
+    // resume). A paused prep is still `upcoming` with `prep_started_at` set.
+    const { rows: preps } = await getPool().query<{ id: string }>(
+      `SELECT id FROM listening.debate_segments
+        WHERE debate_id = $1 AND status = 'upcoming' AND prep_started_at IS NOT NULL
+          AND (prep_paused_at IS NULL) = $2
+        ORDER BY sequence_order
+        LIMIT 1`,
+      [debateId, action === 'pause'],
+    );
+    if (preps.length === 0) {
+      return NextResponse.json(
+        { error: action === 'pause' ? 'No segment is running' : 'No segment is paused' },
+        { status: 409 },
+      );
+    }
+    const prepSegmentId = preps[0].id;
+    try {
+      if (action === 'pause') {
+        const segment = await pausePrep({ debateId, segmentId: prepSegmentId, moderatorUserId });
+        // A paused prep has no deadline. Left armed, the force-end would start
+        // the segment in the middle of the very interruption that paused it.
+        cancelPrepForceEnd(prepSegmentId);
+        await notifyDebateChanged(debateId, 'prep-pause');
+        return NextResponse.json({ segment });
+      }
+      const segment = await resumePrep({ debateId, segmentId: prepSegmentId, moderatorUserId });
+      // 🔴 Resume moved the floor forward by the pause, so re-arm against the
+      // new one. Every path that changes a deadline re-arms its timer.
+      await schedulePrepForceEnd(debateId, prepSegmentId);
+      await notifyDebateChanged(debateId, 'prep-resume');
+      return NextResponse.json({ segment });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Unknown error';
+      return NextResponse.json({ error: msg }, { status: statusForSqlError(msg) });
+    }
+  }
+
+  const segmentId = rows[0].id;
 
   try {
     if (action === 'pause') {

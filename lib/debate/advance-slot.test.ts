@@ -65,6 +65,7 @@ function segs(statuses: Partial<Record<number, DebateSegmentRow['status']>> = {}
     paused_remaining_seconds: null,
     prep_speaker_id: null,
     prep_started_at: null,
+    prep_paused_at: null,
     prep_pool_seconds_used: 0,
     prep_bonus_seconds_used: 0,
   })) as DebateSegmentRow[];
@@ -669,6 +670,89 @@ describe('advanceSlot pause', () => {
   it('offers no pause when nothing is running', () => {
     expect(advanceSlot(input({ segments: segs({ 1: 'completed' }) })).pause).toBeNull();
     expect(advanceSlot(input()).pause).toBeNull();
+  });
+});
+
+/**
+ * #163. The moderator's Pause for the prep running between segments — so an
+ * interruption in the gap is charged to nobody, as it is mid-speech.
+ */
+describe('advanceSlot prep pause', () => {
+  const between = segs({ 1: 'completed' });
+  const prepping = patch(between, 'seg-2', {
+    prep_started_at: '2026-12-02T10:30:00Z',
+    prep_speaker_id: NEG.id,
+  });
+  const pausedPrep = patch(prepping, 'seg-2', { prep_paused_at: '2026-12-02T10:30:40Z' });
+
+  it('offers the moderator Pause prep while a prep runs between segments', () => {
+    expect(advanceSlot(input({ segments: prepping })).pause).toEqual({
+      kind: 'pause',
+      segmentId: 'seg-2',
+      takeKey: 'seg-2#prep#pause#2026-12-02T10:30:00Z#running',
+      label: 'Pause prep',
+      busyLabel: 'Pausing…',
+    });
+  });
+
+  it('offers the moderator Resume prep while that prep is paused', () => {
+    expect(advanceSlot(input({ segments: pausedPrep })).pause).toEqual({
+      kind: 'resume',
+      segmentId: 'seg-2',
+      takeKey: 'seg-2#prep#pause#2026-12-02T10:30:00Z#2026-12-02T10:30:40Z',
+      label: 'Resume prep',
+      busyLabel: 'Resuming…',
+    });
+  });
+
+  /** The gavel does not move: Start stays beside the pause, paused or not. */
+  it('keeps Start available beside it', () => {
+    for (const segments of [prepping, pausedPrep]) {
+      expect(advanceSlot(input({ segments })).action).toMatchObject({ kind: 'start', segmentId: 'seg-2' });
+    }
+  });
+
+  /**
+   * `resume_prep` clears the stamp and moves `prep_started_at` forward, so
+   * the key after a resume is neither the paused key nor the first running
+   * key — a spent press can never be the next press.
+   */
+  it('moves the key on every press', () => {
+    const first = advanceSlot(input({ segments: prepping })).pause!.takeKey;
+    const stopped = advanceSlot(input({ segments: pausedPrep })).pause!.takeKey;
+    const resumed = advanceSlot(
+      input({ segments: patch(prepping, 'seg-2', { prep_started_at: '2026-12-02T10:31:10Z' }) }),
+    ).pause!.takeKey;
+    expect(new Set([first, stopped, resumed]).size).toBe(3);
+  });
+
+  it('offers a debater no prep pause, the owner included', () => {
+    for (const who of [asNeg, asAff]) {
+      expect(advanceSlot(input({ ...who, segments: prepping })).pause).toBeNull();
+      expect(advanceSlot(input({ ...who, segments: pausedPrep })).pause).toBeNull();
+    }
+  });
+
+  it("still offers the owner I'm ready while the moderator has their prep paused", () => {
+    expect(advanceSlot(input({ ...asNeg, segments: pausedPrep })).action).toMatchObject({
+      kind: 'ready',
+      segmentId: 'seg-2',
+    });
+  });
+
+  it('offers no prep pause in a gap with no prep, or on a debate that is over', () => {
+    expect(advanceSlot(input({ segments: between })).pause).toBeNull();
+    expect(advanceSlot(input({ segments: prepping, debateStatus: 'cancelled' })).pause).toBeNull();
+    expect(advanceSlot(input({ segments: prepping, debateStatus: 'completed' })).pause).toBeNull();
+  });
+
+  /** Segment pause is unchanged: a running speech still gets the plain Pause. */
+  it('leaves the speech Pause exactly as it was', () => {
+    expect(advanceSlot(input({ segments: segs({ 1: 'active' }) })).pause).toMatchObject({
+      kind: 'pause',
+      segmentId: 'seg-1',
+      label: 'Pause',
+    });
   });
 });
 

@@ -21,7 +21,7 @@ function segment(over: Partial<DebateSegmentRow>): DebateSegmentRow {
     speaker_id: 'neg', status: 'upcoming', allocated_seconds: 420,
     bonus_seconds_used: 0, actual_start: null, actual_end: null, end_time: null,
     prep_time_end_time: null, paused_remaining_seconds: null,
-    prep_speaker_id: null, prep_started_at: null,
+    prep_speaker_id: null, prep_started_at: null, prep_paused_at: null,
     prep_pool_seconds_used: 0, prep_bonus_seconds_used: 0,
     ...over,
   } as DebateSegmentRow;
@@ -88,6 +88,27 @@ describe('SegmentTimeline prep announcement', () => {
     ]);
     act(() => { vi.advanceTimersByTime(10_000); });
     expect(el.querySelector('[data-prep-status]')?.textContent).toContain('1:30');
+  });
+
+  /**
+   * #163. The moderator paused Ben's prep 20s in. The audience reads the same
+   * frozen figure the debater does, and is told it is paused rather than left
+   * watching a clock that has stopped for no stated reason.
+   */
+  it('freezes a paused prep and says it is paused', () => {
+    const el = load([
+      segment({
+        prep_speaker_id: 'neg',
+        prep_started_at: new Date(NOW - 80_000).toISOString(),
+        prep_paused_at: new Date(NOW - 60_000).toISOString(),
+      }),
+    ]);
+    const note = () => el.querySelector('[data-prep-status]')?.textContent ?? '';
+    expect(note()).toContain('Ben');
+    expect(note()).toContain('paused');
+    expect(note()).toContain('1:20');
+    act(() => { vi.advanceTimersByTime(30_000); });
+    expect(note()).toContain('1:20');
   });
 
   /**

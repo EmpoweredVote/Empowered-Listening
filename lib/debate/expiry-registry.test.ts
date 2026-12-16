@@ -622,6 +622,25 @@ describe('prep force-end', () => {
     err.mockRestore();
   });
 
+  // #163: a paused prep has no deadline.
+  it('arms nothing for a prep the moderator has paused', async () => {
+    query.mockResolvedValueOnce(prepRow({ prep_paused_at: new Date(NOW).toISOString() }));
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    expect(pendingPrepCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(startSegment).not.toHaveBeenCalled();
+  });
+
+  it('does not start the segment if the prep was paused after the timer was armed', async () => {
+    query.mockResolvedValueOnce(prepRow());
+    await schedulePrepForceEnd(DEBATE, SEGMENT);
+    query.mockResolvedValue(prepFireRow({ prep_paused_at: new Date(NOW + 100_000).toISOString() }));
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(startSegment).not.toHaveBeenCalled();
+    expect(afterServerSegmentStart).not.toHaveBeenCalled();
+  });
+
   it('reschedulePendingPreps re-arms upcoming segments with a prep_started_at, on live debates only', async () => {
     query.mockResolvedValueOnce({ rows: [{ id: SEGMENT, debate_id: DEBATE }] });
     query.mockResolvedValueOnce(prepRow());
@@ -633,6 +652,8 @@ describe('prep force-end', () => {
     expect(sql).toMatch(/d\.status\s*=\s*'live'/);
     expect(sql).toMatch(/s\.status\s*=\s*'upcoming'/);
     expect(sql).toMatch(/prep_started_at IS NOT NULL/);
+    // A paused prep is not re-armed at boot (#163).
+    expect(sql).toMatch(/prep_paused_at IS NULL/);
   });
 
   it('nothing is armed when shouldRunSegmentExpiry is false: the boot path is what is gated', () => {

@@ -11,7 +11,7 @@ import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
-import { prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
+import { prepElapsedMs, prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
 import { useDebateStore } from '@/store/debateStore';
 
 /**
@@ -243,7 +243,9 @@ export function CockpitShell({
   const prepInput: PrepTimerInput | null =
     prepSegment && prepSeat
       ? {
-          elapsedMs: Math.max(0, nowMs - Date.parse(prepSegment.prep_started_at!)),
+          // Stops at `prep_paused_at`: a paused prep's clock is frozen, as
+          // the server charges nothing for the pause (#163).
+          elapsedMs: prepElapsedMs(prepSegment, nowMs),
           poolMs: Math.max(0, prepSeat.prep_time_seconds) * 1000,
           bonusMs: Math.max(0, prepSeat.bonus_time_seconds) * 1000,
         }
@@ -348,7 +350,9 @@ export function CockpitShell({
         // the prep has outrun its pool, which is a real thing to say.
         prepSpending={standing && prepInput ? prepPoolNamed(standing, prepInput.bonusMs) : null}
         prepOwner={prepSeat?.display_name ?? null}
-        paused={segmentStatus === 'paused'}
+        // Either clock the moderator can stop: a paused speech, or a paused
+        // prep between segments (#163).
+        paused={segmentStatus === 'paused' || prepSegment?.prep_paused_at != null}
         timerState={timerState}
         advance={{
           debateId,

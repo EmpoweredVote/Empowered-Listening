@@ -43,7 +43,7 @@ import { LD_PREP_TIME_SECONDS } from './segments';
  * `listening.debates` and `listening.debate_segments` from
  * `supabase/migrations/20260420000000_create_listening_schema.sql` (drop the
  * `auth.users` references) plus the `paused_remaining_seconds`,
- * `prep_started_at` and `idle_warning_expires_at` columns, and pass
+ * `prep_started_at`, `prep_paused_at` and `idle_warning_expires_at` columns, and pass
  * `?sslmode=disable`. That is how this was written and how both bounds were
  * shown to fail when widened to `* 200`.
  */
@@ -173,6 +173,20 @@ describe.skipIf(!CONNECTION)('CLOCK_RUNNING_SQL, against the database', () => {
 
       await setPrep(LD_PREP_TIME_SECONDS * 2 + 60);
       expect(await busy(client)).toBe(false);
+
+      // A prep the moderator has paused is quiet, as a paused segment is
+      // (#163): the room is asked whether anyone is still there.
+      await setPrep(60);
+      await client.query(
+        `UPDATE listening.debate_segments SET prep_paused_at = now() WHERE id = $1`,
+        [SEGMENT],
+      );
+      expect(await busy(client)).toBe(false);
+      await client.query(
+        `UPDATE listening.debate_segments SET prep_paused_at = NULL WHERE id = $1`,
+        [SEGMENT],
+      );
+      expect(await busy(client)).toBe(true);
 
       // An upcoming segment nobody has claimed prep on is quiet.
       await client.query(
