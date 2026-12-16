@@ -59,6 +59,41 @@ describe('canEndSegment', () => {
   });
 
   /**
+   * 🔴 **A decision, not an oversight** (*Chris, 2026-12-15*). In a two-person
+   * debate the chair also takes a side, holding two seats — `debate_speakers`
+   * has no unique constraint on `(debate_id, user_id)`. The moderator clause
+   * is checked first, so for the CX where that chair is the *witness* they can
+   * still end it: the one shape the rule above exists to prevent.
+   *
+   * It stays, because a two-person sitting has exactly one chair and a rule
+   * that stripped their control mid-CX would leave a stuck debate with nobody
+   * able to end it. Final say outranks the narrowing.
+   *
+   * This test exists so that ranking the two clauses the other way — which
+   * reads like an obvious tidy-up — fails loudly and has to be argued rather
+   * than assumed. If it is ever reversed deliberately, delete this test in the
+   * same commit; do not weaken it.
+   */
+  const CHAIR_WHO_DEBATES = [
+    { id: 's-mod', user_id: 'u-chair', role: 'moderator' },
+    { id: 's-aff', user_id: 'u-chair', role: 'affirmative' },
+    { id: 's-neg', user_id: 'u-neg', role: 'negative' },
+  ];
+
+  it('lets a chair who is also the witness end their own cross-examination', () => {
+    // CX 1: Negative asks, so the chair holding `affirmative` is the witness.
+    expect(canEndSegment({ segment: cx1, speakers: CHAIR_WHO_DEBATES, userId: 'u-chair' })).toBe(
+      true,
+    );
+  });
+
+  it('leaves the three-person case alone, where the witness holds no chair seat', () => {
+    // The same CX with a chair who is not debating: the witness is refused,
+    // which is the ordinary rule and the reason the carve-out above is narrow.
+    expect(canEndSegment({ segment: cx1, speakers: SPEAKERS, userId: 'u-aff' })).toBe(false);
+  });
+
+  /**
    * 🔴 The rule is keyed on the segment *type*, not on `speaker_id IS NULL`.
    * A non-CX segment whose seat is somehow unowned is a broken debate, not a
    * shared floor, and the old null test handed it to both debaters. Now only

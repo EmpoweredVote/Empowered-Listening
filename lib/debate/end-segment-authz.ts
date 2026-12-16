@@ -41,6 +41,23 @@
  * it. Narrower, which is the safe direction — and the SQL is narrowed in the
  * same commit, so the mirror still matches the gate.
  *
+ * 🔴 **The moderator clause is checked first, and that is load-bearing in a
+ * two-person debate.** A chair who also debates holds two seats — there is no
+ * unique constraint on `(debate_id, user_id)` — so for one of the two CXs they
+ * are the witness, and the moderator clause returns true before the questioner
+ * clause is reached. They can end a cross-examination in which they are being
+ * questioned: exactly the shape the narrowing above exists to prevent.
+ *
+ * **Left that way deliberately** (*Chris*, 2026-12-15). A two-person sitting
+ * has exactly one chair. A rule that took their control away mid-CX would
+ * leave a stuck debate with nobody able to end it, and final say has to
+ * outrank the narrowing. The alternative — rank the seats so the questioner
+ * clause wins over the moderator clause when the caller holds the witness side
+ * of *this* CX — was considered and rejected for that reason. It is pinned by
+ * a test so that reordering these two clauses fails loudly rather than reading
+ * like a tidy-up; the three-person case, where chair and witness are different
+ * people, is unaffected either way.
+ *
  * 🔴 **The seat match is on `debate_speakers.id`, not `user_id`.** A segment's
  * `speaker_id` points at a *seat*, and one account can hold two seats in the
  * same debate. Matching the caller's `user_id` against the segment would then
