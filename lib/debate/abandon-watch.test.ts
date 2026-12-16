@@ -295,7 +295,7 @@ describe('the idle clock', () => {
   // schedule is not re-derived anywhere (CLAUDE.md). A literal here would pin
   // the number the query happens to carry instead of the one the format says.
   const PREP_ARM =
-    "(s.status = 'upcoming' AND s.prep_started_at IS NOT NULL AND now() < s.prep_started_at + " +
+    "(s.status = 'upcoming' AND s.prep_started_at IS NOT NULL AND s.prep_paused_at IS NULL AND now() < s.prep_started_at + " +
     `${LD_PREP_TIME_SECONDS * 2} * interval '1 second')`;
 
   it('asks whether a clock is running in the same query as the seats', async () => {

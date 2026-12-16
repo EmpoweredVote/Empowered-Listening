@@ -91,8 +91,13 @@ function alreadyApplied(fn: string): boolean {
   const self = prepMigrationSource().file;
   const dir = path.join(REPO, 'supabase/migrations');
   if (!existsSync(dir)) return false;
+  // Only migrations that sort *before* this one are its baseline. A later
+  // migration that replaces one of the functions this file created (#163
+  // replaced `charge_prep`) says nothing about whether this file created it.
+  const selfName = path.basename(self);
   return readdirSync(dir)
     .filter((f) => f.endsWith('.sql'))
+    .filter((f) => f < selfName)
     .map((f) => path.join(dir, f))
     .filter((f) => f !== self)
     .some((f) => definitionOf(fn).test(readFileSync(f, 'utf8')));
