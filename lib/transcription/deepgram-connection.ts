@@ -5,6 +5,13 @@ import { sendBroadcast } from '@/lib/supabase/broadcast';
 import { computeDebateTimeMmss } from './debate-time';
 import { UtteranceBuffer, type Utterance } from './utterance-buffer';
 
+/**
+ * How long a socket must stay open to count as healthy.
+ *
+ * Below this, a drop is flapping and the backoff keeps climbing.
+ */
+const STABLE_CONNECTION_MS = 30_000;
+
 export class DeepgramLiveConnection {
   // Both assigned in start() via dynamic imports
   private socket: any = null;
@@ -12,6 +19,19 @@ export class DeepgramLiveConnection {
   private stopped = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Which socket is the live one.
+   *
+   * A replaced socket's handlers stay bound to this instance — the SDK has
+   * `off`, but using it would mean tracking five handler references, and a
+   * handler added later and not tracked would silently come back to life.
+   * Each handler captures the generation it was registered for and does
+   * nothing once that is no longer current, so going stale is the default
+   * rather than something each handler has to remember. See #195.
+   */
+  private connectionGeneration = 0;
+  /** When the live socket opened, for deciding whether it was ever healthy. */
+  private connectedAt: number | null = null;
   /** Regroups Deepgram's committed chunks into rows — see utterance-buffer.ts. */
   private readonly buffer = new UtteranceBuffer();
 
@@ -34,6 +54,17 @@ export class DeepgramLiveConnection {
   }
 
   private async connectDeepgram(): Promise<void> {
+    // Claim a generation first: the previous socket's handlers are stale from
+    // here on, so closing it below cannot drive this connection's own
+    // reconnect logic.
+    const generation = ++this.connectionGeneration;
+    const previous = this.socket;
+    this.socket = null;
+    this.connectedAt = null;
+    if (previous) {
+      try { previous.close(); } catch { /* already gone */ }
+    }
+
     const { DefaultDeepgramClient } = await import('@deepgram/sdk');
     // Node.js 22 exposes a global WebSocket that is incompatible with the Deepgram SDK's
     // reconnecting wrapper. Force the SDK to use the `ws` package instead.
@@ -74,12 +105,21 @@ export class DeepgramLiveConnection {
     });
 
     // Wait for WebSocket to be fully open before resolving — prevents "Socket is not open" race
-    await new Promise<void>((resolve, reject) => {
-      socket.on('open', resolve);
-      socket.on('error', (err: Error) => reject(err));
-    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        socket.on('open', resolve);
+        socket.on('error', (err: Error) => reject(err));
+      });
+    } catch (err) {
+      // Nothing else holds this socket, so nothing else will ever close it,
+      // and an unclosed Deepgram stream is a stream we are billed for.
+      try { socket.close(); } catch { /* never opened */ }
+      throw err;
+    }
 
     socket.on('message', async (data: any) => {
+      if (generation !== this.connectionGeneration) return;
+
       // Nothing arriving after `stop()` is acted on, of any type. `stop()` has
       // already flushed, so a chunk buffered after it has no boundary left to
       // release it — it would sit in an object nobody reads again. Guarding
@@ -116,14 +156,17 @@ export class DeepgramLiveConnection {
     });
 
     socket.on('close', () => {
+      if (generation !== this.connectionGeneration) return;
       if (!this.stopped) this.scheduleReconnect();
     });
 
     socket.on('error', (err: Error & { status?: number }) => {
+      if (generation !== this.connectionGeneration) return;
       console.error(`[deepgram] connection error (status=${err.status ?? 'unknown'}):`, err.message);
       if (!this.stopped) this.scheduleReconnect();
     });
 
+    this.connectedAt = Date.now();
     this.socket = socket;
   }
 
@@ -206,13 +249,32 @@ export class DeepgramLiveConnection {
 
   private scheduleReconnect(): void {
     if (this.stopped) return;
+    // A socket error is normally followed by a close, so this runs twice for
+    // one drop. Without this guard the second call overwrote the first timer
+    // handle, and the orphan still fired — two sockets for one speaker, both
+    // billed, both subscribed to the same audio (#195).
+    if (this.reconnectTimer !== null) return;
+
     this.flushBuffer().catch(err => {
       console.error('[deepgram] flush before reconnect failed:', err);
     });
+
+    // Backoff should reflect current trouble, not lifetime trouble: a socket
+    // that served a long stretch and then dropped starts over. One that drops
+    // straight after opening is flapping and keeps its place in the backoff,
+    // which is what stops a refusing server becoming a one-second hot loop.
+    if (this.connectedAt !== null && Date.now() - this.connectedAt >= STABLE_CONNECTION_MS) {
+      this.reconnectAttempt = 0;
+    }
+    this.connectedAt = null;
+
     const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempt), 30_000);
     this.reconnectAttempt++;
     console.log(`[deepgram] reconnecting in ${delay}ms (attempt ${this.reconnectAttempt})`);
     this.reconnectTimer = setTimeout(async () => {
+      // Clear before reconnecting, or the guard above would refuse every
+      // further attempt: a fired timer leaves a non-null handle behind.
+      this.reconnectTimer = null;
       if (this.stopped) return;
       try {
         await this.connectDeepgram();

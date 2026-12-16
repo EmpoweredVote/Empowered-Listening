@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const query = vi.fn();
 
@@ -9,8 +9,22 @@ vi.mock('@/lib/supabase/broadcast', () => ({ sendBroadcast: vi.fn().mockResolved
 /** The options the connection last handed to Deepgram's `listen.v1.connect`. */
 let connectOptions: Record<string, unknown> | null = null;
 
-/** The callbacks the connection registered on its socket, by event name. */
-const socketHandlers = new Map<string, (...args: never[]) => void>();
+/**
+ * One fake socket per `connect`, kept in order.
+ *
+ * Reconnect bugs are about what the *previous* socket can still do, so a
+ * single shared handler map cannot express them — each generation keeps its
+ * own handlers and its own `close` spy.
+ */
+interface FakeSocket {
+  handlers: Map<string, (...args: never[]) => void>;
+  close: ReturnType<typeof vi.fn>;
+  fire(event: string, arg?: unknown): Promise<void>;
+}
+const sockets: FakeSocket[] = [];
+
+/** Set to make the next socket never reach `open`, as a refused connect does. */
+let failNextOpen = false;
 
 vi.mock('@deepgram/sdk', () => ({
   DefaultDeepgramClient: class {
@@ -18,13 +32,25 @@ vi.mock('@deepgram/sdk', () => ({
       v1: {
         connect: async (options: Record<string, unknown>) => {
           connectOptions = options;
+          const handlers = new Map<string, (...args: never[]) => void>();
+          const refuse = failNextOpen;
+          failNextOpen = false;
+          const socket: FakeSocket = {
+            handlers,
+            close: vi.fn(),
+            fire: async (event, arg) => {
+              await (handlers.get(event) as unknown as (a?: unknown) => Promise<void> | void)?.(arg);
+            },
+          };
+          sockets.push(socket);
           return {
             on: (event: string, cb: (...args: never[]) => void) => {
-              socketHandlers.set(event, cb);
-              // `on('open')` resolves the connection's own readiness promise.
-              if (event === 'open') (cb as () => void)();
+              handlers.set(event, cb);
+              // The connection's readiness promise settles on one of these.
+              if (event === 'open' && !refuse) (cb as () => void)();
+              if (event === 'error' && refuse) (cb as unknown as (e: Error) => void)(new Error('refused'));
             },
-            close: () => {},
+            close: socket.close,
             sendMedia: () => {},
           };
         },
@@ -38,7 +64,8 @@ import { DeepgramLiveConnection } from './deepgram-connection';
 beforeEach(() => {
   query.mockReset().mockResolvedValue({ rows: [] });
   connectOptions = null;
-  socketHandlers.clear();
+  sockets.length = 0;
+  failNextOpen = false;
 });
 
 describe('DeepgramLiveConnection transcript attribution', () => {
@@ -118,7 +145,7 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
   async function connectionHolding(...chunks: { text: string; confidence?: number }[]) {
     const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
     await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
-    const onMessage = socketHandlers.get('message') as unknown as (d: unknown) => Promise<void>;
+    const onMessage = (d: unknown) => sockets[sockets.length - 1].fire('message', d);
     for (const c of chunks) {
       await onMessage({
         ...RESULTS,
@@ -185,5 +212,113 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
 
     await utteranceEnd();
     expect(query).not.toHaveBeenCalled();
+  });
+});
+
+
+/**
+ * Reconnect: issue #195.
+ *
+ * The three failures are one chain — a doubled timer makes two sockets, a
+ * stale socket keeps writing into the shared buffer, and a backoff that never
+ * resets makes the window longer every time round.
+ */
+describe('DeepgramLiveConnection reconnect', () => {
+  async function connected() {
+    const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
+    await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
+    return conn;
+  }
+
+  const results = (text: string) => ({
+    type: 'Results', is_final: true, speech_final: false,
+    channel: { alternatives: [{ transcript: text, confidence: 0.9 }] },
+  });
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('arms one reconnect when a socket errors and then closes', async () => {
+    await connected();
+
+    // A socket error is normally followed by a close. Both handlers call
+    // scheduleReconnect, and the second assignment used to orphan the first
+    // timer handle — which still fired, opening a second socket.
+    await sockets[0].fire('error', Object.assign(new Error('boom'), { status: 500 }));
+    await sockets[0].fire('close');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('waits the backoff before reconnecting', async () => {
+    await connected();
+    await sockets[0].fire('close');
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('starts the backoff over after a connection that stayed up', async () => {
+    await connected();
+    await sockets[0].fire('close');
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // The replacement serves a long stretch of the debate, then drops.
+    await vi.advanceTimersByTimeAsync(120_000);
+    await sockets[1].fire('close');
+
+    // A healthy connection that drops is the first attempt again, not the
+    // second: the delay should reflect current trouble, not lifetime trouble.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it('keeps backing off when a socket drops straight after opening', async () => {
+    await connected();
+    await sockets[0].fire('close');
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // Flapping, not healthy: no credit for opening.
+    await sockets[1].fire('close');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(3);
+  });
+
+  it('ignores a replaced socket that is still delivering transcripts', async () => {
+    await connected();
+    await sockets[0].fire('close');
+    await vi.advanceTimersByTimeAsync(1000);
+    query.mockClear();
+
+    await sockets[0].fire('message', results('words from a dead socket'));
+    await sockets[0].fire('message', { type: 'UtteranceEnd', channel: [0, 1], last_word_end: 1 });
+
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('closes the replaced socket instead of leaving it streaming', async () => {
+    await connected();
+    await sockets[0].fire('close');
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(sockets[0].close).toHaveBeenCalled();
+  });
+
+  it('closes a socket that never reaches open', async () => {
+    const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
+    failNextOpen = true;
+
+    await expect(
+      (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram(),
+    ).rejects.toThrow();
+
+    // Nobody holds a reference to it, so nothing else will ever close it —
+    // and an unclosed Deepgram stream is billed.
+    expect(sockets[0].close).toHaveBeenCalled();
   });
 });
