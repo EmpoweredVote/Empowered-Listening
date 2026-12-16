@@ -1,6 +1,6 @@
 import { getAccountMe, type AccountMe } from '@/lib/auth/account';
 
-class TierError extends Error {
+export class TierError extends Error {
   code: string;
   constructor(message: string, code: string) {
     super(message);

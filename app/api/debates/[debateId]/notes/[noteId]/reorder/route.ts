@@ -4,7 +4,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getPool } from '@/lib/db/pool';
 import { verifyToken } from '@/lib/auth/jwks';
-import { requireConnectedTier, mapTierError } from '@/lib/auth/connected';
+import { mapTierError } from '@/lib/auth/connected';
+import { requireChecklistAccess } from '@/lib/notes/checklist-access';
 
 /** Return the raw bearer string, or null if missing/malformed. */
 function getBearerFromRequest(req: NextRequest): string | null {
@@ -24,7 +25,7 @@ const reorderBodySchema = z.object({
  * The noteId path param identifies the most-recently-moved item for URL
  * symmetry, but the server operates on the full orderedIds array in the body.
  *
- * Requires Connected or Empowered tier.
+ * Requires Connected or Empowered tier, or a debater seat in this debate (#154).
  */
 export async function PUT(
   req: NextRequest,
@@ -44,9 +45,12 @@ export async function PUT(
     return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
   }
 
-  // Tier check — Inform accounts cannot reorder notes
+  const pool = getPool();
+
+  // Reordering is a rebuttal-checklist write: Connected and up, or a seated
+  // debater on any tier (#154).
   try {
-    await requireConnectedTier(bearer);
+    await requireChecklistAccess(pool, bearer, debateId, userId);
   } catch (err) {
     const { status, body } = mapTierError(err);
     return NextResponse.json(body, { status });
@@ -59,8 +63,6 @@ export async function PUT(
   }
 
   const { orderedIds } = parsed.data;
-
-  const pool = getPool();
 
   // Ownership check: all submitted IDs must belong to this user + debate
   const ownershipResult = await pool.query<{ id: string }>(

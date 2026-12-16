@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getPool } from '@/lib/db/pool';
 import { verifyToken } from '@/lib/auth/jwks';
 import { requireConnectedTier, mapTierError } from '@/lib/auth/connected';
+import { requireChecklistAccess } from '@/lib/notes/checklist-access';
 import type { NoteRow } from '@/app/api/debates/[debateId]/notes/route';
 
 const NOTE_COLUMNS = `
@@ -52,7 +53,8 @@ const putBodySchema = z
  *
  * Updates note content and marks is_edited=true.  Returns 404 for both
  * "not found" and "not owned" — no ownership info is leaked.
- * Requires Connected or Empowered tier.
+ * Requires Connected or Empowered tier, except that a seated debater may
+ * change rebuttalOrder alone on any tier (#154).
  */
 export async function PUT(
   req: NextRequest,
@@ -72,14 +74,6 @@ export async function PUT(
     return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
   }
 
-  // Tier check — Inform accounts cannot edit notes
-  try {
-    await requireConnectedTier(bearer);
-  } catch (err) {
-    const { status, body } = mapTierError(err);
-    return NextResponse.json(body, { status });
-  }
-
   const rawBody = await req.json().catch(() => null);
   const parsed = putBodySchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -90,6 +84,20 @@ export async function PUT(
   const updatingRebuttalOrder = rebuttalOrder !== undefined;
 
   const pool = getPool();
+
+  // Tier check — Inform accounts cannot edit notes. Moving a note in or out
+  // of the rebuttal checklist without touching its text is a checklist write,
+  // which a seated debater may make on any tier (#154).
+  try {
+    if (content === undefined) {
+      await requireChecklistAccess(pool, bearer, debateId, userId);
+    } else {
+      await requireConnectedTier(bearer);
+    }
+  } catch (err) {
+    const { status, body } = mapTierError(err);
+    return NextResponse.json(body, { status });
+  }
   const result = await pool.query<NoteRow>(
     `UPDATE listening.notes
      SET
