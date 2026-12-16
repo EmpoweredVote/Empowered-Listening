@@ -118,6 +118,17 @@ own cross-examination short (found in the sitting of 2026-12-14). The gate is
 rendering copy and `app/api/debates/[debateId]/segments/[segmentId]/route.ts` the early refusal.
 All three change together, and if they disagree the SQL wins.
 
+🔴 **The moderator clause is checked first, and in a two-person debate that gives the chair the
+button during their own cross-examination.** A chair who also debates holds two seats —
+`debate_speakers` has no unique constraint on `(debate_id, user_id)` — so the moderator clause
+matches and returns before the questioner clause is reached. The witness-chair can end a CX in
+which they are being questioned, which is the shape the rule above exists to prevent. **It is
+left that way on purpose** (*Chris*, 2026-12-15): a two-person sitting has exactly one chair, so
+a rule that stripped their control mid-CX would leave a stuck debate with nobody able to end it.
+Final say outranks the narrowing. Ranking the seats so the questioner rule wins was considered
+and rejected for that reason. `end-segment-authz.test.ts` pins the behaviour, so a future
+"fix" has to be a decision rather than a tidy-up.
+
 **The gap between segments is a per-debate setting**, `listening.debates.between_segments`,
 typed as `BetweenSegments` in the same module. `none` — the server starts the next segment the
 moment one ends (`advanceToNextSegment`, `lib/debate/end-segment-flow.ts`). `moderator` — the gap
