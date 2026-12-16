@@ -23,6 +23,14 @@ vi.mock('@/lib/auth/jwks', () => ({ verifyToken: (t: string) => verifyToken(t) }
 vi.mock('@/lib/livekit/tokens', () => ({ mintToken: (a: unknown) => mintToken(a) }));
 vi.mock('@/lib/env', () => ({ env: { LIVEKIT_URL: 'wss://livekit.test' } }));
 
+// The tier check calls ev-accounts. Each test sets what that call answers.
+const requireConnectedTier = vi.fn();
+vi.mock('@/lib/auth/connected', async (orig) => {
+  const real = await orig<typeof import('@/lib/auth/connected')>();
+  return { ...real, requireConnectedTier: (t: string) => requireConnectedTier(t) };
+});
+import { TierError } from '@/lib/auth/connected';
+
 const DEBATE = '0dd0dd00-dead-4ead-8ead-0dd0dd00dead';
 const SEAT = '0dd0dd00-dead-4ead-8ead-0dd0dd005ea7';
 const CALLER = '0dd0dd00-dead-4ead-8ead-0dd0dd00ca11';
@@ -111,6 +119,8 @@ beforeEach(() => {
   mintToken.mockResolvedValue('livekit-jwt');
   verifyToken.mockReset();
   verifyToken.mockResolvedValue({ userId: CALLER });
+  requireConnectedTier.mockReset();
+  requireConnectedTier.mockResolvedValue({ tier: 'connected', account_standing: 'active' });
   statements.length = 0;
   debateStatus = 'scheduled';
   betweenStatements = null;
@@ -149,5 +159,67 @@ describe('POST /token — a deleted member’s seat', () => {
     expect(res.status).not.toBe(200);
     expect(seats[0].user_id).toBeNull();
     expect(mintToken).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Debating needs a Connected account (decided 2026-12-16, #154). The check
+ * runs when a debater seat is CLAIMED, not on every rejoin: a rejoin is a
+ * reconnect mid-debate, and making it depend on ev-accounts answering would
+ * let an accounts outage lock a speaker out of a debate already under way.
+ */
+describe('POST /token — a debater seat needs a Connected account', () => {
+  const inform = () =>
+    requireConnectedTier.mockRejectedValue(new TierError('Connected account required', 'INFORM_TIER'));
+
+  it('refuses an inform-tier account claiming a speaking seat, and claims nothing', async () => {
+    inform();
+    seats = [seat()];
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe('A Connected account is needed to debate');
+    expect(seats[0].user_id).toBeNull();
+    expect(mintToken).not.toHaveBeenCalled();
+    expect(statements.some(s => /^\s*UPDATE/i.test(s))).toBe(false);
+  });
+
+  it('refuses the negative seat the same way', async () => {
+    inform();
+    seats = [seat({ role: 'negative' })];
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect(seats[0].user_id).toBeNull();
+  });
+
+  it('refuses an account whose standing is not active', async () => {
+    requireConnectedTier.mockRejectedValue(new TierError('Account standing prevents this action', 'STANDING'));
+    seats = [seat()];
+    const res = await call();
+    expect(res.status).toBe(403);
+    expect(seats[0].user_id).toBeNull();
+  });
+
+  it('control: a Connected account claims the seat, and the check was asked', async () => {
+    seats = [seat()];
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(seats[0].user_id).toBe(CALLER);
+    expect(requireConnectedTier).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-check a seat the caller already holds: a rejoin survives an accounts outage', async () => {
+    requireConnectedTier.mockRejectedValue(new Error('ev-accounts unreachable'));
+    seats = [seat({ user_id: CALLER })];
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(requireConnectedTier).not.toHaveBeenCalled();
+  });
+
+  it('does not tier-check the moderator seat: moderating is gated by the moderator role', async () => {
+    inform();
+    seats = [seat({ role: 'moderator' })];
+    const res = await call();
+    expect(res.status).toBe(200);
+    expect(requireConnectedTier).not.toHaveBeenCalled();
   });
 });

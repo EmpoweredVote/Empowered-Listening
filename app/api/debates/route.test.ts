@@ -21,6 +21,13 @@ vi.mock('@/lib/auth/require-moderator', () => ({
 vi.mock('@/lib/debate/create', () => ({ createDebate: (i: unknown) => createDebate(i) }));
 vi.mock('@/lib/debate/public-list', () => ({ listPublicDebates: () => listPublicDebates() }));
 
+const requireConnectedTier = vi.fn();
+vi.mock('@/lib/auth/connected', async (orig) => {
+  const real = await orig<typeof import('@/lib/auth/connected')>();
+  return { ...real, requireConnectedTier: (t: string) => requireConnectedTier(t) };
+});
+import { TierError } from '@/lib/auth/connected';
+
 import { POST } from './route';
 
 const MOD = 'user-mod';
@@ -42,7 +49,8 @@ function post(body: unknown) {
 }
 
 beforeEach(() => {
-  for (const m of [requireModeratorFromRequest, createDebate, listPublicDebates]) m.mockReset();
+  for (const m of [requireModeratorFromRequest, createDebate, listPublicDebates, requireConnectedTier]) m.mockReset();
+  requireConnectedTier.mockResolvedValue({ tier: 'connected', account_standing: 'active' });
   requireModeratorFromRequest.mockResolvedValue(MOD);
   createDebate.mockResolvedValue({ debateId: 'd', roomName: 'r' });
 });
@@ -83,5 +91,33 @@ describe('POST /api/debates and the side the moderator takes', () => {
     expect(createDebate).toHaveBeenCalledWith(
       expect.objectContaining({ moderatorUserId: MOD }),
     );
+  });
+});
+
+/**
+ * A chair who debates takes a speaking seat at creation, without ever going
+ * through the seat claim in POST /token -- so the Connected rule (#154,
+ * 2026-12-16) is checked here too.
+ */
+describe('POST /api/debates: a moderator who takes a side needs a Connected account', () => {
+  it('refuses an inform-tier moderator taking a side, and creates nothing', async () => {
+    requireConnectedTier.mockRejectedValue(new TierError('Connected account required', 'INFORM_TIER'));
+    const res = await post({ ...VALID, moderatorSide: 'affirmative' });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe('A Connected account is needed to debate');
+    expect(createDebate).not.toHaveBeenCalled();
+  });
+
+  it('control: a Connected moderator taking a side creates the debate', async () => {
+    const res = await post({ ...VALID, moderatorSide: 'negative' });
+    expect(res.status).toBe(201);
+    expect(requireConnectedTier).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not tier-check a moderator who only moderates', async () => {
+    requireConnectedTier.mockRejectedValue(new TierError('Connected account required', 'INFORM_TIER'));
+    const res = await post(VALID);
+    expect(res.status).toBe(201);
+    expect(requireConnectedTier).not.toHaveBeenCalled();
   });
 });

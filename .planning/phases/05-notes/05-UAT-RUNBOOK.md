@@ -558,15 +558,14 @@ of the table is no longer "expect this" but "this was fixed, say so if it isn't"
 `#69` is the only one still open, and closing it is one of the reasons for the
 sitting.
 
-**Two more that must not be filed as findings:**
+**Two more that are not bugs and must not be filed as findings:**
 
-- *(Resolved by #154.)* A speaker on the `inform` tier used to lose their
-  rebuttal checklist to the note-taking tier gate. The checklist now follows the
-  seat: an `inform` debater gets it, and can add to it from the transcript,
-  reorder it and demote from it. What they still do not get is the free-typed
-  notes editor — "Upgrade to Connected to take other notes" under the checklist
-  is correct, not a finding. Speakers no longer need to be on `connected`
-  before the sitting.
+- **An `inform`-tier account cannot take a debater seat.** Debating needs a
+  `connected` or `empowered` account (decided 2026-12-16, #154): opening a
+  speaker share link on `inform` is refused with "A Connected account is
+  needed to debate." That is the rule, not a finding. **Put both speakers on
+  `connected` or above before the sitting.** A seat already held keeps working
+  if the tier changes later; the check runs when the seat is claimed.
 - **No speaker-side prep control.** Prep stays in the moderator's Run of show.
   `listening.start_prep_time` already authorises the target speaker, so it is
   available for the asking — deliberately not in this build.

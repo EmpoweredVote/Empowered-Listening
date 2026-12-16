@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createDebate } from '@/lib/debate/create';
+import { requireConnectedTier, TierError } from '@/lib/auth/connected';
 import { requireModeratorFromRequest, ModeratorGateError } from '@/lib/auth/require-moderator';
 import { scheduledStartSchema } from '@/lib/moderator/schedule';
 import { listPublicDebates } from '@/lib/debate/public-list';
@@ -74,6 +75,25 @@ export async function POST(req: NextRequest) {
   const parsed = bodySchema.safeParse(rawBody);
   if (!parsed.success) {
     return NextResponse.json({ error: 'Invalid input', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+  }
+
+  // A chair who takes a side is seated as a debater here, without going
+  // through the seat claim in POST /token, so the same rule applies: debating
+  // needs a Connected account (decided 2026-12-16, #154).
+  if (parsed.data.moderatorSide !== undefined) {
+    const authHeader = req.headers.get('authorization') ?? '';
+    try {
+      await requireConnectedTier(authHeader.replace(/^Bearer /, ''));
+    } catch (err) {
+      if (err instanceof TierError && err.code === 'INFORM_TIER') {
+        return NextResponse.json({ error: 'A Connected account is needed to debate' }, { status: 403 });
+      }
+      if (err instanceof TierError) {
+        return NextResponse.json({ error: err.message }, { status: 403 });
+      }
+      console.error('[POST /api/debates] tier check failed:', err);
+      return NextResponse.json({ error: 'Could not check your account. Try again.' }, { status: 503 });
+    }
   }
 
   try {

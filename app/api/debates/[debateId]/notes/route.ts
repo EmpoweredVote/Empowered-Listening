@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { getPool } from '@/lib/db/pool';
 import { verifyToken } from '@/lib/auth/jwks';
 import { requireConnectedTier, mapTierError } from '@/lib/auth/connected';
-import { requireChecklistAccess } from '@/lib/notes/checklist-access';
 
 /**
  * NoteRow — shape returned by every notes API endpoint.
@@ -135,8 +134,7 @@ const postBodySchema = z.object({
  * POST /api/debates/[debateId]/notes
  *
  * Creates a new note for the authenticated Connected/Empowered user.
- * Inform-tier accounts receive 403 — unless the note goes straight into the
- * rebuttal checklist and they hold a debater seat in this debate (#154).
+ * Inform-tier accounts receive 403.
  */
 export async function POST(
   req: NextRequest,
@@ -155,6 +153,14 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid token' }, { status: 401 });
   }
 
+  // Tier check — Inform accounts cannot create notes
+  try {
+    await requireConnectedTier(bearer);
+  } catch (err) {
+    const { status, body } = mapTierError(err);
+    return NextResponse.json(body, { status });
+  }
+
   const rawBody = await req.json().catch(() => null);
   const parsed = postBodySchema.safeParse(rawBody);
   if (!parsed.success) {
@@ -164,20 +170,6 @@ export async function POST(
   const { content, debateTimeMmss, sourceTranscriptEntryId, addToRebuttal } = parsed.data;
 
   const pool = getPool();
-
-  // Tier check — Inform accounts cannot create notes. A note created straight
-  // into the rebuttal checklist is the exception for a seated debater (#154):
-  // the checklist follows the seat, not the tier.
-  try {
-    if (addToRebuttal) {
-      await requireChecklistAccess(pool, bearer, debateId, userId);
-    } else {
-      await requireConnectedTier(bearer);
-    }
-  } catch (err) {
-    const { status, body } = mapTierError(err);
-    return NextResponse.json(body, { status });
-  }
 
   let result: { rows: NoteRow[] };
 

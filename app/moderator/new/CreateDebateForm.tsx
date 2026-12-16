@@ -13,7 +13,12 @@ const PANEL =
   'rounded-2xl border border-gray-200/60 bg-white p-6 shadow-sm dark:border-white/[0.06] dark:bg-gray-900';
 
 /** Turns a failed POST /api/debates into something a moderator can act on. */
-function messageFor(status: number): string {
+function messageFor(status: number, serverError?: string): string {
+  // Taking a side needs a Connected account (#154). The same 403 status also
+  // means "no moderator role", so the server's sentence tells them apart.
+  if (status === 403 && serverError === 'A Connected account is needed to debate') {
+    return 'Taking a side means debating, and debating needs a Connected account. Upgrade this account, or create the debate without taking a side.';
+  }
   if (status === 400) {
     return 'Something in the form needs another look: the topic needs 3 to 200 characters, and each name 1 to 80.';
   }
@@ -68,8 +73,14 @@ export function CreateDebateForm({ when = 'scheduled' }: { when?: 'scheduled' | 
 
       });
       if (!res.ok) {
-        console.error('[create-debate] failed', res.status, await res.text().catch(() => ''));
-        return messageFor(res.status);
+        const text = await res.text().catch(() => '');
+        console.error('[create-debate] failed', res.status, text);
+        let serverError: string | undefined;
+        try {
+          const body = JSON.parse(text) as { error?: unknown };
+          if (typeof body.error === 'string') serverError = body.error;
+        } catch { /* not JSON */ }
+        return messageFor(res.status, serverError);
       }
       const result = (await res.json()) as { debateId: string };
       // Scheduled: back to the dashboard, which confirms it and lists it under
