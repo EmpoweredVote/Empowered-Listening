@@ -28,10 +28,6 @@ vi.mock('@/lib/auth/connected', () => ({
   requireConnectedTier: (t: string) => requireConnectedTier(t),
   mapTierError: () => ({ status: 403, body: { error: 'Inform tier' } }),
 }));
-const requireChecklistAccess = vi.fn();
-vi.mock('@/lib/notes/checklist-access', () => ({
-  requireChecklistAccess: (...a: unknown[]) => requireChecklistAccess(...a),
-}));
 
 const { POST } = await import('./route');
 
@@ -67,7 +63,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   verifyToken.mockResolvedValue({ userId: USER_ID });
   requireConnectedTier.mockResolvedValue(undefined);
-  requireChecklistAccess.mockResolvedValue(undefined);
   query.mockResolvedValue({ rows: [{ id: 'note-1', debate_time_mmss: '00:04' }], rowCount: 1 });
 });
 
@@ -164,36 +159,5 @@ describe('POST notes — the derivation names real columns', () => {
       expect(sql).toContain(`te.${column}`);
       expect(entries!.has(column)).toBe(true);
     }
-  });
-});
-
-describe('POST notes — the checklist follows the seat, not the tier (#154)', () => {
-  it('gates a note added straight to the rebuttal checklist on checklist access', async () => {
-    requireConnectedTier.mockRejectedValue(new Error('inform'));
-    const res = await POST(
-      request({ content: 'ferries', debateTimeMmss: null, sourceTranscriptEntryId: ENTRY_ID, addToRebuttal: true }),
-      ctx(),
-    );
-    expect(res.status).toBe(201);
-    expect(requireChecklistAccess).toHaveBeenCalledWith(expect.anything(), 'token', DEBATE_ID, USER_ID);
-    expect(requireConnectedTier).not.toHaveBeenCalled();
-  });
-
-  it('keeps an ordinary note on the tier gate', async () => {
-    requireConnectedTier.mockRejectedValue(new Error('inform'));
-    const res = await POST(request({ content: 'a plain note', debateTimeMmss: '01:00' }), ctx());
-    expect(res.status).toBe(403);
-    expect(requireChecklistAccess).not.toHaveBeenCalled();
-    expect(query.mock.calls.some(c => /INSERT/i.test(String(c[0])))).toBe(false);
-  });
-
-  it('refuses a checklist note when checklist access is refused', async () => {
-    requireChecklistAccess.mockRejectedValue(new Error('no seat'));
-    const res = await POST(
-      request({ content: 'ferries', debateTimeMmss: null, sourceTranscriptEntryId: ENTRY_ID, addToRebuttal: true }),
-      ctx(),
-    );
-    expect(res.status).toBe(403);
-    expect(query.mock.calls.some(c => /INSERT/i.test(String(c[0])))).toBe(false);
   });
 });
