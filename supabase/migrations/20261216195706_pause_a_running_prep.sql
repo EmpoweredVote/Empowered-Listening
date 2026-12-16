@@ -116,7 +116,7 @@ BEGIN
   -- Above the UPDATE that nulls the column.
   v_prep_owner := v_segment.prep_speaker_id;
 
-  -- 🔴 To the pause, if there is one. The pause is charged to nobody.
+  -- To the pause, if there is one. The pause is charged to nobody.
   v_elapsed := GREATEST(0, CEIL(EXTRACT(EPOCH FROM (
     COALESCE(v_segment.prep_paused_at, NOW()) - v_segment.prep_started_at
   )))::integer);

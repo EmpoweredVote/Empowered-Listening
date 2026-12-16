@@ -833,7 +833,7 @@ functions still carry `{postgres=X/postgres}`.
 
 ## Known gaps, accepted
 
-> **Closed by #163** (migration `20261216183000_pause_a_running_prep.sql`,
+> **Closed by #163** (migration `20261216195706_pause_a_running_prep.sql`,
 > pending apply). Built as two sibling functions, `pause_prep` and
 > `resume_prep`, rather than by widening `pause_segment` / `resume_segment`, so
 > segment pause stays exactly as deployed. A paused prep stays `upcoming` with
