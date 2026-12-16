@@ -15,10 +15,10 @@
  * is the real utterance boundary. This buffer accumulates committed chunks and
  * releases them as one row when that boundary arrives.
  *
- * Nothing here rewrites words. The debate transcript is a verbatim civic
- * record, which is why `punctuate` and `smart_format` stay off and
- * `filler_words` stays on; grouping only decides where one row ends and the
- * next begins, and the words inside are joined exactly as Deepgram sent them.
+ * Nothing here rewrites words. Deepgram's `smart_format` already punctuates
+ * and writes numbers, dates and money in written form, and `filler_words`
+ * stays on; grouping only decides where one row ends and the next begins, and
+ * the chunks inside are joined exactly as Deepgram sent them.
  */
 
 /**

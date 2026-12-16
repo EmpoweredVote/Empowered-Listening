@@ -44,8 +44,13 @@ export class DeepgramLiveConnection {
       model: 'nova-3',
       language: 'en-US',
       interim_results: 'true',
-      smart_format: 'false',
-      punctuate: 'false',
+      // Punctuation, capitals, and written forms for numbers, dates and money
+      // ("twenty five percent" -> "25%"). smart_format implies punctuate; both
+      // are set so turning one off later does not silently drop the other.
+      // This trades a strictly verbatim record for a readable one -- see the
+      // 2026-12-16 entry in .planning/STATE.md.
+      smart_format: 'true',
+      punctuate: 'true',
       // Deepgram's default endpointing is 10ms, which calls a pause between
       // ordinary words and fires `speech_final` mid-sentence. Half a second is
       // a pause a listener would hear as one, so utterance boundaries land
