@@ -40,7 +40,11 @@ function migration(): { file: string; sql: string } {
 
 /** SQL with `--` comments removed, so a comment that names a rule is not mistaken for code. */
 function code(sql: string): string {
-  return sql.split('\n').map((l) => l.replace(/--.*$/, '')).join('\n');
+  // 🔴 `split(/\r?\n/)`, not `split('\n')`: on a CRLF checkout the latter
+  // leaves `\r` at the end of every line, and `--.*$` cannot reach past it
+  // (`.` does not match `\r`; `$` without `m` is end-of-string), so nothing
+  // is stripped and these assertions read prose as SQL. See the test above.
+  return sql.split(/\r?\n/).map((l) => l.replace(/--.*$/, '')).join('\n');
 }
 
 function bodyOf(sql: string, fn: string): string {
@@ -54,6 +58,23 @@ function bodyOf(sql: string, fn: string): string {
 
 const SQL = migration().sql;
 const CODE = code(SQL);
+
+/**
+ * 🔴 The comment stripper has to survive a CRLF checkout.
+ *
+ * `.` does not match `\r`, and `$` without the `m` flag matches only
+ * end-of-string, so `/--.*$/` applied to lines from `split('\n')` strips
+ * nothing at all when the working tree has CRLF endings. Every assertion that
+ * reads `CODE` then matches the file's prose as well as its SQL — which is
+ * how `grants EXECUTE to nobody` came to fail on the very comment that says
+ * no GRANT is in the file (Windows only, 2026-12-16).
+ *
+ * Written with explicit `\r\n` so it fails on a LF checkout too: on CI, where
+ * the bug cannot reproduce, this is the only thing holding the line.
+ */
+it('strips a comment from a CRLF line, not only an LF one', () => {
+  expect(code('SELECT 1; -- no GRANT here\r\nSELECT 2;')).not.toMatch(/\bGRANT\b/i);
+});
 
 describe('the prep-pause migration', () => {
   it('closes every dollar-quoted body it opens', () => {
