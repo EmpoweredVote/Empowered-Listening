@@ -44,7 +44,16 @@ export const MAX_UTTERANCE_MS = 15_000;
 export interface FinalChunk {
   text: string;
   confidence: number;
-  /** Deepgram's `speech_final` — endpointing detected a pause. */
+  /**
+   * Deepgram's `speech_final` — endpointing detected a pause.
+   *
+   * 🔴 Nothing reads this. It was the release condition until 2026-12-16 and is
+   * kept because the connection reads it off the wire either way, and because
+   * it is the lever to reach for if `UtteranceEnd` turns out to arrive before
+   * the last `is_final` of its own utterance — an ordering Deepgram does not
+   * document. Do not restore it as a boundary without that measurement: firing
+   * on it is what broke rows at clauses (#138).
+   */
   speechFinal: boolean;
   receivedAt: Date;
 }
@@ -84,8 +93,6 @@ export class UtteranceBuffer {
     // A dropped chunk can still carry the boundary, but there is nothing to
     // close if no chunk has survived the floor yet.
     if (this.chunks.length === 0) return null;
-
-    if (chunk.speechFinal) return this.flush();
 
     const elapsed = chunk.receivedAt.getTime() - this.chunks[0].receivedAt.getTime();
     if (elapsed >= this.maxUtteranceMs) return this.flush();
