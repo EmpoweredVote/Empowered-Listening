@@ -175,6 +175,21 @@ describe('UtteranceBuffer', () => {
       expect(buffer.add(chunk('second', MAX_UTTERANCE_MS * 3))).toBeNull();
     });
 
+    /**
+     * `elapsed` is measured from `chunk.receivedAt` whether or not that chunk
+     * survived the confidence floor. A speaker who never pauses in a noisy
+     * room may send nothing *but* sub-floor chunks for a stretch, and the cap
+     * is the only automatic release left — so it has to trip on one.
+     */
+    it('trips on a chunk that was itself dropped as noise', () => {
+      const buffer = new UtteranceBuffer();
+
+      buffer.add(chunk('still going', 0));
+      const utterance = buffer.add(chunk('hiss', MAX_UTTERANCE_MS, { confidence: 0.01 }));
+
+      expect(utterance?.text).toBe('still going');
+    });
+
     it('is configurable', () => {
       const buffer = new UtteranceBuffer(1000);
 

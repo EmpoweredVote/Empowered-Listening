@@ -26,7 +26,9 @@
  *
  * Deepgram's own recommended logic is the opposite — treat `speech_final` as
  * the boundary and ignore an `UtteranceEnd` that follows it. The inversion is
- * deliberate, and it costs a second of delay on every row. See
+ * deliberate. It costs at least a second of delay on every row — and for an
+ * unbroken stretch of speech with no word gap, the row does not land until the
+ * cap below, during which the committed rail does not advance at all. See
  * `docs/superpowers/specs/2026-12-16-utterance-end-boundaries-design.md`.
  *
  * Nothing here rewrites words. Deepgram's `smart_format` already punctuates
@@ -44,13 +46,16 @@
 export const CONFIDENCE_FLOOR = 0.1;
 
 /**
- * Release an utterance after this long even without a `speech_final`.
+ * Release an utterance after this long even without an `UtteranceEnd`.
  *
- * `speech_final` depends on endpointing finding a pause. A speaker who does not
- * pause — or a noisy room that keeps the detector from firing — would otherwise
- * buffer indefinitely and lose the whole stretch if the socket then dropped.
- * Fifteen seconds is a long sentence but still a readable paragraph, so the
- * failure mode is an over-long row rather than a lost one.
+ * 🔴 Since 2026-12-16 this is the ONLY automatic release inside `add` — every
+ * other boundary reaches the buffer as a `flush()` from the connection. A
+ * speaker who does not pause, or an `UtteranceEnd` that never arrives, would
+ * otherwise buffer indefinitely and lose the whole stretch if the socket then
+ * dropped. Fifteen seconds is a long sentence but still a readable paragraph,
+ * so the failure mode stays an over-long row rather than a lost one, which is
+ * the spec's anti-goal. Do not shorten it to chase latency, and do not remove
+ * it: it is load-bearing in a way it was not when `speech_final` also released.
  */
 export const MAX_UTTERANCE_MS = 15_000;
 
@@ -104,8 +109,8 @@ export class UtteranceBuffer {
       this.chunks.push({ ...chunk, text });
     }
 
-    // A dropped chunk can still carry the boundary, but there is nothing to
-    // close if no chunk has survived the floor yet.
+    // A dropped chunk still counts toward the cap below — see its test — but
+    // there is nothing to close if no chunk has survived the floor yet.
     if (this.chunks.length === 0) return null;
 
     const elapsed = chunk.receivedAt.getTime() - this.chunks[0].receivedAt.getTime();

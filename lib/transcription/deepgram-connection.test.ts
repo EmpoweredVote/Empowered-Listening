@@ -125,7 +125,16 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
         channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
       });
     }
-    return { conn, utteranceEnd: () => onMessage({ type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.1 }) };
+    const results = (c: { text: string; confidence?: number }) =>
+      onMessage({
+        ...RESULTS,
+        channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
+      });
+    return {
+      conn,
+      results,
+      utteranceEnd: () => onMessage({ type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.1 }),
+    };
   }
 
   it('writes the buffered utterance as one row when UtteranceEnd arrives', async () => {
@@ -148,6 +157,25 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
     const { utteranceEnd } = await connectionHolding({ text: 'hiss', confidence: 0.01 });
     await utteranceEnd();
     expect(query).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A chunk arriving after `stop()` must not be buffered.
+   *
+   * `stop()` has already flushed, so anything buffered after it has no
+   * boundary left to release it: `UtteranceEnd` is suppressed and the object
+   * is discarded. Asserting only "no row was written" would pass with the
+   * guard deleted, because an empty buffer writes nothing either way — so the
+   * assertion is on the buffer, which is the thing that changes.
+   */
+  it('does not buffer a chunk that arrives after stop()', async () => {
+    const { conn, results } = await connectionHolding({ text: 'closing words' });
+    await conn.stop();
+
+    await results({ text: 'a late frame' });
+
+    const buffer = (conn as unknown as { buffer: { hasPending: boolean } }).buffer;
+    expect(buffer.hasPending).toBe(false);
   });
 
   it('writes nothing when UtteranceEnd arrives after stop()', async () => {
