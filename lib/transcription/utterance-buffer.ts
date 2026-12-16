@@ -48,14 +48,20 @@ export const CONFIDENCE_FLOOR = 0.1;
 /**
  * Release an utterance after this long even without an `UtteranceEnd`.
  *
- * 🔴 Since 2026-12-16 this is the ONLY automatic release inside `add` — every
- * other boundary reaches the buffer as a `flush()` from the connection. A
- * speaker who does not pause, or an `UtteranceEnd` that never arrives, would
- * otherwise buffer indefinitely and lose the whole stretch if the socket then
- * dropped. Fifteen seconds is a long sentence but still a readable paragraph,
- * so the failure mode stays an over-long row rather than a lost one, which is
- * the spec's anti-goal. Do not shorten it to chase latency, and do not remove
- * it: it is load-bearing in a way it was not when `speech_final` also released.
+ * 🔴 **The cap that actually backstops a missing `UtteranceEnd` is the wall
+ * clock in `DeepgramLiveConnection.syncUtteranceTimer`, not the check below.**
+ * The check below runs only when another chunk arrives, and the case this cap
+ * exists for is the case where none does: `UtteranceEnd` and `speech_final`
+ * are both computed from audio Deepgram is still receiving, so a stream that
+ * stops yields neither a boundary nor a chunk. Read the connection's comment
+ * before reasoning about what releases a row.
+ *
+ * What the check below still buys is a synchronous bound that survives an
+ * event loop too busy to run the timer on time. Fifteen seconds is a long
+ * sentence but still a readable paragraph, so the failure mode is an over-long
+ * row rather than a lost one, which is the spec's anti-goal. Do not shorten it
+ * to chase latency, and do not remove either half: together they are
+ * load-bearing in a way neither was when `speech_final` also released.
  */
 export const MAX_UTTERANCE_MS = 15_000;
 

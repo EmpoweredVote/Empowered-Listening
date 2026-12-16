@@ -60,6 +60,7 @@ vi.mock('@deepgram/sdk', () => ({
 }));
 
 import { DeepgramLiveConnection } from './deepgram-connection';
+import { MAX_UTTERANCE_MS } from './utterance-buffer';
 
 beforeEach(() => {
   query.mockReset().mockResolvedValue({ rows: [] });
@@ -138,31 +139,27 @@ describe('DeepgramLiveConnection transcription options', () => {
  * clauses *because* endpointing fires eagerly (#138). The inversion is
  * deliberate — see the 2026-12-16 design doc.
  */
-describe('DeepgramLiveConnection UtteranceEnd handling', () => {
-  const RESULTS = { type: 'Results', is_final: true, speech_final: false };
+const RESULTS = { type: 'Results', is_final: true, speech_final: false };
 
-  /** A connection with its socket handlers registered and `chunks` buffered. */
-  async function connectionHolding(...chunks: { text: string; confidence?: number }[]) {
-    const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
-    await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
-    const onMessage = (d: unknown) => sockets[sockets.length - 1].fire('message', d);
-    for (const c of chunks) {
-      await onMessage({
-        ...RESULTS,
-        channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
-      });
-    }
-    const results = (c: { text: string; confidence?: number }) =>
-      onMessage({
-        ...RESULTS,
-        channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
-      });
-    return {
-      conn,
-      results,
-      utteranceEnd: () => onMessage({ type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.1 }),
-    };
-  }
+/** A connection with its socket handlers registered and `chunks` buffered. */
+async function connectionHolding(...chunks: { text: string; confidence?: number }[]) {
+  const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
+  await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
+  const onMessage = (d: unknown) => sockets[sockets.length - 1].fire('message', d);
+  const results = (c: { text: string; confidence?: number }) =>
+    onMessage({
+      ...RESULTS,
+      channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
+    });
+  for (const c of chunks) await results(c);
+  return {
+    conn,
+    results,
+    utteranceEnd: () => onMessage({ type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.1 }),
+  };
+}
+
+describe('DeepgramLiveConnection UtteranceEnd handling', () => {
 
   it('writes the buffered utterance as one row when UtteranceEnd arrives', async () => {
     const { utteranceEnd } = await connectionHolding({ text: 'the other screen' }, { text: "you're showing" });
@@ -215,6 +212,90 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
   });
 });
 
+/**
+ * The 15-second cap has to be a clock, not a check run on arrival.
+ *
+ * `UtteranceEnd` and `speech_final` are both computed from audio Deepgram is
+ * still receiving, so the case the cap exists to cover — no boundary ever
+ * arrives — is the same case in which no further chunk arrives either. A cap
+ * evaluated inside `add()` therefore cannot fire in it. A speaker who mutes
+ * mid-segment leaves words buffered: LiveKit keeps the publication up, so the
+ * worker sees no `TrackUnsubscribed` and nothing calls `stop()`. When they
+ * unmute, `add()` finally trips the cap and joins both sides of the silence
+ * into one row stamped at the pre-mute time — and `spoken_at` is what a quoted
+ * note anchors to.
+ */
+describe('DeepgramLiveConnection utterance cap', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('releases the buffer 15s after the first chunk when nothing else arrives', async () => {
+    await connectionHolding({ text: 'closing words' });
+    expect(query).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(MAX_UTTERANCE_MS);
+
+    expect(query).toHaveBeenCalledTimes(1);
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(params[4]).toBe('closing words');
+  });
+
+  /**
+   * Armed on the first chunk, never re-armed by a later one.
+   *
+   * The cap bounds how long a row may be; it is not an idle timer. Re-arming
+   * on each chunk would let continuous speech postpone it for ever, which is
+   * the unbounded row the cap exists to prevent. Asserting on a written row
+   * would not catch it — a re-armed timer orphans its predecessor rather than
+   * cancelling it, and the orphan still fires on time — so the assertion is on
+   * how many are armed.
+   */
+  it('arms one release for the whole utterance, not one per chunk', async () => {
+    const { results } = await connectionHolding({ text: 'a long' });
+    await results({ text: 'unbroken stretch' });
+
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  /**
+   * A row that has already been written must take its release with it.
+   *
+   * Left armed, the previous utterance's clock would cut the next one short —
+   * a speaker who pauses at 14s would have their following sentence released
+   * one second in, mid-word.
+   */
+  it('disarms the release once UtteranceEnd has written the row', async () => {
+    const { utteranceEnd } = await connectionHolding({ text: 'closing words' });
+    await utteranceEnd();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /**
+   * 🔑 The fired timer has to drop its own handle, or the guard against
+   * re-arming refuses every release after the first and the cap fires exactly
+   * once per connection. This is the same trap as the reconnect timer in #196.
+   */
+  it('arms a fresh release for the utterance after a timed one', async () => {
+    const { results } = await connectionHolding({ text: 'first stretch' });
+    await vi.advanceTimersByTimeAsync(MAX_UTTERANCE_MS);
+    query.mockClear();
+
+    await results({ text: 'second stretch' });
+    await vi.advanceTimersByTimeAsync(MAX_UTTERANCE_MS);
+
+    expect(query).toHaveBeenCalledTimes(1);
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(params[4]).toBe('second stretch');
+  });
+
+  it('leaves no release armed after stop()', async () => {
+    const { conn } = await connectionHolding({ text: 'closing words' });
+    await conn.stop();
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 /**
  * Reconnect: issue #195.
