@@ -56,6 +56,16 @@ export class DeepgramLiveConnection {
       // a pause a listener would hear as one, so utterance boundaries land
       // where a reader expects a row to end.
       endpointing: 500,
+      // `UtteranceEnd` is the row boundary, not `speech_final`. It fires on a
+      // gap between transcribed *words*, so unlike endpointing's voice-activity
+      // detector it is not defeated by a room with several mics open. 1000 is
+      // Deepgram's floor: interim results arrive about every second, so a
+      // smaller value measures nothing. `vad_events` is set because the
+      // UtteranceEnd page names only `interim_results` as required while the
+      // endpointing page's examples also set this — the docs disagree, it costs
+      // nothing, and guessing wrong means no boundary ever arrives.
+      utterance_end_ms: 1000,
+      vad_events: 'true',
       extra: { filler_words: 'true' },
       encoding: 'linear16',
       sample_rate: 16000,
@@ -70,6 +80,13 @@ export class DeepgramLiveConnection {
     });
 
     socket.on('message', async (data: any) => {
+      // Deepgram measured a gap between words: the speaker stopped. Whatever is
+      // buffered is one whole utterance and becomes one row.
+      if (data.type === 'UtteranceEnd') {
+        if (this.stopped) return;
+        await this.flushBuffer();
+        return;
+      }
       if (data.type !== 'Results') return;
       const alt = data.channel?.alternatives?.[0];
       if (!alt?.transcript) return;
