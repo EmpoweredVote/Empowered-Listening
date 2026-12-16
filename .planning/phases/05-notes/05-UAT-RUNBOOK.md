@@ -560,13 +560,12 @@ sitting.
 
 **Two more that are not bugs and must not be filed as findings:**
 
-- **A speaker on the `inform` tier sees an upgrade prompt where their rebuttal
-  checklist should be.** `NotesPanel` gates note-taking on `connected` or
-  `empowered`, and the checklist lives inside notes. That was true before the
-  cockpit and the cockpit does not change it. It contradicts the promise that
-  the checklist is core speaker equipment and has its own issue; **make sure
-  both speakers are on `connected` or above before the sitting** or check 1
-  will fail for a reason that has nothing to do with identity.
+- **An `inform`-tier account cannot take a debater seat.** Debating needs a
+  `connected` or `empowered` account (decided 2026-12-16, #154): opening a
+  speaker share link on `inform` is refused with "A Connected account is
+  needed to debate." That is the rule, not a finding. **Put both speakers on
+  `connected` or above before the sitting.** A seat already held keeps working
+  if the tier changes later; the check runs when the seat is claimed.
 - **No speaker-side prep control.** Prep stays in the moderator's Run of show.
   `listening.start_prep_time` already authorises the target speaker, so it is
   available for the asking — deliberately not in this build.

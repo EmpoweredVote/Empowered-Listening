@@ -5,6 +5,7 @@ import { mintToken } from '@/lib/livekit/tokens';
 import { getPool } from '@/lib/db/pool';
 import { isDebateJoinable } from '@/lib/debate/joinable';
 import { env } from '@/lib/env';
+import { requireConnectedTier, TierError } from '@/lib/auth/connected';
 
 const bodySchema = z.object({
   speakerId: z.string().uuid(),
@@ -72,6 +73,27 @@ export async function POST(
   }
 
   if (slot.user_id === null) {
+    // Debating needs a Connected account (decided 2026-12-16, #154): an
+    // `inform` account may watch but not take a speaking seat. Checked at the
+    // claim only. A seat the caller already holds is a rejoin -- often a
+    // reconnect mid-debate -- and must not depend on ev-accounts answering.
+    // The moderator seat is not tier-checked here; moderating is gated by the
+    // moderator role when the debate is created.
+    if (slot.role !== 'moderator') {
+      try {
+        await requireConnectedTier(bearer);
+      } catch (err) {
+        if (err instanceof TierError && err.code === 'INFORM_TIER') {
+          return NextResponse.json({ error: 'A Connected account is needed to debate' }, { status: 403 });
+        }
+        if (err instanceof TierError) {
+          return NextResponse.json({ error: err.message }, { status: 403 });
+        }
+        console.error('[token] tier check failed:', err);
+        return NextResponse.json({ error: 'Could not check your account. Try again.' }, { status: 503 });
+      }
+    }
+
     // Claim the seat.  The status is re-checked inside the UPDATE because the
     // SELECT above is a separate statement — the debate can be cancelled in
     // between — and `user_id IS NULL` makes the claim itself atomic. The
