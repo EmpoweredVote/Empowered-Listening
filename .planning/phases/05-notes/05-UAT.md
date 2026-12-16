@@ -353,11 +353,16 @@ evidence for it:
 > transcript but yeah it still just says connecting the stream what happens if
 > i refresh oh if i refresh it
 
-`punctuate` and `smart_format` are off by deliberate decision — the transcript
+`punctuate` and `smart_format` were off by deliberate decision — the transcript
 is a verbatim civic record and nothing rewrites a speaker's words
 (`utterance-buffer.ts`). The consequence is unpunctuated 40-word blocks. That
 is a product decision between verbatim-and-hard-to-read and
-punctuated-and-slightly-rewritten, and it is **not** a bug. Left open.
+punctuated-and-slightly-rewritten, and it is **not** a bug. ~~Left open.~~
+
+**Decided 2026-12-16 (Chris):** `punctuate` is on, `smart_format` stays off.
+Punctuation and capitalization do not touch the words; smart formatting would
+rewrite a speaker's numbers and dates. Still unmeasured: whether punctuated
+interim results make the live rail churn. Row boundaries remain #138.
 
 `endpointing: 500` is not the problem — the boundaries fall in sensible places.
 

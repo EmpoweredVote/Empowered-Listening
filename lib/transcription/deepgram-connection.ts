@@ -44,8 +44,12 @@ export class DeepgramLiveConnection {
       model: 'nova-3',
       language: 'en-US',
       interim_results: 'true',
+      // `punctuate` adds punctuation and capitalization and leaves the words
+      // alone. `smart_format` would also rewrite numbers, dates, times and
+      // currency — a debater's own figures — so it stays off. See
+      // deepgram-connection.test.ts, which pins both.
       smart_format: 'false',
-      punctuate: 'false',
+      punctuate: 'true',
       // Deepgram's default endpointing is 10ms, which calls a pause between
       // ordinary words and fires `speech_final` mid-sentence. Half a second is
       // a pause a listener would hear as one, so utterance boundaries land
