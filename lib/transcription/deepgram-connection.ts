@@ -3,7 +3,7 @@ import { env } from '@/lib/env';
 import { pool } from '@/lib/db/pool';
 import { sendBroadcast } from '@/lib/supabase/broadcast';
 import { computeDebateTimeMmss } from './debate-time';
-import { UtteranceBuffer, type Utterance } from './utterance-buffer';
+import { UtteranceBuffer, MAX_UTTERANCE_MS, type Utterance } from './utterance-buffer';
 
 /**
  * How long a socket must stay open to count as healthy.
@@ -19,6 +19,7 @@ export class DeepgramLiveConnection {
   private stopped = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private utteranceTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * Which socket is the live one.
    *
@@ -152,6 +153,7 @@ export class DeepgramLiveConnection {
         speechFinal: data.speech_final === true,
         receivedAt: new Date(),
       });
+      this.syncUtteranceTimer();
       if (utterance) await this.writeUtterance(utterance);
     });
 
@@ -244,7 +246,46 @@ export class DeepgramLiveConnection {
    */
   private async flushBuffer(): Promise<void> {
     const utterance = this.buffer.flush();
+    // Before the await: the buffer is already empty, so the release has
+    // nothing left to release whether or not the write succeeds.
+    this.syncUtteranceTimer();
     if (utterance) await this.writeUtterance(utterance);
+  }
+
+  /**
+   * Arm or disarm the wall-clock release so it matches what the buffer holds.
+   *
+   * 🔴 `MAX_UTTERANCE_MS` cannot be checked on chunk arrival, which is what
+   * `UtteranceBuffer.add` does and why that check is not a backstop. Both
+   * `UtteranceEnd` and `speech_final` are computed from audio Deepgram is
+   * still receiving, so the case the cap exists for — no boundary ever
+   * arrives — is the same case in which no further chunk arrives to run the
+   * check. A speaker who mutes mid-segment is the live example: LiveKit keeps
+   * the publication up, nothing calls `stop()`, and on unmute `add` would join
+   * both sides of the silence into one row stamped before it.
+   *
+   * Armed on the FIRST buffered chunk and not re-armed by later ones — this
+   * bounds a row's length rather than measuring idleness, and re-arming per
+   * chunk would let continuous speech postpone it indefinitely.
+   */
+  private syncUtteranceTimer(): void {
+    if (this.stopped || !this.buffer.hasPending) {
+      if (this.utteranceTimer !== null) {
+        clearTimeout(this.utteranceTimer);
+        this.utteranceTimer = null;
+      }
+      return;
+    }
+    if (this.utteranceTimer !== null) return;
+    this.utteranceTimer = setTimeout(() => {
+      // 🔑 Drop the handle before flushing, or the re-arm guard above refuses
+      // every release after this one and the cap fires once per connection.
+      this.utteranceTimer = null;
+      if (this.stopped) return;
+      this.flushBuffer().catch(err => {
+        console.error('[deepgram] timed flush failed:', err);
+      });
+    }, MAX_UTTERANCE_MS);
   }
 
   private scheduleReconnect(): void {
@@ -297,6 +338,7 @@ export class DeepgramLiveConnection {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.syncUtteranceTimer();
     if (this.socket) {
       try { this.socket.close(); } catch { /* ignore */ }
       this.socket = null;
