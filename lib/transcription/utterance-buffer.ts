@@ -11,9 +11,23 @@
  * unreadable. 04-RESEARCH.md picked `is_final` per chunk deliberately and named
  * this exact risk ("very fragmented entries"); the risk landed.
  *
- * `speech_final` is the endpointing signal — Deepgram detected a pause — and it
- * is the real utterance boundary. This buffer accumulates committed chunks and
- * releases them as one row when that boundary arrives.
+ * `speech_final` looked like the answer and was the release condition until
+ * 2026-12-16. It is endpointing's signal: a voice-activity detector finding
+ * silence in the audio. It fires at clause boundaries, which made rows break
+ * mid-sentence and produced fragments that are not utterances by any reading —
+ * `to what`, `me yes` (#138). Raising `endpointing` only lengthens the silence
+ * it waits for, and a room with several mics open may never go that quiet.
+ *
+ * The boundary is now Deepgram's `UtteranceEnd`: a gap of a second or more
+ * between transcribed *words*, measured on word timings rather than on the
+ * audio signal, so an open mic does not hide it. It arrives as its own message
+ * and the connection turns it into a `flush()`. This buffer accumulates
+ * committed chunks until then.
+ *
+ * Deepgram's own recommended logic is the opposite — treat `speech_final` as
+ * the boundary and ignore an `UtteranceEnd` that follows it. The inversion is
+ * deliberate, and it costs a second of delay on every row. See
+ * `docs/superpowers/specs/2026-12-16-utterance-end-boundaries-design.md`.
  *
  * Nothing here rewrites words. Deepgram's `smart_format` already punctuates
  * and writes numbers, dates and money in written form, and `filler_words`
