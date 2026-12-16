@@ -24,15 +24,16 @@ function chunk(
 }
 
 describe('UtteranceBuffer', () => {
-  it('holds committed chunks until a speech boundary arrives', () => {
+  it('holds committed chunks until the boundary arrives', () => {
     const buffer = new UtteranceBuffer();
 
     expect(buffer.add(chunk('since', 0))).toBeNull();
     expect(buffer.add(chunk("you're", 400))).toBeNull();
     expect(buffer.add(chunk('home', 800))).toBeNull();
+    expect(buffer.add(chunk('you can add', 1200))).toBeNull();
 
-    const utterance = buffer.add(chunk('you can add', 1200, { speechFinal: true }));
-    expect(utterance?.text).toBe("since you're home you can add");
+    // The connection calls flush() on Deepgram's UtteranceEnd.
+    expect(buffer.flush()?.text).toBe("since you're home you can add");
   });
 
   it('is the fix for the one-word-per-row transcript', () => {
@@ -50,11 +51,23 @@ describe('UtteranceBuffer', () => {
     expect(buffer.flush()?.text).toBe('now i me alright so');
   });
 
+  /**
+   * #138's own evidence: `the other screen you're showing` arrived as two rows,
+   * split where endpointing heard a pause mid-sentence.
+   */
+  it('does not release on speech_final, which breaks rows at clauses', () => {
+    const buffer = new UtteranceBuffer();
+    buffer.add(chunk('the other screen', 0, { speechFinal: true }));
+    expect(buffer.add(chunk("you're showing", 500, { speechFinal: true }))).toBeNull();
+    expect(buffer.flush()?.text).toBe("the other screen you're showing");
+  });
+
   it('starts a fresh utterance after releasing one', () => {
     const buffer = new UtteranceBuffer();
 
     buffer.add(chunk('first', 0));
-    expect(buffer.add(chunk('thought', 500, { speechFinal: true }))?.text).toBe('first thought');
+    buffer.add(chunk('thought', 500));
+    expect(buffer.flush()?.text).toBe('first thought');
 
     expect(buffer.hasPending).toBe(false);
     buffer.add(chunk('second', 2000));
@@ -69,9 +82,9 @@ describe('UtteranceBuffer', () => {
 
     buffer.add(chunk('the', 0));
     buffer.add(chunk('whole', 3000));
-    const utterance = buffer.add(chunk('sentence', 6000, { speechFinal: true }));
+    buffer.add(chunk('sentence', 6000));
 
-    expect(utterance?.startedAt).toEqual(T0);
+    expect(buffer.flush()?.startedAt).toEqual(T0);
   });
 
   it('reports the lowest chunk confidence, not an average', () => {
@@ -79,9 +92,9 @@ describe('UtteranceBuffer', () => {
 
     buffer.add(chunk('clear', 0, { confidence: 0.99 }));
     buffer.add(chunk('garbled', 500, { confidence: 0.33 }));
-    const utterance = buffer.add(chunk('again', 1000, { confidence: 0.97, speechFinal: true }));
+    buffer.add(chunk('again', 1000, { confidence: 0.97 }));
 
-    expect(utterance?.confidence).toBe(0.33);
+    expect(buffer.flush()?.confidence).toBe(0.33);
   });
 
   describe('noise', () => {
@@ -129,15 +142,15 @@ describe('UtteranceBuffer', () => {
       expect(buffer.hasPending).toBe(false);
     });
 
-    it('still closes the utterance when the boundary chunk itself is noise', () => {
-      // The chunk carrying `speech_final` can be the one that fails the floor.
-      // Dropping its text must not also swallow the words already buffered.
+    it('still releases the utterance when the last chunk before it is noise', () => {
+      // The chunk arriving just before the boundary can be the one that fails
+      // the floor. Dropping its text must not swallow the words already held.
       const buffer = new UtteranceBuffer();
 
       buffer.add(chunk('real words', 0));
-      const utterance = buffer.add(chunk('hiss', 500, { confidence: 0.01, speechFinal: true }));
+      buffer.add(chunk('hiss', 500, { confidence: 0.01 }));
 
-      expect(utterance?.text).toBe('real words');
+      expect(buffer.flush()?.text).toBe('real words');
     });
   });
 
@@ -155,10 +168,26 @@ describe('UtteranceBuffer', () => {
     it('measures from the first chunk of the current utterance, not the stream', () => {
       const buffer = new UtteranceBuffer();
 
-      buffer.add(chunk('first', 0, { speechFinal: true }));
+      buffer.add(chunk('first', 0));
+      buffer.flush();
       // Well past MAX_UTTERANCE_MS on the stream clock, but this utterance is
       // one chunk old.
       expect(buffer.add(chunk('second', MAX_UTTERANCE_MS * 3))).toBeNull();
+    });
+
+    /**
+     * `elapsed` is measured from `chunk.receivedAt` whether or not that chunk
+     * survived the confidence floor. A speaker who never pauses in a noisy
+     * room may send nothing *but* sub-floor chunks for a stretch, and the cap
+     * is the only automatic release left — so it has to trip on one.
+     */
+    it('trips on a chunk that was itself dropped as noise', () => {
+      const buffer = new UtteranceBuffer();
+
+      buffer.add(chunk('still going', 0));
+      const utterance = buffer.add(chunk('hiss', MAX_UTTERANCE_MS, { confidence: 0.01 }));
+
+      expect(utterance?.text).toBe('still going');
     });
 
     it('is configurable', () => {
@@ -189,7 +218,8 @@ describe('UtteranceBuffer', () => {
     expect(buffer.hasPending).toBe(false);
     buffer.add(chunk('pending', 0));
     expect(buffer.hasPending).toBe(true);
-    buffer.add(chunk('done', 100, { speechFinal: true }));
+    buffer.add(chunk('done', 100));
+    buffer.flush();
     expect(buffer.hasPending).toBe(false);
   });
 });

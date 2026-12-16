@@ -344,7 +344,7 @@ its time on the timer checks.
   LiveKit transcode minutes do not block it — two browsers and one segment left
   to run past its clock will settle it.
 
-## R1 — transcript readability: evidence gathered, decision outstanding
+## R1 — transcript readability: decided 2026-12-16
 
 Grouping works. Readability is a separate question and the sitting produced the
 evidence for it:
@@ -353,13 +353,25 @@ evidence for it:
 > transcript but yeah it still just says connecting the stream what happens if
 > i refresh oh if i refresh it
 
-`punctuate` and `smart_format` are off by deliberate decision — the transcript
+`punctuate` and `smart_format` were off by deliberate decision — the transcript
 is a verbatim civic record and nothing rewrites a speaker's words
-(`utterance-buffer.ts`). The consequence is unpunctuated 40-word blocks. That
+(`utterance-buffer.ts`). The consequence was unpunctuated 40-word blocks. That
 is a product decision between verbatim-and-hard-to-read and
-punctuated-and-slightly-rewritten, and it is **not** a bug. Left open.
+punctuated-and-slightly-rewritten, and it was **not** a bug. ~~Left open.~~
 
-`endpointing: 500` is not the problem — the boundaries fall in sensible places.
+**Decided 2026-12-16 (#193): both are on.** The blocks were too hard to read.
+`punctuate` adds punctuation and capitalization and leaves the words alone;
+`smart_format` also writes spoken numbers, dates and money in written form
+("twenty five percent" -> "25%"), so the stored text is no longer strictly
+word-for-word. `filler_words` stays on and neither flag costs anything.
+`smart_format` is **on trial** — judge it after the next sitting, and if the
+number rewriting is unwanted fall back to `punctuate` alone. Still unmeasured:
+whether punctuated interim results make the live rail churn.
+
+`endpointing: 500` is not the problem — the boundaries fall in sensible places,
+and since 2026-12-16 rows no longer end on its `speech_final` at all: the
+boundary is `UtteranceEnd` (#138), which closes the 40-word blocks from the
+other side.
 
 ## Bugs found and fixed during the sitting
 

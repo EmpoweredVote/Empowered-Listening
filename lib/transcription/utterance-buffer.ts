@@ -11,9 +11,25 @@
  * unreadable. 04-RESEARCH.md picked `is_final` per chunk deliberately and named
  * this exact risk ("very fragmented entries"); the risk landed.
  *
- * `speech_final` is the endpointing signal — Deepgram detected a pause — and it
- * is the real utterance boundary. This buffer accumulates committed chunks and
- * releases them as one row when that boundary arrives.
+ * `speech_final` looked like the answer and was the release condition until
+ * 2026-12-16. It is endpointing's signal: a voice-activity detector finding
+ * silence in the audio. It fires at clause boundaries, which made rows break
+ * mid-sentence and produced fragments that are not utterances by any reading —
+ * `to what`, `me yes` (#138). Raising `endpointing` only lengthens the silence
+ * it waits for, and a room with several mics open may never go that quiet.
+ *
+ * The boundary is now Deepgram's `UtteranceEnd`: a gap of a second or more
+ * between transcribed *words*, measured on word timings rather than on the
+ * audio signal, so an open mic does not hide it. It arrives as its own message
+ * and the connection turns it into a `flush()`. This buffer accumulates
+ * committed chunks until then.
+ *
+ * Deepgram's own recommended logic is the opposite — treat `speech_final` as
+ * the boundary and ignore an `UtteranceEnd` that follows it. The inversion is
+ * deliberate. It costs at least a second of delay on every row — and for an
+ * unbroken stretch of speech with no word gap, the row does not land until the
+ * cap below, during which the committed rail does not advance at all. See
+ * `docs/superpowers/specs/2026-12-16-utterance-end-boundaries-design.md`.
  *
  * Nothing here rewrites words. Deepgram's `smart_format` already punctuates
  * and writes numbers, dates and money in written form, and `filler_words`
@@ -30,13 +46,16 @@
 export const CONFIDENCE_FLOOR = 0.1;
 
 /**
- * Release an utterance after this long even without a `speech_final`.
+ * Release an utterance after this long even without an `UtteranceEnd`.
  *
- * `speech_final` depends on endpointing finding a pause. A speaker who does not
- * pause — or a noisy room that keeps the detector from firing — would otherwise
- * buffer indefinitely and lose the whole stretch if the socket then dropped.
- * Fifteen seconds is a long sentence but still a readable paragraph, so the
- * failure mode is an over-long row rather than a lost one.
+ * 🔴 Since 2026-12-16 this is the ONLY automatic release inside `add` — every
+ * other boundary reaches the buffer as a `flush()` from the connection. A
+ * speaker who does not pause, or an `UtteranceEnd` that never arrives, would
+ * otherwise buffer indefinitely and lose the whole stretch if the socket then
+ * dropped. Fifteen seconds is a long sentence but still a readable paragraph,
+ * so the failure mode stays an over-long row rather than a lost one, which is
+ * the spec's anti-goal. Do not shorten it to chase latency, and do not remove
+ * it: it is load-bearing in a way it was not when `speech_final` also released.
  */
 export const MAX_UTTERANCE_MS = 15_000;
 
@@ -44,7 +63,16 @@ export const MAX_UTTERANCE_MS = 15_000;
 export interface FinalChunk {
   text: string;
   confidence: number;
-  /** Deepgram's `speech_final` — endpointing detected a pause. */
+  /**
+   * Deepgram's `speech_final` — endpointing detected a pause.
+   *
+   * 🔴 Nothing reads this. It was the release condition until 2026-12-16 and is
+   * kept because the connection reads it off the wire either way, and because
+   * it is the lever to reach for if `UtteranceEnd` turns out to arrive before
+   * the last `is_final` of its own utterance — an ordering Deepgram does not
+   * document. Do not restore it as a boundary without that measurement: firing
+   * on it is what broke rows at clauses (#138).
+   */
   speechFinal: boolean;
   receivedAt: Date;
 }
@@ -81,11 +109,9 @@ export class UtteranceBuffer {
       this.chunks.push({ ...chunk, text });
     }
 
-    // A dropped chunk can still carry the boundary, but there is nothing to
-    // close if no chunk has survived the floor yet.
+    // A dropped chunk still counts toward the cap below — see its test — but
+    // there is nothing to close if no chunk has survived the floor yet.
     if (this.chunks.length === 0) return null;
-
-    if (chunk.speechFinal) return this.flush();
 
     const elapsed = chunk.receivedAt.getTime() - this.chunks[0].receivedAt.getTime();
     if (elapsed >= this.maxUtteranceMs) return this.flush();
