@@ -558,15 +558,15 @@ of the table is no longer "expect this" but "this was fixed, say so if it isn't"
 `#69` is the only one still open, and closing it is one of the reasons for the
 sitting.
 
-**Two more that are not bugs and must not be filed as findings:**
+**Two more that must not be filed as findings:**
 
-- **A speaker on the `inform` tier sees an upgrade prompt where their rebuttal
-  checklist should be.** `NotesPanel` gates note-taking on `connected` or
-  `empowered`, and the checklist lives inside notes. That was true before the
-  cockpit and the cockpit does not change it. It contradicts the promise that
-  the checklist is core speaker equipment and has its own issue; **make sure
-  both speakers are on `connected` or above before the sitting** or check 1
-  will fail for a reason that has nothing to do with identity.
+- *(Resolved by #154.)* A speaker on the `inform` tier used to lose their
+  rebuttal checklist to the note-taking tier gate. The checklist now follows the
+  seat: an `inform` debater gets it, and can add to it from the transcript,
+  reorder it and demote from it. What they still do not get is the free-typed
+  notes editor — "Upgrade to Connected to take other notes" under the checklist
+  is correct, not a finding. Speakers no longer need to be on `connected`
+  before the sitting.
 - **No speaker-side prep control.** Prep stays in the moderator's Run of show.
   `listening.start_prep_time` already authorises the target speaker, so it is
   available for the asking — deliberately not in this build.

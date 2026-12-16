@@ -33,7 +33,11 @@ export function NotesPanel({ debateId }: NotesPanelProps) {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
-  // Determine if the user can take notes
+  // Two gates, deliberately separate (#154). Taking notes is participation by
+  // an audience member and stays Connected-and-up. The rebuttal checklist is a
+  // seated speaker's equipment and follows the seat, on any tier — see
+  // `isSpeaker` below, which never consults `tier`. The server mirrors the
+  // split: `requireChecklistAccess` (lib/notes/checklist-access.ts).
   const canTakeNotes = token && (tier === 'connected' || tier === 'empowered');
   const isAnonymous = !token && !loading;
   const isInformTier = token && tier === 'inform';
@@ -114,6 +118,7 @@ export function NotesPanel({ debateId }: NotesPanelProps) {
 
   // Speakers get a two-section panel: the rebuttal checklist, then everything
   // else. Observers and moderators keep the single flat list from Plan 04.
+  // Keyed on the seat alone — never on `tier` or `canTakeNotes` (#154).
   const isSpeaker = userRole === 'speaker' && !!token;
   const otherNotes = isSpeaker
     ? sortedNotes.filter((n) => n.rebuttal_order === null)
@@ -247,7 +252,9 @@ export function NotesPanel({ debateId }: NotesPanelProps) {
         )}
         {isInformTier && (
           <div className="px-3 py-3 border-t border-slate-800 text-sm text-slate-400 text-center">
-            Upgrade to Connected to take notes.
+            {isSpeaker
+              ? 'Your rebuttal checklist works on any account. Upgrade to Connected to take other notes.'
+              : 'Upgrade to Connected to take notes.'}
           </div>
         )}
         {canTakeNotes && inputOpen && (
