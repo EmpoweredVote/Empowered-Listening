@@ -17,6 +17,8 @@ interface DesktopLayoutProps {
   videoPlaceholder: string;
   status: 'live' | 'completed' | 'scheduled';
   topic: string | null;
+  /** Passed straight to the player — see HlsPlayer's own prop doc (#151). */
+  onPlayingDate?: (playingDateMs: number | null) => void;
 }
 
 // Map segment_type to display name from canonical LD_SEGMENTS list
@@ -36,7 +38,7 @@ const layoutStorage: LayoutStorage =
 
 const noopSubscribe = () => () => {};
 
-export default function DesktopLayout({ debateId, hlsUrl, videoPlaceholder, status, topic }: DesktopLayoutProps) {
+export default function DesktopLayout({ debateId, hlsUrl, videoPlaceholder, status, topic, onPlayingDate }: DesktopLayoutProps) {
   // SSR hydration guard — react-resizable-panels reads localStorage for sizes.
   // Rendering a skeleton on first pass prevents hydration mismatch.
   // useSyncExternalStore returns false on the server and during hydration,
@@ -156,6 +158,7 @@ export default function DesktopLayout({ debateId, hlsUrl, videoPlaceholder, stat
               <HlsPlayer
                 src={hlsUrl}
                 badgeLabel={status === 'completed' ? 'Recorded' : undefined}
+                onPlayingDate={onPlayingDate}
               />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center text-slate-400">

@@ -275,6 +275,23 @@ fails at verify time, not at boot.
   silently stops the idle clock as well, i.e. the half that has twice cost a month's media budget.
   Turn off the narrower one. Neither switch gates the boot-time clear of stale deadlines, which
   runs unconditionally. Registered in ev-infra with `sync: false` (verified 2026-12-11).
+- ✅ **The observer transcript is deliberately late, and that is the fix, not the bug**
+  (#151). An observer's picture arrives by HLS five to thirty seconds behind the room
+  while the transcript broadcast arrives in under a second, so the page used to show a
+  rebuttal before the viewer watched it delivered. `/debates/[debateId]` now holds every
+  broadcast message for exactly as far behind as the picture is — measured from Mux's
+  `EXT-X-PROGRAM-DATE-TIME`, not guessed — and the segment timeline and a new note's
+  timestamp read the same playhead.
+  🔴 **The hold is `usePlaybackOffsetMs`, a context whose default is 0, and that default
+  is the whole reason the speaker cockpit still works.** `DebateRoom` mounts no provider,
+  so the delay line is a pass-through there; speakers and the moderator are on WebRTC and
+  hear the words as they are said, and delaying their transcript would cost the rebuttal
+  checklist its point. Do not give the context a non-zero default, and do not "simplify"
+  the offset into a module-level value like `serverNow()` — it is per-surface on purpose.
+  🔴 **A message is held from when it ARRIVED, never from its `spoken_at`.** Since #138 a
+  row is stamped when its utterance *started* but broadcast when it *ended*, up to fifteen
+  seconds later; releasing on `spoken_at` puts a whole paragraph on screen as its first
+  word is heard, which is the same spoiler in smaller type.
 - ✅ **A debate that was scheduled and never run is given up on after a day**
   (`lib/debate/stale-scheduled-watch.ts`, hourly, plus one pass at boot). It goes through
   `endDebate(id, 'cancelled')` — there is one ending, and a never-started debate is the case
