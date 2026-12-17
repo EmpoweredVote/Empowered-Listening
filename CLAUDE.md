@@ -1,5 +1,7 @@
 # Empowered Listening — working notes
 
+Load the ev-primer skill before writing code; use ev-designer for any UI work.
+
 Conventions that are not obvious from the code and that are expensive to get wrong. Keep this
 short; if something needs a page, put it in `.planning/` and link it here.
 
