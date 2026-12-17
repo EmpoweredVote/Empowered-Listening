@@ -4,6 +4,9 @@ import { useRef, useState, type KeyboardEvent } from 'react';
 import { useNotesStore } from '@/store/notesStore';
 import { useDebateStore } from '@/store/debateStore';
 import { computeDebateTimeMmss } from '@/lib/transcription/debate-time';
+import { usePlaybackOffsetMs } from '@/hooks/usePlaybackOffset';
+import { segmentAtPlayhead } from '@/lib/debate/segment-at';
+import { serverNow } from '@/lib/debate/clock';
 
 interface NoteInputProps {
   debateId: string;
@@ -32,6 +35,10 @@ export function NoteInput({ debateId, token, initialFocus, onSaved }: NoteInputP
 
   const addNote = useNotesStore((s) => s.addNote);
 
+  // How far behind the room this surface is: 0 for a speaker or the
+  // moderator, the measured HLS lag for an observer. See below.
+  const playbackOffsetMs = usePlaybackOffsetMs();
+
   function showError(msg: string, clearInput = false) {
     if (errorTimerRef.current) clearTimeout(errorTimerRef.current);
     setError(msg);
@@ -43,14 +50,37 @@ export function NoteInput({ debateId, token, initialFocus, onSaved }: NoteInputP
     const content = value.trim();
     if (!content) return;
 
-    // Compute debate_time_mmss from active segment
+    // Stamp the note at the moment the writer was experiencing, which on the
+    // observer page is not now.
+    //
+    // 🔴 An observer's picture runs five to thirty seconds behind the room
+    // (#151), and a note is written about something they have just heard. At
+    // real time it files against a point in the transcript they have not
+    // reached, and in the exported PDF it lands beside the wrong line — which
+    // is the whole job of the timestamp. Both halves have to move: the clock,
+    // and WHICH segment it is measured from, because twenty seconds after a
+    // handover the store names a segment whose `actual_start` is, for this
+    // viewer, still in the future. Measuring from that start floors at zero,
+    // so every note taken in that window would read 00:00.
+    //
+    // `playbackOffsetMs` is 0 on the speaker and moderator surfaces, where
+    // this reduces to the old behaviour — bar `serverNow()` replacing
+    // `Date.now()`, which it should always have been: `actual_start` is a
+    // Postgres timestamp and the browser clock is the one known to be wrong
+    // (see lib/debate/clock.ts).
+    const atMs = serverNow() - playbackOffsetMs;
+    const segments = Object.values(useDebateStore.getState().segments);
+    const activeSegment =
+      playbackOffsetMs > 0
+        ? segmentAtPlayhead(segments, atMs)
+        : useDebateStore.getState().getActiveSegment();
+
     let debateTimeMmss: string | null = null;
-    const activeSegment = useDebateStore.getState().getActiveSegment();
     if (activeSegment?.actual_start) {
       try {
         debateTimeMmss = computeDebateTimeMmss(
           new Date(activeSegment.actual_start),
-          new Date(),
+          new Date(atMs),
         );
       } catch {
         // Non-fatal; proceed without timestamp
