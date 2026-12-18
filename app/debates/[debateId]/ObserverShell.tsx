@@ -3,6 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useObserverDebateSync } from '@/hooks/useObserverDebateSync';
 import { streamPollIntervalMs, isPlayable } from '@/lib/debate/stream-poll-rules';
+import {
+  PlaybackOffsetProvider,
+  useMeasuredPlaybackOffset,
+} from '@/hooks/usePlaybackOffset';
 import DesktopLayout from './DesktopLayout';
 import { MobileLayout } from './MobileLayout';
 
@@ -74,6 +78,19 @@ export default function ObserverShell({
     ? `https://stream.mux.com/${stream.mux_playback_id}.m3u8`
     : null;
 
+  // How far behind the room this page is, and the handle the players report
+  // through. Everything that draws a time reads it from the provider below:
+  // the transcript holds its lines to it, the segment timeline counts down
+  // against it, and a note is stamped at it (#151).
+  //
+  // 🔴 Only while a LIVE stream is playing. A completed debate's transcript
+  // is history that arrived long ago — the snapshot carries all of it and the
+  // broadcast is silent — and a debate running without video has nothing to
+  // stay in step with. In both cases a delay would be delay for its own sake.
+  const { offsetMs, reportPlayingDate } = useMeasuredPlaybackOffset(
+    hlsUrl !== null && stream.status === 'live',
+  );
+
   // Text shown in the video area when there is nothing to play.
   //
   // A live debate with no playback id is not an error the viewer can act on —
@@ -89,7 +106,12 @@ export default function ObserverShell({
         : 'This debate is running without video. The live transcript is updating below.';
 
   return (
-    <>
+    // ⚠ Both layouts are mounted and only hidden by a media query, so both
+    // players run and both report. They are playing the same stream, so their
+    // readings agree to well within the hysteresis and last-report-wins is
+    // harmless — but if these are ever collapsed to one mounted layout, this
+    // is one of the places that gets simpler rather than one that breaks.
+    <PlaybackOffsetProvider offsetMs={offsetMs}>
       {/* Desktop layout — md+ screens */}
       <div className="hidden md:block h-screen bg-slate-950 text-slate-100">
         <DesktopLayout
@@ -98,6 +120,7 @@ export default function ObserverShell({
           videoPlaceholder={videoPlaceholder}
           status={stream.status}
           topic={topic}
+          onPlayingDate={reportPlayingDate}
         />
       </div>
 
@@ -109,8 +132,9 @@ export default function ObserverShell({
           videoPlaceholder={videoPlaceholder}
           status={stream.status}
           topic={topic}
+          onPlayingDate={reportPlayingDate}
         />
       </div>
-    </>
+    </PlaybackOffsetProvider>
   );
 }

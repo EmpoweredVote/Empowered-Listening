@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import Hls from 'hls.js';
 import { hlsRecoveryAction, hlsRetryDelayMs } from '@/lib/debate/hls-recovery';
+import { nativePlayingDateMs } from '@/lib/debate/playing-date';
 
 interface HlsPlayerProps {
   /** Full m3u8 URL — the parent is responsible for building it. */
@@ -20,6 +21,17 @@ interface HlsPlayerProps {
   className?: string;
   /** Badge label shown during active playback. Defaults to 'LIVE · delayed ~5-10s'. */
   badgeLabel?: string;
+  /**
+   * Called about once a second with the wall clock of the frame on screen, or
+   * null when the player cannot say.
+   *
+   * This is how the rest of the observer page learns how far behind the room
+   * it is, so the transcript, the segment timeline and a note's timestamp can
+   * be held to the picture rather than to real time (#151). Mux stamps live
+   * HLS with `EXT-X-PROGRAM-DATE-TIME` by default, which is what both branches
+   * below are reading. Omit it and nothing is measured.
+   */
+  onPlayingDate?: (playingDateMs: number | null) => void;
 }
 
 type PlayerState = 'loading' | 'playing' | 'error';
@@ -38,10 +50,14 @@ const RETRY_MAX_MS = 8_000;
 /** A live debate's stream can legitimately 404 for a while before egress reaches Mux. */
 const MAX_RETRIES = 12;
 
+/** How often the playhead's wall clock is reported upward. */
+const CLOCK_REPORT_MS = 1_000;
+
 export default function HlsPlayer({
   src,
   className,
   badgeLabel,
+  onPlayingDate,
 }: HlsPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [playerState, setPlayerState] = useState<PlayerState>('loading');
@@ -50,6 +66,14 @@ export default function HlsPlayer({
   const [needsGesture, setNeedsGesture] = useState(false);
   /** Bumped by "Try again" to re-run the effect against the same src. */
   const [reloadKey, setReloadKey] = useState(0);
+  /** The live hls.js instance, when this browser is using one. */
+  const hlsRef = useRef<Hls | null>(null);
+  /** Latest `onPlayingDate`, so the reporting interval never re-attaches. */
+  const onPlayingDateRef = useRef(onPlayingDate);
+  // Mirrored in an effect, not during render — see react-hooks/refs.
+  useEffect(() => {
+    onPlayingDateRef.current = onPlayingDate;
+  });
 
   const startPlayback = useCallback(() => {
     const video = videoRef.current;
@@ -85,6 +109,7 @@ export default function HlsPlayer({
       // attachMedia BEFORE loadSource — required order per hls.js docs
       hls.attachMedia(video);
       hls.loadSource(src);
+      hlsRef.current = hls;
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         retries = 0;
@@ -138,6 +163,7 @@ export default function HlsPlayer({
       return () => {
         destroyed = true;
         if (retryTimer) clearTimeout(retryTimer);
+        hlsRef.current = null;
         hls.destroy();
       };
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -190,6 +216,46 @@ export default function HlsPlayer({
       setPlayerState('error');
     }
   }, [src, startPlayback, reloadKey]);
+
+  /**
+   * Report how far behind the picture is, once a second.
+   *
+   * 🔴 Polled rather than driven off a media event. hls.js's `playingDate`
+   * moves with `currentTime`, which has no event of its own worth using —
+   * `timeupdate` fires on an interval the browser picks and stops entirely
+   * when playback stalls, which is exactly when the offset is changing most.
+   * A plain interval keeps reporting through a rebuffer, and a null reading
+   * is harmless: `nextPlaybackOffset` holds the last good value.
+   *
+   * Independent of the attach effect above so that re-running that effect —
+   * "Try again", a new src — does not drop the reporting, and so that a
+   * caller who passes no handler costs nothing but one `if`.
+   */
+  useEffect(() => {
+    if (!onPlayingDate) return;
+
+    const report = () => {
+      const hls = hlsRef.current;
+      // hls.js owns the timeline when it is driving; Safari's native player
+      // carries it on the element itself.
+      const playingDateMs = hls
+        ? hls.playingDate?.getTime() ?? null
+        : videoRef.current
+          ? nativePlayingDateMs(videoRef.current)
+          : null;
+      onPlayingDateRef.current?.(
+        playingDateMs !== null && Number.isFinite(playingDateMs) ? playingDateMs : null,
+      );
+    };
+
+    report();
+    const timer = setInterval(report, CLOCK_REPORT_MS);
+    return () => clearInterval(timer);
+    // `onPlayingDate` is read through a ref; this only cares whether there is
+    // one at all, and a parent that passes an inline arrow would otherwise
+    // tear the interval down on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(onPlayingDate)]);
 
   function unmute() {
     const video = videoRef.current;
