@@ -6,6 +6,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { LD_SEGMENTS, getSegmentBySequence, type LDSegmentType } from '@/lib/debate/segments';
 import { serverNow } from '@/lib/debate/clock';
 import { prepElapsedMs, prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
+import { usePlaybackOffsetMs } from '@/hooks/usePlaybackOffset';
+import { segmentAtPlayhead, segmentStatusAtPlayhead, type PlayheadStatus } from '@/lib/debate/segment-at';
 
 // Map segment type to abbreviation from the canonical LD_SEGMENTS list
 const SEGMENT_ABBREV: Record<LDSegmentType, string> = Object.fromEntries(
@@ -48,22 +50,57 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
   // 1-Hz tick drives progress fill on the active segment.  "now" lives in state
   // so render stays pure (no clock read in render).  serverNow() so the fill
   // tracks the same deadline the speakers' timers do.
-  const [now, setNow] = useState(() => serverNow());
+  const [serverTickMs, setServerTickMs] = useState(() => serverNow());
   useEffect(() => {
-    const iv = setInterval(() => setNow(serverNow()), 1000);
+    const iv = setInterval(() => setServerTickMs(serverNow()), 1000);
     return () => clearInterval(iv);
   }, []);
 
-  // Derive active segment inline (same logic as store.getActiveSegment())
-  const activeSegment = segments.find(s => s.status === 'active' || s.status === 'paused') ?? null;
+  // 🔴 On the observer page the picture is five to thirty seconds behind the
+  // room, so every clock on this component has to run at the playhead rather
+  // than at real time — otherwise the header counts down a segment the viewer
+  // is still watching begin (#151). `usePlaybackOffsetMs` is 0 everywhere
+  // else, which makes `now` exactly `serverNow()` and leaves the speaker and
+  // moderator surfaces untouched.
+  const playbackOffsetMs = usePlaybackOffsetMs();
+  const now = serverTickMs - playbackOffsetMs;
+
+  // Which segment is on screen, and how each pill should be drawn.
+  //
+  // Live, that is the row's own `status`, which is the only thing that knows
+  // about a pause. Behind a delayed video it has to be reconstructed from
+  // `actual_start`/`actual_end` against the playhead, because the row's status
+  // describes the room and the viewer is not in the room yet.
+  const liveActive = segments.find(s => s.status === 'active' || s.status === 'paused') ?? null;
+  const delayed = playbackOffsetMs > 0;
+  const activeSegment = delayed ? segmentAtPlayhead(segments, now) : liveActive;
+
+  // A pause is only in force at the playhead if the segment the room has
+  // paused is the one the viewer is watching. Otherwise it belongs to a
+  // segment they have not reached, and painting it here would freeze a
+  // countdown that is, for them, still running.
+  const pausedAtPlayhead =
+    liveActive?.status === 'paused' && liveActive.id === activeSegment?.id;
+
+  const statusOf = (seg: {
+    id: string;
+    status: PlayheadStatus;
+    actual_start: string | null;
+    actual_end: string | null;
+  }): PlayheadStatus =>
+    delayed
+      ? segmentStatusAtPlayhead(seg, segments, now, pausedAtPlayhead ? 'paused' : 'active')
+      : seg.status;
+
+  const activeStatus: PlayheadStatus | null = activeSegment ? statusOf(activeSegment) : null;
 
   // Compute progress percentage for the active segment
   let progressPct = 0;
-  if (activeSegment && activeSegment.status === 'active' && activeSegment.end_time) {
+  if (activeSegment && activeStatus === 'active' && activeSegment.end_time) {
     const remainingMs = Math.max(0, new Date(activeSegment.end_time).getTime() - now);
     const totalMs = activeSegment.allocated_seconds * 1000;
     progressPct = totalMs > 0 ? Math.max(0, Math.min(100, ((totalMs - remainingMs) / totalMs) * 100)) : 0;
-  } else if (activeSegment && activeSegment.status === 'paused') {
+  } else if (activeSegment && activeStatus === 'paused') {
     // Paused — show elapsed up to paused point (no animation)
     progressPct = 50; // static midpoint indicator; actual remaining is in paused_remaining_seconds
   }
@@ -156,9 +193,10 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
       {/* Segment pills row */}
       <div className={pillsRowClass}>
         {pillData.map(seg => {
-          const isActive = seg.status === 'active';
-          const isPaused = seg.status === 'paused';
-          const isCompleted = seg.status === 'completed';
+          const pillStatus = statusOf(seg);
+          const isActive = pillStatus === 'active';
+          const isPaused = pillStatus === 'paused';
+          const isCompleted = pillStatus === 'completed';
           const abbrev = SEGMENT_ABBREV[seg.segment_type] ?? '?';
 
           // Pill visual state classes
@@ -220,7 +258,7 @@ export function SegmentTimeline({ className = '', variant = 'desktop' }: Segment
                 <span>{activeSpeakerName}</span>
               </>
             )}
-            {activeSegment.status === 'paused' && (
+            {activeStatus === 'paused' && (
               <span className="ml-1 text-amber-400" data-paused-status>(Paused)</span>
             )}
           </span>

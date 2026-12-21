@@ -16,6 +16,8 @@ interface MobileLayoutProps {
   videoPlaceholder: string;
   status: 'live' | 'completed' | 'scheduled';
   topic: string | null;
+  /** Passed straight to the player — see HlsPlayer's own prop doc (#151). */
+  onPlayingDate?: (playingDateMs: number | null) => void;
 }
 
 // Map segment_type to display name from canonical LD_SEGMENTS list
@@ -23,7 +25,7 @@ const SEGMENT_DISPLAY_NAME = Object.fromEntries(
   LD_SEGMENTS.map(s => [s.segmentType, s.displayName]),
 );
 
-export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic }: MobileLayoutProps) {
+export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic, onPlayingDate }: MobileLayoutProps) {
   // Speakers get the transcript-selection affordance; everyone else does not.
   const { userRole, token } = useUserRole();
 
@@ -52,7 +54,7 @@ export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic
   const videoContent = (
     <div className="relative w-full aspect-video bg-black">
       {hlsUrl ? (
-        <HlsPlayer src={hlsUrl} badgeLabel={status === 'completed' ? 'Recorded' : undefined} />
+        <HlsPlayer src={hlsUrl} badgeLabel={status === 'completed' ? 'Recorded' : undefined} onPlayingDate={onPlayingDate} />
       ) : (
         <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">
           {videoPlaceholder}
@@ -117,7 +119,7 @@ export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic
         <div className="w-3/5 h-full bg-black">
           <div className="relative h-full">
             {hlsUrl ? (
-              <HlsPlayer src={hlsUrl} className="h-full" badgeLabel={status === 'completed' ? 'Recorded' : undefined} />
+              <HlsPlayer src={hlsUrl} className="h-full" badgeLabel={status === 'completed' ? 'Recorded' : undefined} onPlayingDate={onPlayingDate} />
             ) : (
               <div className="absolute inset-0 flex items-center justify-center text-sm text-slate-400">
                 {videoPlaceholder}
