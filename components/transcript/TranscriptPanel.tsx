@@ -8,6 +8,7 @@ import type { UserRole } from '@/hooks/useUserRole';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems } from '@/lib/transcript/render-items';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
+import { useDelayedTranscriptSync } from '@/hooks/useDelayedTranscriptSync';
 
 interface Speaker {
   displayName: string;
@@ -159,7 +160,13 @@ export function TranscriptPanel({
     setInterims(prev => ({ ...prev, [entry.speakerId]: entry.text }));
   }, []);
 
-  useTranscriptSync(debateId, onFinal, onInterim);
+  // 🔴 Not `useTranscriptSync` directly. On the observer page the picture is
+  // five to thirty seconds behind the room while these messages are under a
+  // second behind it, so delivering them as they arrive shows the viewer a
+  // rebuttal before they watch it delivered (#151). This wrapper holds each
+  // message for however far behind the video currently is — and that is 0 on
+  // the speaker and moderator surfaces, where it is the old hook exactly.
+  useDelayedTranscriptSync(debateId, onFinal, onInterim);
 
   // The moderator is in the transcript, because they run the debate out loud
   // and a record without them is not a record of what happened. But a reader
