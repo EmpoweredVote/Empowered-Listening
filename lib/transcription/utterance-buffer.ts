@@ -97,13 +97,24 @@ export interface Utterance {
   startedAt: Date;
 }
 
+/**
+ * 🔴 Neither limit is a constructor parameter, and that is deliberate.
+ *
+ * `MAX_UTTERANCE_MS` used to be one, defaulting to the constant. Nothing in
+ * production ever passed a value, but the seam was real: `DeepgramLiveConnection`
+ * arms its wall-clock release from the module constant directly, so a buffer
+ * constructed with a different cap would have been checked synchronously at its
+ * own value and released on a timer at fifteen seconds. The two halves of the
+ * cap are load-bearing *together* — see the constant's comment and the
+ * connection's `syncUtteranceTimer` — and a knob that can only ever separate
+ * them is not configurability, it is a way to break the pair silently.
+ *
+ * Reading the constants directly means the compiler refuses the mistake rather
+ * than a test having to catch it. If a per-debate cap is ever genuinely wanted,
+ * it has to reach the connection's timer in the same change.
+ */
 export class UtteranceBuffer {
   private chunks: FinalChunk[] = [];
-
-  constructor(
-    private readonly maxUtteranceMs: number = MAX_UTTERANCE_MS,
-    private readonly confidenceFloor: number = CONFIDENCE_FLOOR,
-  ) {}
 
   /**
    * Take one committed chunk. Returns an utterance when this chunk closed one,
@@ -111,7 +122,7 @@ export class UtteranceBuffer {
    */
   add(chunk: FinalChunk): Utterance | null {
     const text = chunk.text.trim();
-    if (text && chunk.confidence >= this.confidenceFloor) {
+    if (text && chunk.confidence >= CONFIDENCE_FLOOR) {
       this.chunks.push({ ...chunk, text });
     }
 
@@ -120,7 +131,7 @@ export class UtteranceBuffer {
     if (this.chunks.length === 0) return null;
 
     const elapsed = chunk.receivedAt.getTime() - this.chunks[0].receivedAt.getTime();
-    if (elapsed >= this.maxUtteranceMs) return this.flush();
+    if (elapsed >= MAX_UTTERANCE_MS) return this.flush();
 
     return null;
   }

@@ -267,6 +267,12 @@ export class DeepgramLiveConnection {
    * Armed on the FIRST buffered chunk and not re-armed by later ones — this
    * bounds a row's length rather than measuring idleness, and re-arming per
    * chunk would let continuous speech postpone it indefinitely.
+   *
+   * 🔴 The interval below is the module constant, which is also what
+   * `UtteranceBuffer.add` trips on — the buffer takes no cap of its own, so
+   * the two cannot be set to different values. Keep it that way: a timer
+   * armed at one cap while the synchronous check uses another restores
+   * exactly the gap the paired checks exist to close.
    */
   private syncUtteranceTimer(): void {
     if (this.stopped || !this.buffer.hasPending) {
