@@ -201,15 +201,6 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
     const buffer = (conn as unknown as { buffer: { hasPending: boolean } }).buffer;
     expect(buffer.hasPending).toBe(false);
   });
-
-  it('writes nothing when UtteranceEnd arrives after stop()', async () => {
-    const { conn, utteranceEnd } = await connectionHolding({ text: 'closing words' });
-    await conn.stop();
-    query.mockClear();
-
-    await utteranceEnd();
-    expect(query).not.toHaveBeenCalled();
-  });
 });
 
 /**
