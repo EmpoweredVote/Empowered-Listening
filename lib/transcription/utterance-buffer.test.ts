@@ -190,11 +190,20 @@ describe('UtteranceBuffer', () => {
       expect(utterance?.text).toBe('still going');
     });
 
-    it('is configurable', () => {
-      const buffer = new UtteranceBuffer(1000);
+    /**
+     * Not "is configurable" — it no longer is, on purpose. The cap is one
+     * module constant because the connection's wall-clock release reads that
+     * same constant; see the class comment in utterance-buffer.ts. This pins
+     * the synchronous half to the constant, and
+     * `deepgram-connection.test.ts` pins the timer half to it, so the pair
+     * cannot drift apart without one of the two going red.
+     */
+    it('trips on the shared constant, not on a value of its own', () => {
+      const buffer = new UtteranceBuffer();
 
       buffer.add(chunk('a', 0));
-      expect(buffer.add(chunk('b', 1000))?.text).toBe('a b');
+      expect(buffer.add(chunk('b', MAX_UTTERANCE_MS - 1))).toBeNull();
+      expect(buffer.add(chunk('c', MAX_UTTERANCE_MS))?.text).toBe('a b c');
     });
   });
 

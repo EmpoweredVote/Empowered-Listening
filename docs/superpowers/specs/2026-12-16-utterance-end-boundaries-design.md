@@ -94,6 +94,17 @@ split fast-path/stored-record design, accepting the delay.
 - `MAX_UTTERANCE_MS` stays at 15s and becomes load-bearing: it is now the
   only release if `UtteranceEnd` never arrives. Keeping it unchanged keeps
   the anti-goal above satisfied.
+- ⚠ **Corrected in review (2026-12-16).** As first built the cap was
+  evaluated inside `UtteranceBuffer.add`, i.e. only when another chunk
+  arrived — and the case it exists for is the case where none does, because
+  `UtteranceEnd` is computed from audio Deepgram is still receiving. A
+  speaker who mutes mid-segment keeps their LiveKit publication, so no
+  `TrackUnsubscribed` fires and nothing calls `stop()`; on unmute, `add`
+  would join both sides of the silence into one row stamped before it, and
+  `spoken_at` is what a quoted note anchors to. The cap is now armed on a
+  wall clock in `DeepgramLiveConnection.syncUtteranceTimer`, on the first
+  buffered chunk, disarmed by every flush. The `add` check is kept as a
+  synchronous bound for a stalled event loop, not as the backstop.
 
 ## What is left to the builder
 

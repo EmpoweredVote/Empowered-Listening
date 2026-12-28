@@ -16,7 +16,7 @@
 - `vad_events: 'true'`; `endpointing: 500` and `interim_results: 'true'` unchanged.
 - v5 SDK booleans are string literals: `'true'` / `'false'`, never JS booleans.
 - `MAX_UTTERANCE_MS` stays 15_000. It becomes the only automatic release and must not be shortened.
-- The failure mode stays "over-long row", never "no row".
+- The failure mode stays "over-long row", never "no row". ⚠ **This holds only because the cap is armed on a wall clock** (`syncUtteranceTimer`); evaluated on chunk arrival, as first built, it could not fire in the very case it covers. See the design doc's correction note.
 
 ## Review Focus
 

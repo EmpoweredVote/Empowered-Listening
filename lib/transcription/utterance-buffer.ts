@@ -48,14 +48,20 @@ export const CONFIDENCE_FLOOR = 0.1;
 /**
  * Release an utterance after this long even without an `UtteranceEnd`.
  *
- * 🔴 Since 2026-12-16 this is the ONLY automatic release inside `add` — every
- * other boundary reaches the buffer as a `flush()` from the connection. A
- * speaker who does not pause, or an `UtteranceEnd` that never arrives, would
- * otherwise buffer indefinitely and lose the whole stretch if the socket then
- * dropped. Fifteen seconds is a long sentence but still a readable paragraph,
- * so the failure mode stays an over-long row rather than a lost one, which is
- * the spec's anti-goal. Do not shorten it to chase latency, and do not remove
- * it: it is load-bearing in a way it was not when `speech_final` also released.
+ * 🔴 **The cap that actually backstops a missing `UtteranceEnd` is the wall
+ * clock in `DeepgramLiveConnection.syncUtteranceTimer`, not the check below.**
+ * The check below runs only when another chunk arrives, and the case this cap
+ * exists for is the case where none does: `UtteranceEnd` and `speech_final`
+ * are both computed from audio Deepgram is still receiving, so a stream that
+ * stops yields neither a boundary nor a chunk. Read the connection's comment
+ * before reasoning about what releases a row.
+ *
+ * What the check below still buys is a synchronous bound that survives an
+ * event loop too busy to run the timer on time. Fifteen seconds is a long
+ * sentence but still a readable paragraph, so the failure mode is an over-long
+ * row rather than a lost one, which is the spec's anti-goal. Do not shorten it
+ * to chase latency, and do not remove either half: together they are
+ * load-bearing in a way neither was when `speech_final` also released.
  */
 export const MAX_UTTERANCE_MS = 15_000;
 
@@ -91,13 +97,24 @@ export interface Utterance {
   startedAt: Date;
 }
 
+/**
+ * 🔴 Neither limit is a constructor parameter, and that is deliberate.
+ *
+ * `MAX_UTTERANCE_MS` used to be one, defaulting to the constant. Nothing in
+ * production ever passed a value, but the seam was real: `DeepgramLiveConnection`
+ * arms its wall-clock release from the module constant directly, so a buffer
+ * constructed with a different cap would have been checked synchronously at its
+ * own value and released on a timer at fifteen seconds. The two halves of the
+ * cap are load-bearing *together* — see the constant's comment and the
+ * connection's `syncUtteranceTimer` — and a knob that can only ever separate
+ * them is not configurability, it is a way to break the pair silently.
+ *
+ * Reading the constants directly means the compiler refuses the mistake rather
+ * than a test having to catch it. If a per-debate cap is ever genuinely wanted,
+ * it has to reach the connection's timer in the same change.
+ */
 export class UtteranceBuffer {
   private chunks: FinalChunk[] = [];
-
-  constructor(
-    private readonly maxUtteranceMs: number = MAX_UTTERANCE_MS,
-    private readonly confidenceFloor: number = CONFIDENCE_FLOOR,
-  ) {}
 
   /**
    * Take one committed chunk. Returns an utterance when this chunk closed one,
@@ -105,7 +122,7 @@ export class UtteranceBuffer {
    */
   add(chunk: FinalChunk): Utterance | null {
     const text = chunk.text.trim();
-    if (text && chunk.confidence >= this.confidenceFloor) {
+    if (text && chunk.confidence >= CONFIDENCE_FLOOR) {
       this.chunks.push({ ...chunk, text });
     }
 
@@ -114,7 +131,7 @@ export class UtteranceBuffer {
     if (this.chunks.length === 0) return null;
 
     const elapsed = chunk.receivedAt.getTime() - this.chunks[0].receivedAt.getTime();
-    if (elapsed >= this.maxUtteranceMs) return this.flush();
+    if (elapsed >= MAX_UTTERANCE_MS) return this.flush();
 
     return null;
   }
