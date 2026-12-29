@@ -28,6 +28,7 @@ vi.mock('@/hooks/useTranscriptSync', () => ({
 import { TranscriptPanel } from './TranscriptPanel';
 import { PlaybackOffsetProvider } from '@/hooks/usePlaybackOffset';
 import { resetClock } from '@/lib/debate/clock';
+import { INTERIM_STALE_MS } from '@/lib/transcript/interim-state';
 
 const NOW = Date.parse('2026-12-16T19:00:00.000Z');
 const SPEAKER = 'speaker-aff';
@@ -39,16 +40,29 @@ const speakers = {
 let container: HTMLDivElement;
 let root: Root;
 
-/** Render the panel, optionally behind a video that is `offsetMs` behind. */
-function mount(offsetMs: number | null) {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
+interface TestSegment {
+  id: string;
+  name: string;
+  actual_start: string | null;
+  allocated_seconds: number;
+}
 
+/** A segment that started `offsetMs` after NOW. */
+function segment(id: string, startedAfterMs: number): TestSegment {
+  return {
+    id,
+    name: id.toUpperCase(),
+    actual_start: new Date(NOW + startedAfterMs).toISOString(),
+    allocated_seconds: 420,
+  };
+}
+
+let currentOffset: number | null = null;
+
+function render(offsetMs: number | null, segments: TestSegment[]) {
   const panel = (
-    <TranscriptPanel debateId="d" speakers={speakers} segments={[]} />
+    <TranscriptPanel debateId="d" speakers={speakers} segments={segments} />
   );
-
   act(() => {
     root.render(
       offsetMs === null
@@ -56,7 +70,21 @@ function mount(offsetMs: number | null) {
         : <PlaybackOffsetProvider offsetMs={offsetMs}>{panel}</PlaybackOffsetProvider>,
     );
   });
+}
+
+/** Render the panel, optionally behind a video that is `offsetMs` behind. */
+function mount(offsetMs: number | null, segments: TestSegment[] = []) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  currentOffset = offsetMs;
+  render(offsetMs, segments);
   return container;
+}
+
+/** Re-render the mounted panel with a different set of segments. */
+function setSegments(segments: TestSegment[]) {
+  render(currentOffset, segments);
 }
 
 function sendFinal(text: string, spokenAt = new Date(NOW).toISOString()) {
@@ -181,5 +209,84 @@ describe('TranscriptPanel behind a delayed video', () => {
 
     advance(9_000);
     expect(container.textContent).toContain('the resolution is affirmed');
+  });
+});
+
+/**
+ * 🔴 #220. A partial is cleared by the final that replaces it, and nothing
+ * else — so a partial that never receives its final stays on screen. In the
+ * sitting of 2026-12-29 `Alright. Do that.` was still showing two segments
+ * later, rendered below the current segment's header as though it had just
+ * been said. The partials are drawn after every committed row and after every
+ * header, so a stale one is not merely old: it is filed under the wrong
+ * segment.
+ *
+ * Two independent erasers, because neither covers the other's case. The clock
+ * catches a speaker who simply trails off inside a segment; the segment change
+ * catches one whose words were cut off by the floor moving, which can happen
+ * before the clock runs out.
+ */
+describe('TranscriptPanel interim expiry', () => {
+  it('drops a partial that has gone quiet', () => {
+    mount(null);
+    sendInterim('Alright. Do that.');
+    expect(container.textContent).toContain('Alright. Do that.');
+
+    advance(INTERIM_STALE_MS + 1_500);
+
+    expect(container.textContent).not.toContain('Alright. Do that.');
+  });
+
+  it('keeps a partial alive while it is still being revised', () => {
+    mount(null);
+    sendInterim('I think the');
+    advance(INTERIM_STALE_MS - 1_000);
+    sendInterim('I think the resolution');
+    advance(INTERIM_STALE_MS - 1_000);
+
+    // Well past the window in total, but never that long without a revision.
+    expect(container.textContent).toContain('I think the resolution');
+  });
+
+  it('clears a partial when the floor moves to the next segment', () => {
+    mount(null, [segment('ac', 0)]);
+    sendInterim('Alright. Do that.');
+    expect(container.textContent).toContain('Alright. Do that.');
+
+    setSegments([segment('ac', 0), segment('nc', 1_000)]);
+
+    expect(container.textContent).not.toContain('Alright. Do that.');
+  });
+
+  it('leaves a partial alone while the same segment is still running', () => {
+    mount(null, [segment('ac', 0)]);
+    sendInterim('mid sentence');
+
+    // A re-render with the same segments must not blank the line.
+    setSegments([segment('ac', 0)]);
+
+    expect(container.textContent).toContain('mid sentence');
+  });
+
+  /**
+   * 🔴 The window is measured from when the message ARRIVED, never from when
+   * it was spoken. An observer's partial is released from the delay line up to
+   * thirty seconds after the words were said (#151); timing the window from
+   * the speech would expire every one of them on the frame it appeared.
+   */
+  it('gives an observer a full window after the delay line releases the partial', () => {
+    mount(9_000);
+    sendInterim('held behind the video');
+
+    advance(9_500);
+    expect(container.textContent).toContain('held behind the video');
+
+    // Still well inside the window, counted from the release and not from
+    // the nine-second-old moment the words were spoken.
+    advance(INTERIM_STALE_MS - 2_000);
+    expect(container.textContent).toContain('held behind the video');
+
+    advance(2_500);
+    expect(container.textContent).not.toContain('held behind the video');
   });
 });

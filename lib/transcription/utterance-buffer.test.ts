@@ -17,7 +17,6 @@ function chunk(
   return {
     text,
     confidence: 0.9,
-    speechFinal: false,
     receivedAt: new Date(T0.getTime() + offsetMs),
     ...overrides,
   };
@@ -49,17 +48,6 @@ describe('UtteranceBuffer', () => {
     expect(rows).toHaveLength(0);
 
     expect(buffer.flush()?.text).toBe('now i me alright so');
-  });
-
-  /**
-   * #138's own evidence: `the other screen you're showing` arrived as two rows,
-   * split where endpointing heard a pause mid-sentence.
-   */
-  it('does not release on speech_final, which breaks rows at clauses', () => {
-    const buffer = new UtteranceBuffer();
-    buffer.add(chunk('the other screen', 0, { speechFinal: true }));
-    expect(buffer.add(chunk("you're showing", 500, { speechFinal: true }))).toBeNull();
-    expect(buffer.flush()?.text).toBe("the other screen you're showing");
   });
 
   it('starts a fresh utterance after releasing one', () => {
@@ -136,7 +124,7 @@ describe('UtteranceBuffer', () => {
     it('releases nothing when every chunk was noise', () => {
       const buffer = new UtteranceBuffer();
 
-      const released = buffer.add(chunk('hiss', 0, { confidence: 0.01, speechFinal: true }));
+      const released = buffer.add(chunk('hiss', 0, { confidence: 0.01 }));
 
       expect(released).toBeNull();
       expect(buffer.hasPending).toBe(false);
