@@ -20,6 +20,7 @@ import { authFetch } from '@/lib/auth/client-session';
 import { advanceSlot } from '@/lib/debate/advance-slot';
 
 import { resolveParticipantRole } from '@/lib/debate/user-role';
+import { redundantChairSeatIds } from '@/lib/debate/seat-presentation';
 
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 
@@ -92,7 +93,7 @@ function InnerRoom({
   // Reading the raw `sub` off a WorkOS token matches no `debate_speakers.user_id`
   // and would silently classify a speaker as an observer: no checklist, no End
   // control, and no error anywhere saying why.
-  const { userId, userRole, token } = useUserRole();
+  const { userId, userRole, moderatorSide, token } = useUserRole();
 
   const debateStatus = useDebateStore(s => s.debate?.status ?? 'scheduled');
   // Before the snapshot lands there is no debate row, and the safe reading is
@@ -152,7 +153,19 @@ function InnerRoom({
   // deliberately does not widen the stage. An exact match is the whole rule.
   const wide = floorRole !== null && floorRole === viewerRole;
 
-  const stageSeats: StageSeat[] = speakers.map(s => ({
+  // A chair who debates holds two seats and joins on the speaking one, so the
+  // moderator seat's identity is never claimed: it showed as a permanent
+  // `Waiting...` row and a permanent dead tile (#214).
+  //
+  // 🔴 Presentation only, and from the STORE, which is the only place a seat
+  // carries a `user_id` — `DebateSpeakerInfo` deliberately does not, and the
+  // decision cannot be made without one. Before the snapshot lands the store
+  // is empty, so nothing is hidden and the room shows every seat, which is
+  // the safe direction to be wrong in.
+  const hiddenSeatIds = redundantChairSeatIds(Object.values(storeSpeakers));
+  const visibleSeats = speakers.filter(s => !hiddenSeatIds.has(s.id));
+
+  const stageSeats: StageSeat[] = visibleSeats.map(s => ({
     id: s.id,
     role: s.role,
     livekitIdentity: s.livekitIdentity,
@@ -269,7 +282,7 @@ function InnerRoom({
           // no more, so the stage's height cap still holds (see `CockpitStage`).
           style={{ gridTemplateRows: beforeKickoff ? 'auto minmax(0, 1fr)' : 'minmax(0, 1fr)' }}
         >
-          {beforeKickoff && <WaitingRoom speakers={speakers} />}
+          {beforeKickoff && <WaitingRoom speakers={visibleSeats} />}
           {cancelled ? (
             <section className="mx-auto w-full max-w-md self-start rounded-lg border border-slate-700 bg-slate-900 p-4 text-slate-200">
               <h2 className="text-sm font-semibold text-slate-100">This debate was cancelled</h2>
@@ -300,6 +313,7 @@ function InnerRoom({
           speakers={speakersMap}
           segments={segmentsArray}
           userRole={userRole}
+          moderatorSide={moderatorSide}
           token={token}
         />
       }

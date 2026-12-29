@@ -66,6 +66,7 @@ const role = vi.hoisted(() => ({
     userId: 'user-aff' as string | null,
     displayName: 'Ada',
     userRole: 'speaker' as 'speaker' | 'moderator' | 'observer' | 'anonymous',
+    moderatorSide: null as 'affirmative' | 'negative' | null,
     tier: 'connected' as 'inform' | 'connected' | 'empowered' | null,
     token: 'tok' as string | null,
     loading: false,
@@ -163,11 +164,12 @@ function upcomingSegment(): DebateSegmentRow {
 function seed(args: {
   status: 'scheduled' | 'live' | 'completed' | 'cancelled';
   segments?: DebateSegmentRow[];
+  speakers?: DebateSpeakerRow[];
 }) {
   useDebateStore.setState({
     debate: { id: 'deb-1', status: args.status, livekit_room_name: 'room-1', between_segments: 'prep', idle_warning_expires_at: null },
     segments: Object.fromEntries((args.segments ?? []).map(s => [s.id, s])),
-    speakers: Object.fromEntries(STORE_SPEAKERS.map(s => [s.id, s])),
+    speakers: Object.fromEntries((args.speakers ?? STORE_SPEAKERS).map(s => [s.id, s])),
     snapshotError: null,
   });
 }
@@ -464,7 +466,44 @@ describe('DebateRoom — the moderator is also debating', () => {
   }
 
   afterEach(() => {
-    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+    role.current = {
+      ...role.current,
+      userId: 'user-aff',
+      userRole: 'speaker',
+      moderatorSide: null,
+    };
+  });
+
+  /**
+   * #218. The chair who also debates read as `'moderator'`, so the two
+   * surfaces that key on "is this person arguing" both refused them: the
+   * rebuttal checklist here, and the transcript's quote popup (covered in
+   * `TranscriptPanel.test.tsx`). They spent a sitting unable to quote the
+   * other side.
+   */
+  describe('the surfaces a debater has', () => {
+    it('gives a chair who also debates the rebuttal checklist', () => {
+      seedDual([activeSegment()]);
+      role.current = { ...role.current, moderatorSide: 'affirmative' };
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.textContent).toContain('Rebuttal checklist');
+    });
+
+    it('withholds it from a chair who does not debate', () => {
+      seed({ status: 'live', segments: [activeSegment()] });
+      role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+      const el = render({ speakerId: 'spk-mod' });
+
+      expect(el.textContent).not.toContain('Rebuttal checklist');
+    });
+
+    it('still gives an ordinary speaker the rebuttal checklist', () => {
+      seed({ status: 'live', segments: [activeSegment()] });
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.textContent).toContain('Rebuttal checklist');
+    });
   });
 
   it('keeps the rail for a chair who joined on their speaking seat', () => {
@@ -505,5 +544,61 @@ describe('DebateRoom — the moderator is also debating', () => {
     expect(q(el, '[data-control="advance"]')).toBeNull();
     expect(q(el, '[data-end-debate]')).toBeNull();
 
+  });
+
+  /**
+   * #214. The chair joins on their speaking seat, so nothing ever connects on
+   * the moderator seat's identity: the waiting room showed a row that stayed
+   * `Waiting...` for the whole sitting, and the stage gave a third of itself
+   * to a tile that never showed a face.
+   */
+  describe('the seat they did not join on is not on screen', () => {
+    it('lists one waiting row for the chair, not two', () => {
+      seed({ status: 'scheduled', speakers: DUAL_SEATED });
+      role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+      const el = render({ speakerId: 'spk-aff' });
+
+      const rows = el.querySelectorAll('[data-waiting-room] li');
+      expect(rows.length).toBe(2);
+      expect(Array.from(rows).some(r => /moderator/.test(r.textContent ?? ''))).toBe(false);
+    });
+
+    it('gives the stage one tile for the chair, not two', () => {
+      seed({ status: 'live', segments: [activeSegment()], speakers: DUAL_SEATED });
+      role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.querySelector('[data-seat-id="spk-mod"]')).toBeNull();
+      expect(el.querySelector('[data-seat-id="spk-aff"]')).not.toBeNull();
+      expect(el.querySelector('[data-seat-id="spk-neg"]')).not.toBeNull();
+    });
+
+    /**
+     * 🔴 Hiding the row must not cost them the rail. `isModerator` resolves at
+     * the account level and is untouched by this — the whole point of #177.
+     */
+    it('leaves the chair every moderator control', () => {
+      seedDual([upcomingSegment()]);
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.querySelector('[data-seat-id="spk-mod"]')).toBeNull();
+      expect(q(el, '[data-control="advance"]')!.textContent).toMatch(/start/i);
+      expect(q(el, '[data-end-debate]')).not.toBeNull();
+    });
+
+    /**
+     * 🔴 And a seat nobody holds is still shown. "A seat that silently
+     * vanished from the grid is how a debate ran recording nothing on
+     * 2026-12-02" — that rule is right, it is just not about this case.
+     */
+    it('keeps every seat on the stage while they are all still unclaimed', () => {
+      const unclaimed = STORE_SPEAKERS.map(s => ({ ...s, user_id: null }));
+      seed({ status: 'live', segments: [activeSegment()], speakers: unclaimed });
+      const el = render({ speakerId: 'spk-aff' });
+
+      for (const s of STORE_SPEAKERS) {
+        expect(el.querySelector(`[data-seat-id="${s.id}"]`)).not.toBeNull();
+      }
+    });
   });
 });

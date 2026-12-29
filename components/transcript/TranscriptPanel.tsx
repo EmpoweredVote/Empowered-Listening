@@ -5,6 +5,7 @@ import { useTranscriptSync, type FinalEntry, type InterimEntry } from '@/hooks/u
 import { TranscriptEntry } from './TranscriptEntry';
 import { TranscriptSelectionPopup } from './TranscriptSelectionPopup';
 import type { UserRole } from '@/hooks/useUserRole';
+import { viewerDebates } from '@/lib/debate/user-role';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems, sortStartedSegments } from '@/lib/transcript/render-items';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
@@ -34,8 +35,17 @@ interface TranscriptPanelProps {
   debateId: string;
   speakers: Record<string, Speaker>;  // speakerId (UUID) → speaker info
   segments: DebateSegment[];          // ordered array from debate store
-  /** Viewer's role; only 'speaker' gets the rebuttal-selection affordance. */
+  /** Viewer's role, as `resolveParticipantRole` answers it. */
   userRole?: UserRole;
+  /**
+   * The side this viewer also speaks for, if they hold a moderator seat too
+   * (`useUserRole().moderatorSide`).
+   *
+   * 🔴 Needed because `userRole` alone cannot answer "does this person
+   * debate": the moderator seat takes precedence, so a chair who argues reads
+   * as `'moderator'` and lost the quote popup for a whole sitting (#218).
+   */
+  moderatorSide?: 'affirmative' | 'negative' | null;
   token?: string | null;
 }
 
@@ -75,6 +85,7 @@ export function TranscriptPanel({
   speakers,
   segments,
   userRole,
+  moderatorSide,
   token,
 }: TranscriptPanelProps) {
   const [entries, setEntries] = useState<TranscriptEntryRow[]>([]);
@@ -331,8 +342,8 @@ export function TranscriptPanel({
         </div>
       )}
 
-      {/* Speakers only: turn a transcript selection into a rebuttal note. */}
-      {userRole === 'speaker' && token && (
+      {/* Debaters only: turn a transcript selection into a rebuttal note. */}
+      {viewerDebates(userRole, moderatorSide) && token && (
         <TranscriptSelectionPopup
           debateId={debateId}
           token={token}
