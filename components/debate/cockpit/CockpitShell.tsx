@@ -7,7 +7,7 @@ import { idleCheckInView } from './idle-check-in-view';
 import { bonusPools } from '@/lib/debate/bonus-pools';
 import { serverNow } from '@/lib/debate/clock';
 import type { SlotDecision } from '@/lib/debate/advance-slot';
-import { phaseKey, resolveCockpitPanels, type PanelOverride } from '@/lib/debate/cockpit-focus';
+import { overrideScope, resolveCockpitPanels, type PanelOverride } from '@/lib/debate/cockpit-focus';
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
@@ -103,8 +103,9 @@ export function CockpitShell({
   const idleWarningExpiresAt = useDebateStore(s => s.debate?.idle_warning_expires_at ?? null);
 
   // The override is written on toggle and never cleared. `resolveCockpitPanels`
-  // compares its phaseKey and ignores a stale one, which keeps staleness a pure
-  // comparison instead of an effect racing the segment it is reacting to.
+  // compares its scope and ignores one from the other side of a pause, which
+  // keeps staleness a pure comparison instead of an effect racing the phase it
+  // is reacting to.
   const [override, setOverride] = useState<PanelOverride | null>(null);
 
   // The single tick. Nothing below this line starts another one.
@@ -121,27 +122,21 @@ export function CockpitShell({
   const segmentStatus = activeSegment?.status ?? null;
   const activeSegmentId = activeSegment?.id ?? null;
 
-  const panels = resolveCockpitPanels({
-    viewerRole,
-    segmentType: activeSegment?.segment_type ?? null,
-    segmentStatus,
-    activeSegmentId,
-    override,
-  });
+  const panels = resolveCockpitPanels({ segmentStatus, override });
 
   const setZoneOpen = useCallback(
     (name: FoldableZone, open: boolean) => {
-      const key = phaseKey(activeSegmentId, segmentStatus);
+      const scope = overrideScope(segmentStatus);
       setOverride(prev => {
-        // An override from an earlier phase says nothing about this one, so it
-        // is replaced rather than extended — the other zone falls back to its
-        // default for the phase now running.
+        // An override from the other side of a pause says nothing about this
+        // side of it, so it is replaced rather than extended — the other zone
+        // falls back to open.
         const base: PanelOverride =
-          prev && prev.phaseKey === key ? prev : { phaseKey: key, transcript: null, notes: null };
+          prev && prev.scope === scope ? prev : { scope, transcript: null, notes: null };
         return { ...base, [name]: open };
       });
     },
-    [activeSegmentId, segmentStatus],
+    [segmentStatus],
   );
 
   // 🔴 When a zone folds itself, focus has to go somewhere deliberate.
