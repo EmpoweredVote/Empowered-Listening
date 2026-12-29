@@ -282,7 +282,19 @@ export function CockpitShell({
   // `nowMs` as everything else on the tick; the status gate is in the view rule.
   const idleView = idleCheckInView(debateStatus, idleWarningExpiresAt, nowMs);
 
-  const railItems = segmentRailItems(Object.values(segments));
+  // 🔴 The rail's clock is the page's clock. It reads the same `nowMs` as the
+  // header, counts from the same `end_time`, and rounds the same way, because
+  // the two numbers sit on one screen a few inches apart (#215) and a
+  // disagreement between them is worse than either being absent.
+  //
+  // The pool is the one the server would charge this overrun to: the seat
+  // holding the floor. A segment with no speaker — a CX — charges nobody, so
+  // it passes 0 and the rail shows no bonus behind it.
+  const floorSeat = activeSegment?.speaker_id ? (speakers[activeSegment.speaker_id] ?? null) : null;
+  const railItems = segmentRailItems(Object.values(segments), {
+    nowMs,
+    bonusPoolSeconds: Math.max(0, floorSeat?.bonus_time_seconds ?? 0),
+  });
   const pools = bonusPools({
     speakers: Object.values(speakers),
     activeSegment: activeSegment
