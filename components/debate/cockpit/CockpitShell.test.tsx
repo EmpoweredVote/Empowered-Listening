@@ -139,6 +139,12 @@ function render(viewerRole: 'affirmative' | 'negative' | 'moderator' = 'affirmat
           // zone must not leave one of those in the tab order.
           <div data-testid="aside">
             <textarea data-testid="aside-field" defaultValue="half-typed" />
+            {/* Not a text field, so a shortcut pressed while it holds focus
+                is not swallowed — the one way a zone can still fold out from
+                under the caret now that nothing folds itself. */}
+            <button type="button" data-testid="aside-button">
+              Export
+            </button>
           </div>
         }
         // The decision is `DebateRoom`'s — the shell only threads it to the
@@ -188,7 +194,13 @@ afterEach(() => {
 });
 
 describe('CockpitShell', () => {
-  it('folds both zones while the viewer holds the floor and opens them while the opponent speaks', () => {
+  /**
+   * #221. Both zones used to fold the moment the viewer took the floor.
+   * Chris Andrews's did, mid-sitting, and he had touched nothing — so there
+   * was no choice of his to carry forward and nothing but the default to
+   * blame. Nothing recedes on its own now.
+   */
+  it('leaves both zones open whoever holds the floor', () => {
     seedSegment({
       segmentType: 'affirmative_constructive',
       sequenceOrder: 1,
@@ -196,8 +208,8 @@ describe('CockpitShell', () => {
       endsInMs: 300_000,
     });
     const mine = render('affirmative');
-    expect(zone(mine, 'transcript').getAttribute('data-collapsed')).toBe('true');
-    expect(zone(mine, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(mine, 'transcript').getAttribute('data-collapsed')).toBe('false');
+    expect(zone(mine, 'notes').getAttribute('data-collapsed')).toBe('false');
 
     act(() => root!.unmount());
     container!.remove();
@@ -214,6 +226,21 @@ describe('CockpitShell', () => {
     expect(zone(theirs, 'notes').getAttribute('data-collapsed')).toBe('false');
   });
 
+  /** Cross-examination folded the notes for both sides. It no longer does. */
+  it('leaves both zones open during cross-examination', () => {
+    seedSegment({
+      id: 'seg-cx',
+      segmentType: 'cross_examination_by_aff',
+      sequenceOrder: 4,
+      allocatedSeconds: 180,
+      endsInMs: 120_000,
+      speakerId: null,
+    });
+    const el = render('affirmative');
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
+  });
+
   it('flips only the zone whose toggle was clicked', () => {
     seedSegment({
       segmentType: 'affirmative_constructive',
@@ -228,8 +255,8 @@ describe('CockpitShell', () => {
       toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
-    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
-    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
   });
 
   /** A collapsed zone is a rail, not a removal: its contents must survive the fold. */
@@ -241,6 +268,11 @@ describe('CockpitShell', () => {
       endsInMs: 300_000,
     });
     const el = render('affirmative');
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
     const notes = zone(el, 'notes');
     expect(notes.getAttribute('data-collapsed')).toBe('true');
     // Neither the zone nor its contents may be removed from the layout, which
@@ -267,6 +299,11 @@ describe('CockpitShell', () => {
       endsInMs: 300_000,
     });
     const el = render('affirmative');
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
     expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
     expect(zoneContent(el, 'notes').hasAttribute('inert')).toBe(true);
     // Still mounted: `inert` is what buys both.
@@ -288,8 +325,7 @@ describe('CockpitShell', () => {
    * would fail the second half of this one. Staleness is `resolveCockpitPanels`'
    * job, by comparison; the shell stores the override and leaves it alone.
    */
-  it('keeps a stored override through a phase it does not apply to', () => {
-    // The opponent speaks: both zones open by default.
+  it('keeps a stored override through a pause it does not apply to', () => {
     seedSegment({
       segmentType: 'negative_constructive',
       sequenceOrder: 3,
@@ -307,24 +343,23 @@ describe('CockpitShell', () => {
     });
     expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
 
-    // A different segment: cross-examination, whose default is transcript open
-    // and notes folded. The override belongs to the other phase and must be
-    // ignored — if it leaked, the transcript would still read collapsed.
+    // 🔴 The moderator stops the clock. Nobody is delivering a speech, so
+    // everything comes back — the one boundary a choice does not cross.
     act(() => {
       seedSegment({
-        id: 'seg-cx',
-        segmentType: 'cross_examination_by_aff',
-        sequenceOrder: 4,
-        allocatedSeconds: 180,
-        endsInMs: 120_000,
-        speakerId: null,
+        segmentType: 'negative_constructive',
+        sequenceOrder: 3,
+        allocatedSeconds: 420,
+        endsInMs: 300_000,
+        speakerId: NEGATIVE.id,
+        status: 'paused',
       });
     });
     expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
-    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
 
-    // Back to the phase the choice was made in: it is still honoured, which it
-    // would not be had anything cleared it on the way past.
+    // And back on resume: the choice was stored, not cleared, which it would
+    // not be had an effect reached in and wiped it on the way past.
     act(() => {
       seedSegment({
         segmentType: 'negative_constructive',
@@ -339,14 +374,13 @@ describe('CockpitShell', () => {
   });
 
   /**
-   * The fold is automatic, so it can take the focus out from under someone
-   * mid-keystroke. `inert` blurs whatever was inside the zone and focus falls
-   * to `document`, where `v`, `t` and `n` are live — so the rest of the
-   * sentence being typed starts jumping between zones. It goes to the stage,
-   * which is always open and always scrollable.
+   * #221, the ask itself: "if you have your panels out at the end of the last
+   * section, they should remain in the same spot for the next section". The
+   * gap in the middle is part of it — under `prep` a segment completes, prep
+   * runs, and the next one starts, and a choice that did not survive all
+   * three would survive nothing.
    */
-  it('moves focus to the stage when a zone folds under it', () => {
-    // The opponent is speaking: both zones open, the viewer is writing.
+  it('carries a fold across a segment boundary and the gap between', () => {
     seedSegment({
       segmentType: 'negative_constructive',
       sequenceOrder: 3,
@@ -355,11 +389,20 @@ describe('CockpitShell', () => {
       speakerId: NEGATIVE.id,
     });
     const el = render('affirmative');
-    const field = el.querySelector<HTMLTextAreaElement>('[data-testid="aside-field"]')!;
-    act(() => field.focus());
-    expect(document.activeElement).toBe(field);
 
-    // Their own segment starts: both zones fold.
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+
+    // The gap: nothing is running.
+    act(() => seedNoSegment());
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+
+    // The next segment, and it is the viewer's own — which is exactly where
+    // the panels used to disappear.
     act(() => {
       seedSegment({
         id: 'seg-1ar',
@@ -367,6 +410,69 @@ describe('CockpitShell', () => {
         sequenceOrder: 5,
         allocatedSeconds: 240,
         endsInMs: 200_000,
+      });
+    });
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+  });
+
+  /**
+   * A fold can still take the focus out from under someone. `inert` blurs
+   * whatever was inside the zone and focus falls to `document`, where `v`,
+   * `t` and `n` are live — so the next keystrokes start jumping between
+   * zones. It goes to the stage, which is always open and always scrollable.
+   *
+   * 🔴 The fold is no longer automatic, and this did not become dead code
+   * with it — #221 moved where the hazard lives rather than removing it. The
+   * chevron leaves focus on itself, outside the clipped region, and the
+   * `t`/`n` shortcuts only ever expand. What still folds a zone out from
+   * under a caret is **resuming**: you fold your notes while speaking, the
+   * moderator stops the clock and they come back, you click into them, and
+   * the clock restarts — at which point your own earlier choice applies
+   * again and closes the zone you are standing in.
+   */
+  it('moves focus to the stage when a zone folds under it on resume', () => {
+    seedSegment({
+      segmentType: 'negative_constructive',
+      sequenceOrder: 3,
+      allocatedSeconds: 420,
+      endsInMs: 300_000,
+      speakerId: NEGATIVE.id,
+    });
+    const el = render('affirmative');
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
+
+    // The clock stops: the notes come back.
+    act(() => {
+      seedSegment({
+        segmentType: 'negative_constructive',
+        sequenceOrder: 3,
+        allocatedSeconds: 420,
+        endsInMs: 300_000,
+        speakerId: NEGATIVE.id,
+        status: 'paused',
+      });
+    });
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
+
+    const field = el.querySelector<HTMLTextAreaElement>('[data-testid="aside-field"]')!;
+    act(() => field.focus());
+    expect(document.activeElement).toBe(field);
+
+    // And restarts, which reapplies the fold the speaker is now inside.
+    act(() => {
+      seedSegment({
+        segmentType: 'negative_constructive',
+        sequenceOrder: 3,
+        allocatedSeconds: 420,
+        endsInMs: 240_000,
+        speakerId: NEGATIVE.id,
       });
     });
 
@@ -383,21 +489,16 @@ describe('CockpitShell', () => {
       speakerId: NEGATIVE.id,
     });
     const el = render('affirmative');
-    // The transcript's chevron: in the zone, but outside the part that gets
-    // clipped and inerted, so it stays visible and focusable through the fold.
-    const outside = el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!;
+    // The notes chevron: in the zone, but outside the part that gets clipped
+    // and inerted, so it stays visible and focusable through the fold.
+    const outside = el.querySelector<HTMLButtonElement>('[data-zone-toggle="notes"]')!;
     act(() => outside.focus());
 
     act(() => {
-      seedSegment({
-        id: 'seg-1ar',
-        segmentType: 'affirmative_rebuttal_1',
-        sequenceOrder: 5,
-        allocatedSeconds: 240,
-        endsInMs: 200_000,
-      });
+      outside.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('true');
     expect(document.activeElement).toBe(outside);
   });
 
@@ -618,6 +719,11 @@ describe('CockpitShell', () => {
       endsInMs: 300_000,
     });
     const el = render('affirmative');
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
     expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
 
     act(() => {
@@ -637,6 +743,14 @@ describe('CockpitShell', () => {
       endsInMs: 300_000,
     });
     const el = render('affirmative');
+    // Folded by hand, so there is something for the ignored shortcut to fail
+    // to undo.
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+
     const field = document.createElement('textarea');
     document.body.appendChild(field);
     field.focus();
