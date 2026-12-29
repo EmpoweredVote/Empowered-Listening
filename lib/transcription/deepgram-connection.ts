@@ -4,6 +4,7 @@ import { pool } from '@/lib/db/pool';
 import { sendBroadcast } from '@/lib/supabase/broadcast';
 import { computeDebateTimeMmss } from './debate-time';
 import { UtteranceBuffer, MAX_UTTERANCE_MS, type Utterance } from './utterance-buffer';
+import { UtteranceOrderingProbe } from './utterance-ordering';
 
 /**
  * How long a socket must stay open to count as healthy.
@@ -35,6 +36,11 @@ export class DeepgramLiveConnection {
   private connectedAt: number | null = null;
   /** Regroups Deepgram's committed chunks into rows — see utterance-buffer.ts. */
   private readonly buffer = new UtteranceBuffer();
+  /**
+   * The #209 measurement. Temporary — see `utterance-ordering.ts`, which says
+   * what closing the issue removes.
+   */
+  private readonly ordering = new UtteranceOrderingProbe();
 
   constructor(
     private readonly debateId: string,
@@ -59,6 +65,8 @@ export class DeepgramLiveConnection {
     // here on, so closing it below cannot drive this connection's own
     // reconnect logic.
     const generation = ++this.connectionGeneration;
+    // A new socket is a new stream clock, starting at zero (#209).
+    this.ordering.reset();
     const previous = this.socket;
     this.socket = null;
     this.connectedAt = null;
@@ -131,10 +139,18 @@ export class DeepgramLiveConnection {
       // Deepgram measured a gap between words: the speaker stopped. Whatever is
       // buffered is one whole utterance and becomes one row.
       if (data.type === 'UtteranceEnd') {
+        // Before the flush, so the frontier is the one the flush acted on.
+        this.logOrdering(data.last_word_end);
         await this.flushBuffer();
         return;
       }
       if (data.type !== 'Results') return;
+
+      // Ahead of the transcript check below: a final with no words still
+      // commits its own span, and counting it keeps a silence from reading as
+      // uncommitted speech (#209).
+      if (data.is_final === true) this.ordering.noteFinal(data);
+
       const alt = data.channel?.alternatives?.[0];
       if (!alt?.transcript) return;
 
@@ -354,5 +370,36 @@ export class DeepgramLiveConnection {
     } catch (err) {
       console.error('[deepgram] flush on stop failed:', err);
     }
+    this.logOrderingSummary();
+  }
+
+  /**
+   * One line per `UtteranceEnd`, carrying the #209 question's raw numbers.
+   *
+   * `early=yes` means the boundary ran past the last word any `is_final` had
+   * committed — the flush below it wrote a row without the tail of its own
+   * sentence. `lag` is logged on every boundary, early or not, so the verdict
+   * can be retaken at a different threshold from the logs alone rather than
+   * from another sitting.
+   */
+  private logOrdering(lastWordEnd: unknown): void {
+    if (typeof lastWordEnd !== 'number' || !Number.isFinite(lastWordEnd)) return;
+    const seen = this.ordering.noteUtteranceEnd(lastWordEnd);
+    console.log(
+      `[deepgram:ordering] debate=${this.debateId} speaker=${this.speakerId}` +
+        ` last_word_end=${seen.lastWordEndSec.toFixed(3)}` +
+        ` committed_to=${seen.committedToSec.toFixed(3)}` +
+        ` lag=${seen.lagSec.toFixed(3)} early=${seen.early ? 'yes' : 'no'}`,
+    );
+  }
+
+  /** The one line worth reading first after a sitting. */
+  private logOrderingSummary(): void {
+    const { utteranceEnds, early, maxLagSec } = this.ordering.summary();
+    console.log(
+      `[deepgram:ordering] summary debate=${this.debateId} speaker=${this.speakerId}` +
+        ` ${utteranceEnds} boundaries, ${early} early,` +
+        ` max lag ${maxLagSec === null ? 'n/a' : `${maxLagSec.toFixed(3)}s`}`,
+    );
   }
 }
