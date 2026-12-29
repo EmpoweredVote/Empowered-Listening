@@ -84,3 +84,27 @@ export function moderatorSide(
   return speaking ? (speaking.role as 'affirmative' | 'negative') : null;
 }
 
+
+/**
+ * Whether this viewer is one of the two people arguing — the question every
+ * debater-only affordance actually asks.
+ *
+ * 🔴 **Not the same question as `userRole === 'speaker'`, and that difference
+ * cost a chair their tools for a whole sitting.** `resolveParticipantRole`
+ * gives the moderator seat precedence, so a chair who also debates resolves
+ * to `'moderator'`; the transcript's quote popup and the notes panel's
+ * rebuttal checklist both keyed on `'speaker'`, and in the sitting of
+ * 2026-12-29 the affirmative could not quote a word the other side said
+ * (#218). They were debating. They just were not a `'speaker'`.
+ *
+ * The precedence is right and stays: authority is the chair's, and relaxing
+ * it would make every consumer of `UserRole` learn a fourth case, which is
+ * how issue #100 failed. This is the narrower reading those surfaces wanted
+ * all along, in one place so the next one does not re-derive it wrong.
+ */
+export function viewerDebates(
+  userRole: UserRole | undefined,
+  alsoSpeaksFor: 'affirmative' | 'negative' | null | undefined,
+): boolean {
+  return userRole === 'speaker' || (alsoSpeaksFor ?? null) !== null;
+}

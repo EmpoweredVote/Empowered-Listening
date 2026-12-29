@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useNotesStore } from '@/store/notesStore';
 import { useUserRole } from '@/hooks/useUserRole';
+import { viewerDebates } from '@/lib/debate/user-role';
 import { NoteInput } from './NoteInput';
 import { NoteItem } from './NoteItem';
 import { RebuttalChecklist } from './RebuttalChecklist';
@@ -24,7 +25,7 @@ interface NotesPanelProps {
  * - Export PDF: fetches with bearer → blob → anchor click
  */
 export function NotesPanel({ debateId }: NotesPanelProps) {
-  const { token, tier, loading, userRole } = useUserRole();
+  const { token, tier, loading, userRole, moderatorSide } = useUserRole();
   const notes = useNotesStore((s) => s.notes);
   const setNotes = useNotesStore((s) => s.setNotes);
   const updateNote = useNotesStore((s) => s.updateNote);
@@ -112,9 +113,16 @@ export function NotesPanel({ debateId }: NotesPanelProps) {
     a.created_at.localeCompare(b.created_at),
   );
 
-  // Speakers get a two-section panel: the rebuttal checklist, then everything
-  // else. Observers and moderators keep the single flat list from Plan 04.
-  const isSpeaker = userRole === 'speaker' && !!token;
+  // Debaters get a two-section panel: the rebuttal checklist, then everything
+  // else. Observers and chairs who do not argue keep the single flat list
+  // from Plan 04.
+  //
+  // 🔴 `viewerDebates`, not `userRole === 'speaker'`. The moderator seat takes
+  // precedence in `resolveParticipantRole`, so a chair who also debates reads
+  // as `'moderator'` and lost their rebuttal checklist along with the
+  // transcript's quote popup (#218) — the two surfaces that made the same
+  // mistake, now asking the same question.
+  const isSpeaker = viewerDebates(userRole, moderatorSide) && !!token;
   const otherNotes = isSpeaker
     ? sortedNotes.filter((n) => n.rebuttal_order === null)
     : sortedNotes;

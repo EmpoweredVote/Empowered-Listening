@@ -27,7 +27,7 @@ const SEGMENT_DISPLAY_NAME = Object.fromEntries(
 
 export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic, onPlayingDate }: MobileLayoutProps) {
   // Speakers get the transcript-selection affordance; everyone else does not.
-  const { userRole, token } = useUserRole();
+  const { userRole, moderatorSide, token } = useUserRole();
 
   // Build speakers map and segments array from debate store for TranscriptPanel
   const storeSpeakers = useDebateStore(s => s.speakers);
@@ -87,6 +87,7 @@ export function MobileLayout({ debateId, hlsUrl, videoPlaceholder, status, topic
             speakers={speakersMap}
             segments={segmentsArray}
             userRole={userRole}
+            moderatorSide={moderatorSide}
             token={token}
           />
         </div>

@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { moderatorSide, resolveParticipantRole, type SpeakerSeat } from '@/lib/debate/user-role';
+import {
+  moderatorSide,
+  resolveParticipantRole,
+  viewerDebates,
+  type SpeakerSeat,
+} from '@/lib/debate/user-role';
 
 
 const ME = '11111111-1111-1111-1111-111111111111';
@@ -118,5 +123,47 @@ describe('resolveParticipantRole', () => {
 
   it('does not match an unclaimed seat when there is a user id', () => {
     expect(resolveParticipantRole([seat('moderator', null)], ME)).toBe('observer');
+  });
+});
+
+/**
+ * #218. The two surfaces a debater has and an observer does not — the
+ * transcript's quote popup and the rebuttal checklist — asked for a
+ * `'speaker'` and so refused the chair who was also arguing.
+ */
+describe('viewerDebates', () => {
+  it('says yes to an ordinary speaker', () => {
+    expect(viewerDebates('speaker', null)).toBe(true);
+  });
+
+  it('says yes to a chair who also debates', () => {
+    expect(viewerDebates('moderator', 'affirmative')).toBe(true);
+    expect(viewerDebates('moderator', 'negative')).toBe(true);
+  });
+
+  it('says no to an ordinary chair', () => {
+    expect(viewerDebates('moderator', null)).toBe(false);
+  });
+
+  it('says no to an observer and to nobody at all', () => {
+    expect(viewerDebates('observer', null)).toBe(false);
+    expect(viewerDebates('anonymous', null)).toBe(false);
+  });
+
+  /**
+   * Both inputs are optional on the surfaces that read them, and an
+   * unanswered question is not a yes: the popup writes notes against a seat.
+   */
+  it('says no while the answer is still unknown', () => {
+    expect(viewerDebates(undefined, undefined)).toBe(false);
+    expect(viewerDebates(undefined, null)).toBe(false);
+  });
+
+  /**
+   * A side with no moderator seat cannot arrive from `moderatorSide`, which
+   * requires both. If it ever does, the viewer is a debater either way.
+   */
+  it('says yes to a side given without the chair role', () => {
+    expect(viewerDebates('observer', 'affirmative')).toBe(true);
   });
 });
