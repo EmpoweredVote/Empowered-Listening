@@ -6,8 +6,16 @@ import { TranscriptEntry } from './TranscriptEntry';
 import { TranscriptSelectionPopup } from './TranscriptSelectionPopup';
 import type { UserRole } from '@/hooks/useUserRole';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
-import { buildTranscriptRenderItems } from '@/lib/transcript/render-items';
+import { buildTranscriptRenderItems, sortStartedSegments } from '@/lib/transcript/render-items';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
+import {
+  INTERIM_PRUNE_POLL_MS,
+  NO_INTERIMS,
+  dropInterim,
+  putInterim,
+  pruneInterims,
+  type InterimState,
+} from '@/lib/transcript/interim-state';
 import { useDelayedTranscriptSync } from '@/hooks/useDelayedTranscriptSync';
 
 interface Speaker {
@@ -70,7 +78,7 @@ export function TranscriptPanel({
   token,
 }: TranscriptPanelProps) {
   const [entries, setEntries] = useState<TranscriptEntryRow[]>([]);
-  const [interims, setInterims] = useState<Record<string, string>>({}); // speakerId → text
+  const [interims, setInterims] = useState<InterimState>(NO_INTERIMS);
   const [showModerator, setShowModerator] = useState(true);
   const [isFollowingLive, setIsFollowingLive] = useState(true);
   /** True while a transcript selection is being dragged or waits to be filed. */
@@ -147,17 +155,15 @@ export function TranscriptPanel({
       confidence_score: null,
     };
     setEntries(prev => [...prev, newEntry]);
-    // Remove interim for this speaker
-    setInterims(prev => {
-      if (!prev[entry.speakerId]) return prev;
-      const next = { ...prev };
-      delete next[entry.speakerId];
-      return next;
-    });
+    setInterims(prev => dropInterim(prev, entry.speakerId));
   }, []);
 
+  // 🔴 Stamped with the arrival time, never with `spoken_at`. On the observer
+  // page this callback runs when the delay line releases the message, which is
+  // as far behind the words as the video is (#151) — the staleness window is
+  // counted from there. See `lib/transcript/interim-state.ts`.
   const onInterim = useCallback((entry: InterimEntry) => {
-    setInterims(prev => ({ ...prev, [entry.speakerId]: entry.text }));
+    setInterims(prev => putInterim(prev, entry.speakerId, entry.text, Date.now()));
   }, []);
 
   // 🔴 Not `useTranscriptSync` directly. On the observer page the picture is
@@ -167,6 +173,40 @@ export function TranscriptPanel({
   // message for however far behind the video currently is — and that is 0 on
   // the speaker and moderator surfaces, where it is the old hook exactly.
   useDelayedTranscriptSync(debateId, onFinal, onInterim);
+
+  // 🔴 #220. Two erasers for a partial, because the final that was supposed to
+  // replace it may never arrive, and neither eraser covers the other's case.
+  //
+  // The clock catches a speaker who trails off inside a segment. It has to be
+  // an interval rather than a check at render time: a dead partial produces no
+  // messages by definition, so without a tick nothing would re-render to
+  // notice it had gone quiet.
+  useEffect(() => {
+    const id = setInterval(
+      () => setInterims(prev => pruneInterims(prev, Date.now())),
+      INTERIM_PRUNE_POLL_MS,
+    );
+    return () => clearInterval(id);
+  }, []);
+
+  // The segment change catches a speaker cut off by the floor moving, which
+  // happens before the clock above could run out. It matters more than it
+  // looks: the partials render after every committed row AND after every
+  // segment header, so one carried across a boundary is not just stale, it is
+  // filed under a segment in which it was never spoken.
+  //
+  // Adjusted during render rather than in an effect — React's own pattern for
+  // resetting state when a prop changes, and `react-hooks/set-state-in-effect`
+  // refuses the effect form. It is also the better of the two here: an effect
+  // would paint the stale partial once under the new segment's header before
+  // clearing it, which is the exact frame this is meant to prevent.
+  const startedSegments = sortStartedSegments(segments);
+  const currentSegmentId = startedSegments[startedSegments.length - 1]?.id ?? null;
+  const [lastSegmentId, setLastSegmentId] = useState(currentSegmentId);
+  if (lastSegmentId !== currentSegmentId) {
+    setLastSegmentId(currentSegmentId);
+    setInterims(NO_INTERIMS);
+  }
 
   // The moderator is in the transcript, because they run the debate out loud
   // and a record without them is not a record of what happened. But a reader
@@ -263,7 +303,7 @@ export function TranscriptPanel({
         {/* Interim (partial) results — rendered at bottom, ephemeral */}
         {hasInterims && (
           <div className="px-3 py-2 space-y-1">
-            {Object.entries(interims).map(([speakerId, text]) => {
+            {Object.entries(interims).map(([speakerId, { text }]) => {
               const speaker = speakers[speakerId];
               // Interims are rendered apart from the merged list, so the
               // moderator filter has to be applied here too — otherwise

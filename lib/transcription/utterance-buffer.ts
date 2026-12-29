@@ -31,6 +31,23 @@
  * cap below, during which the committed rail does not advance at all. See
  * `docs/superpowers/specs/2026-12-16-utterance-end-boundaries-design.md`.
  *
+ * 🔴 **The one documented risk in that inversion has been measured, and it does
+ * not occur.** `UtteranceEnd` and the trailing `is_final` of the same utterance
+ * are computed from the same audio, and Deepgram does not document which lands
+ * first; if the boundary could arrive first, a flush would write a row missing
+ * the tail of its own sentence. The sitting of 2026-12-29 instrumented every
+ * boundary (#209): **187 boundaries across two speakers and seven segments, 0
+ * early, maximum lag 0.000s.** Many boundaries were *behind* the commit point
+ * by one to three seconds — the frontier was never short. So a flush on
+ * `UtteranceEnd` never acts on uncommitted words, and `speech_final` is not
+ * needed as a fallback. It is no longer carried on a chunk at all.
+ *
+ * ⚠ That verdict is for this configuration: `utterance_end_ms: 1000`,
+ * `endpointing: 500`, `vad_events` on, one mono track per speaker. Change any
+ * of those and the ordering question is open again — the probe that answered
+ * it is in the history of this file's sibling, `utterance-ordering.ts`, deleted
+ * when #209 closed.
+ *
  * Nothing here rewrites words. Deepgram's `smart_format` already punctuates
  * and writes numbers, dates and money in written form, and `filler_words`
  * stays on; grouping only decides where one row ends and the next begins, and
@@ -69,17 +86,6 @@ export const MAX_UTTERANCE_MS = 15_000;
 export interface FinalChunk {
   text: string;
   confidence: number;
-  /**
-   * Deepgram's `speech_final` — endpointing detected a pause.
-   *
-   * 🔴 Nothing reads this. It was the release condition until 2026-12-16 and is
-   * kept because the connection reads it off the wire either way, and because
-   * it is the lever to reach for if `UtteranceEnd` turns out to arrive before
-   * the last `is_final` of its own utterance — an ordering Deepgram does not
-   * document. Do not restore it as a boundary without that measurement: firing
-   * on it is what broke rows at clauses (#138).
-   */
-  speechFinal: boolean;
   receivedAt: Date;
 }
 
