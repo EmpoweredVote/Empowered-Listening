@@ -1,21 +1,3 @@
----
-gsd_state_version: 1.0
-milestone: v1.0
-milestone_name: milestone
-current_phase: 5
-current_phase_name: Notes
-status: "**Three sittings have now run** (2026-11-18, 2026-12-02 and 2026-12-10, all recorded in `05-UAT.md`).  The 2026-12-02 sitting closed three checks that had never run in the app's history — **B0** the bonus pool depleting in the database, B2 server-side expiry (29ms from `end_time`), B3 the pool not refilling between segments — and confirmed egress → Mux end to end, transcript grouping and quoted-note anchoring.  🔴 **That first one was written here as \"B1\" until 2026-12-11 and is not B1**: B1 is the bonus-time transition *render* (issue #69), a browser-side check nobody has run.  It is now `B0` in `05-UAT.md`.  What is left of 05-05 Task 3 is **observer-side and small**: a signed-in non-participant's flat notes list (checks 2 and 5's observer half), the rebuttal checklist present for *both* speakers and absent for the moderator (checks 1 and 3 — only one speaker seat was filled), a clean console across three tabs for a whole debate (R2), and Export PDF opened once (never re-run after the grouping fix).  None of it is blocked; all of it needs a third person in the room — and, since production now holds only three debates with the tester seated on all three, a *new* debate they do not sit in.  The 2026-12-10 sitting ran the first two-person debate and closed two of the four spec checks it was for (§10.13 and §10.16), but it is recorded in `05-UAT.md` only — it never reached this file until now."
-stopped_at: context exhaustion at 75% (2026-12-29)
-last_updated: "2026-12-29T23:23:53.982Z"
-last_activity: 2026-12-11
-last_activity_desc: "four PRs since #177, all merged and deployed.  **#179** (`e4de998`) recorded sitting 3, the first two-person debate, and corrected the runbook's media section: the allowance that failed is **LiveKit's**, not Mux's, and the previous \"correction\" had it backwards.  **#169** (`adfca3a`) made a deleted member's seat read \"Deleted member\" and refuse to be claimed, with migration `20261211023845` applied to production *before* the code that reads `account_deleted_at` shipped.  **#180** (`706b17f`) marked both `user_id = NULL` UAT fixtures destructive under that trigger and recorded that every debate they and the runbook name has been deleted.  **#181** (`c137113`) fixed two stale 🔴 claims in `CLAUDE.md` and untangled **B1 from B0** across four documents, reversing this file's claim that issue #69 could probably be closed.  Earlier that day, #178 brought this file current and #177 (`7ce84c7`) shipped two-person debates on deploy `dep-dcd61hvlk1mc73d5uqjg`.  CI green on all four."
-progress:
-  total_phases: 5
-  completed_phases: 3
-  total_plans: 25
-  completed_plans: 23
----
-
 # Project State
 
 ## Project Reference
@@ -42,7 +24,6 @@ Progress: [███████████████████████
 *Never maintained — the counters below have read zero since the project began, through five phases and 177 PRs.  Read the PR list for velocity; do not read this table.*
 
 **Velocity:**
-
 - Total plans completed: 0
 - Average duration: —
 - Total execution time: 0 hours
@@ -54,7 +35,6 @@ Progress: [███████████████████████
 | - | - | - | - |
 
 **Recent Trend:**
-
 - Last 5 plans: —
 - Trend: —
 
@@ -216,10 +196,9 @@ Recent decisions affecting current work:
 
 ## Session Continuity
 
-Last session: 2026-12-29T23:23:53.964Z
-Stopped at: context exhaustion at 75% (2026-12-29)
+Last session: 2026-12-11
+Stopped at: #181 merged as `c137113` and live.  `master` clean, no open PRs, nothing deploying.  Four PRs landed since #177 — #179, #169, #180, #181 — and the day's theme was **documents that had drifted from what is true**: a runbook naming the wrong vendor for a failure, two UAT fixtures that had quietly become destructive, two 🔴 flags in `CLAUDE.md` for work already done, and a check name collision here that had produced a wrong conclusion about issue #69.
 Resume file: None.  Phase 6 remains deferred by decision (see Blockers) and nothing is queued in code.  **What is queued is still a sitting** — now three separable ones, none of which needs video, and since 2026-12-14 nothing is held back for want of it:
-
   1. §10.14 and §10.15, which need two people willing to walk out mid-debate.  No video needed.
   2. The four Phase 5 observer-side checks, which need a third signed-in person and a **new** debate.  No video needed.
   3. **B1 / issue #69**, which needs two browsers, one person, no third party and no video — the cheapest thing outstanding and the one nobody has run.
