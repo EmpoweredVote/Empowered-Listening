@@ -491,6 +491,15 @@ first three days had already spent about 74. **Open the LiveKit dashboard
 first when video fails**, and check the month's remaining minutes *before*
 scheduling a sitting that needs video. See `05-UAT.md`, sitting 3.
 
+🟢 **Update, 2026-12-14. The cap described above no longer exists.** The
+LiveKit Startup Program was redeemed and the account is on the **Scale** plan
+for a free year, so there are no transcode minutes to count before scheduling
+and **video is available on any sitting**. Two things outlive the change:
+**open the LiveKit dashboard first when video fails** — that is a diagnostic
+order, not a consequence of the cap — and the free year is now a *billing
+cliff* rather than a hard stop, because Scale makes every limit a soft
+threshold with a card on file. See issue #185 and the 🔴 entry in `STATE.md`.
+
 - **Egress succeeds.** The observer page plays the debate. Good news, and it
   turns this sitting into partial evidence for the "video under load" question in
   §9 — seven segments is further than the 17 November pipeline test went.
