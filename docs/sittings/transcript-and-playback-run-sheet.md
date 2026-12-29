@@ -118,6 +118,8 @@ they are marked ⚡.
   should read **later** than the cockpit clock by five to thirty seconds, and
   the gap should be steady rather than drifting. At page load it starts at a
   provisional **10s** and corrects once the player reports a program date.
+  🔑 **Write the steady-state number down.** It is the only reading that
+  decides `latency_mode` — see "Record it" below.
 - **#202 — words land with the mouth.** The thing no test can check. Watch the
   observer tab and say a distinctive sentence. The line should appear as the
   recorded lips say it, not before.
@@ -226,6 +228,19 @@ a daily Disk IO budget.
   issue has been wrongly believed closable once already.
 - **#193's trial** gets a verdict: keep `smart_format`, or fall back to
   `punctuate` alone, which changes no words.
+- **#151's option 2** — `latency_mode: 'low'` instead of `'reduced'` on the
+  Mux live stream — gets its verdict from the offset written down in the
+  segment 1 check.
+  🔑 **This sitting runs on `'reduced'`, unchanged, by decision** (*Chris*,
+  2026-12-29). Changing it first would have measured the new setting instead
+  of the one that ships, and the question is how long a real observer waits
+  today. Option 2 narrows that gap rather than hiding it, so it stays worth
+  doing — but it is a decision to take **after** the reading, not before.
+
+  A rough guide for reading the number: toward **five seconds** the delay is
+  already tolerable and `'low'` buys little against the risk of a less stable
+  stream. Toward **twenty or thirty** the observer is waiting half a minute to
+  hear a rebuttal, and that is the case option 2 exists for.
 
 ### If video failed
 
