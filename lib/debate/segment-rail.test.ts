@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { segmentRailItems } from './segment-rail';
-import { LD_SEGMENTS } from './segments';
+import { LD_SEGMENTS, cxQuestionerRole } from './segments';
 
 type Row = Parameters<typeof segmentRailItems>[0][number];
 
@@ -122,12 +122,6 @@ describe('segmentRailItems', () => {
     expect(first.displayName).not.toBe(second.displayName);
   });
 
-  it('takes the side from the canonical table', () => {
-    expect(segmentRailItems(rows()).map(i => i.side)).toEqual([
-      'affirmative', 'both', 'negative', 'both', 'affirmative', 'negative', 'affirmative',
-    ]);
-  });
-
   it('returns items in sequence_order whatever order the rows arrive in', () => {
     const shuffled = [...rows()].reverse();
     expect(segmentRailItems(shuffled).map(i => i.segmentId)).toEqual(
@@ -143,5 +137,154 @@ describe('segmentRailItems', () => {
     const r = rows();
     r[2] = { ...r[2], segment_type: 'not_a_real_segment' };
     expect(segmentRailItems(r)).toHaveLength(6);
+  });
+});
+
+/**
+ * #215, the sitting of 2026-12-29. The only clock was in the top right; the
+ * rail box for the running segment said "AC" and nothing else. Chris: "So you
+ * can see your timer counting down for that specific section, not just in the
+ * top right."
+ */
+describe('segmentRailItems — the running clock', () => {
+  /** Segment 1 running, started at T0, with `seconds` of its allotment left. */
+  function running(secondsLeft: number, over: Partial<Row> = {}): Row[] {
+    return rows().map((r, i) =>
+      i === 0
+        ? {
+            ...r,
+            status: 'active',
+            actual_start: at(0),
+            end_time: at(r.allocated_seconds),
+            ...over,
+          }
+        : r,
+    );
+  }
+
+  const AC = LD_SEGMENTS[0].allocatedSeconds;
+  const clock = (elapsedSeconds: number, bonusPoolSeconds = 60) => ({
+    nowMs: T0 + elapsedSeconds * 1000,
+    bonusPoolSeconds,
+  });
+
+  it('counts the running segment down from its deadline', () => {
+    const [ac] = segmentRailItems(running(AC), clock(30));
+    expect(ac.remainingSeconds).toBe(AC - 30);
+    expect(ac.inBonus).toBe(false);
+  });
+
+  it('fills the bar left to right as the allotment is spent', () => {
+    const at0 = segmentRailItems(running(AC), clock(0))[0];
+    const half = segmentRailItems(running(AC), clock(AC / 2))[0];
+    const full = segmentRailItems(running(AC), clock(AC))[0];
+    expect(at0.barPercent).toBe(0);
+    expect(half.barPercent).toBe(50);
+    expect(full.barPercent).toBe(100);
+  });
+
+  /** 🔴 The rail is seven boxes; only one of them has a clock running in it. */
+  it('gives a clock and a bar to the running segment and to no other', () => {
+    const items = segmentRailItems(running(AC), clock(30));
+    for (const item of items.slice(1)) {
+      expect(item.remainingSeconds).toBeNull();
+      expect(item.barPercent).toBeNull();
+      expect(item.inBonus).toBe(false);
+    }
+  });
+
+  it('reports nothing live when no clock was passed', () => {
+    for (const item of segmentRailItems(running(AC))) {
+      expect(item.remainingSeconds).toBeNull();
+      expect(item.barPercent).toBeNull();
+      expect(item.inBonus).toBe(false);
+    }
+  });
+
+  /**
+   * A paused clock is frozen, and the rail freezes with it: the deadline has
+   * stopped meaning anything, which is why `paused_remaining_seconds` exists.
+   */
+  it('freezes a paused segment at what the clock was stopped at', () => {
+    const [ac] = segmentRailItems(
+      running(AC, { status: 'paused', paused_remaining_seconds: 42 }),
+      // Well past the deadline: if the deadline were still being read, this
+      // would report bonus time instead of 42 seconds.
+      clock(AC + 500),
+    );
+    expect(ac.remainingSeconds).toBe(42);
+    expect(ac.inBonus).toBe(false);
+  });
+
+  describe('once the allotment is spent', () => {
+    it('switches the clock to what is left of the bonus pool', () => {
+      const [ac] = segmentRailItems(running(AC), clock(AC + 10, 60));
+      expect(ac.inBonus).toBe(true);
+      expect(ac.remainingSeconds).toBe(50);
+    });
+
+    it('shrinks the bar as the pool drains', () => {
+      expect(segmentRailItems(running(AC), clock(AC, 60))[0].barPercent).toBe(100);
+      expect(segmentRailItems(running(AC), clock(AC + 30, 60))[0].barPercent).toBe(50);
+      expect(segmentRailItems(running(AC), clock(AC + 60, 60))[0].barPercent).toBe(0);
+    });
+
+    it('stops at zero rather than going negative', () => {
+      const [ac] = segmentRailItems(running(AC), clock(AC + 120, 60));
+      expect(ac.remainingSeconds).toBe(0);
+      expect(ac.barPercent).toBe(0);
+    });
+
+    /**
+     * A CX charges nobody, so there is no pool behind it. It reads as spent
+     * rather than as having time it does not have.
+     */
+    it('reads empty for a segment with no pool behind it', () => {
+      const [ac] = segmentRailItems(running(AC), clock(AC + 5, 0));
+      expect(ac.inBonus).toBe(true);
+      expect(ac.remainingSeconds).toBe(0);
+      expect(ac.barPercent).toBe(0);
+    });
+  });
+
+  it('survives a segment with no allotment without dividing by zero', () => {
+    const [ac] = segmentRailItems(running(AC, { allocated_seconds: 0 }), clock(0));
+    expect(Number.isFinite(ac.barPercent)).toBe(true);
+  });
+
+  it('reports no clock for a running segment with no deadline yet', () => {
+    const [ac] = segmentRailItems(running(AC, { end_time: null }), clock(30));
+    expect(ac.remainingSeconds).toBeNull();
+    expect(ac.barPercent).toBeNull();
+  });
+});
+
+/**
+ * #215. The rail painted both CX boxes slate grey, arguing that CX "belongs
+ * to both sides at once, so it takes neither colour". The first CX is the
+ * Negative's to run and the second is the Affirmative's — the same rule
+ * `listening.end_segment` enforces about who may end one early.
+ */
+describe('segmentRailItems — cross-examination takes a side', () => {
+  it('gives each CX the colour of the side that runs it', () => {
+    const [, firstCx, , secondCx] = segmentRailItems(rows());
+    expect(firstCx.side).toBe('negative');
+    expect(secondCx.side).toBe('affirmative');
+  });
+
+  it('agrees with cxQuestionerRole for every CX in the table', () => {
+    const items = segmentRailItems(rows());
+    for (const s of LD_SEGMENTS) {
+      const questioner = cxQuestionerRole(s.segmentType);
+      if (questioner === null) continue;
+      const item = items.find(i => i.segmentId === `seg-${s.sequenceOrder}`)!;
+      expect(item.side).toBe(questioner);
+    }
+  });
+
+  it('leaves every other segment on the side that speaks it', () => {
+    expect(segmentRailItems(rows()).map(i => i.side)).toEqual([
+      'affirmative', 'negative', 'negative', 'affirmative', 'affirmative', 'negative', 'affirmative',
+    ]);
   });
 });

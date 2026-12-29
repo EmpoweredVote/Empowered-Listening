@@ -22,8 +22,15 @@ const UPCOMING_TONE = 'bg-gray-900 text-gray-500';
 const NOW_TONE: Record<RailItem['side'], string> = {
   affirmative: 'bg-blue-700 text-white',
   negative: 'bg-violet-700 text-white',
-  both: 'bg-slate-600 text-white',
 };
+
+/**
+ * Bonus time is the one state that outranks whose turn it is, so the box
+ * stops being a side and starts being a warning — the same red the clock
+ * uses for `red_mode`, which is exactly the reading wanted here: this is now
+ * about the timer.
+ */
+const BONUS_TONE = 'bg-red-700 text-white';
 
 /**
  * The seven Lincoln-Douglas segments as a rail of boxes. Presentational only:
@@ -57,6 +64,12 @@ export function SegmentRail({ items }: { items: RailItem[] }) {
         const elapsed = item.elapsedSeconds !== null ? formatClock(item.elapsedSeconds) : null;
         // The whole of what hover and a screen reader get: which segment, how
         // long it had, and — once it is over — what it actually took.
+        const now = item.phase === 'now';
+        // One reserved line, two meanings: what a finished segment took,
+        // and what a running one has left. Both are the time figure for
+        // this box, so they share the row rather than each claiming one.
+        const clock =
+          now && item.remainingSeconds !== null ? formatClock(item.remainingSeconds) : null;
         const label = [
           item.displayName,
           `${formatClock(item.allocatedSeconds)} allotted`,
@@ -70,23 +83,48 @@ export function SegmentRail({ items }: { items: RailItem[] }) {
             aria-label={label}
             title={label}
             data-phase={item.phase}
-            data-side={item.phase === 'now' ? item.side : undefined}
+            data-side={now ? item.side : undefined}
+            data-in-bonus={now && item.inBonus ? 'true' : undefined}
             data-overran={item.overran ? 'true' : undefined}
-            aria-current={item.phase === 'now' ? 'step' : undefined}
-            className={`flex-1 rounded px-3 py-2 text-center ${
-              item.phase === 'now'
-                ? `${NOW_TONE[item.side]} ring-2 ring-white`
+            aria-current={now ? 'step' : undefined}
+            // 🔴 The running box takes more width so its full name fits, and
+            // `truncate` below keeps that to one line whatever the name.
+            // Width may move with the floor; height may not.
+            className={`${now ? 'flex-[2.5]' : 'flex-1'} min-w-0 rounded px-3 py-2 text-center ${
+              now
+                ? `${item.inBonus ? BONUS_TONE : NOW_TONE[item.side]} ring-2 ring-white`
                 : item.phase === 'done'
                   ? DONE_TONE
                   : UPCOMING_TONE
             }`}
           >
-            <div className="text-sm font-semibold uppercase tracking-wide">{item.abbreviation}</div>
+            <div className="truncate text-sm font-semibold uppercase tracking-wide">
+              {now ? item.displayName : item.abbreviation}
+            </div>
             {/* Reserved on every item so a segment completing does not reflow the rail. */}
             <div
+              data-rail-figure
               className={`h-4 font-mono text-xs tabular-nums ${item.overran ? 'font-bold text-red-300' : ''}`}
             >
-              {elapsed ?? ' '}
+              {clock !== null ? <span data-rail-clock>{clock}</span> : (elapsed ?? ' ')}
+            </div>
+            {/* 🔴 Reserved on every box for the same reason the figure
+                is: the rail sits above the stage, and a box that grew when
+                its clock appeared would shove the whole page down
+                mid-debate. Only the running box has anything in it --
+                "there should be no line if you are not speaking". */}
+            <div data-rail-track className="mt-1 h-1 w-full overflow-hidden rounded bg-white/20">
+              {now && item.barPercent !== null && (
+                <div
+                  data-rail-bar
+                  // White in bonus, so the bar stops reading as the section's
+                  // colour at the moment the box stops being that colour.
+                  // `bg-current` otherwise: the box already carries the
+                  // side's tint, so the bar cannot drift from it.
+                  className={`h-full ${item.inBonus ? 'bg-white' : 'bg-current'}`}
+                  style={{ width: `${item.barPercent}%` }}
+                />
+              )}
             </div>
           </li>
         );

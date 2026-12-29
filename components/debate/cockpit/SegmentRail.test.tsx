@@ -17,7 +17,10 @@ const ITEMS: RailItem[] = LD_SEGMENTS.map((s, i) => ({
   elapsedSeconds: i === 0 ? 390 : i === 1 ? 150 : null,
   overran: i === 0,
   phase: i < 2 ? 'done' : i === 2 ? 'now' : 'upcoming',
-  side: s.activeSpeakerRole,
+  side: (s.activeSpeakerRole === 'both' ? 'negative' : s.activeSpeakerRole) as 'affirmative' | 'negative',
+  remainingSeconds: null,
+  barPercent: null,
+  inBonus: false,
 }));
 
 function render(items: RailItem[]) {
@@ -105,11 +108,114 @@ describe('SegmentRail', () => {
       return result;
     }
 
-    // Segment 1 is the affirmative's, 2 is a cross-examination, 3 the negative's.
+    // Segment 1 is the affirmative's, 2 is a cross-examination the Negative
+    // runs, 3 the negative's. The CX now takes its questioner's colour and
+    // so is indistinguishable from segment 3 — which is the point of #215,
+    // and why only two tints appear here where there used to be three.
     const aff = currentBox(0);
     const cx = currentBox(1);
     const neg = currentBox(2);
-    expect([aff.side, cx.side, neg.side]).toEqual(['affirmative', 'both', 'negative']);
-    expect(new Set([aff.className, cx.className, neg.className]).size).toBe(3);
+    expect([aff.side, cx.side, neg.side]).toEqual(['affirmative', 'negative', 'negative']);
+    expect(aff.className).not.toBe(neg.className);
+    expect(cx.className).toBe(neg.className);
+  });
+});
+
+/**
+ * #215. "I ALSO want the timer in the blue box, underneath the AC (which
+ * should change to Affirmative Constructive when it's blue/active) ... The
+ * line should match the color of the section color and there should be no
+ * line if you are not speaking."
+ */
+describe('SegmentRail — the active box', () => {
+  /** Segment 3 (NC) running, with the given live reading. */
+  function live(over: Partial<RailItem> = {}) {
+    return render(
+      ITEMS.map((item, i) =>
+        i === 2
+          ? {
+              ...item,
+              phase: 'now' as const,
+              elapsedSeconds: null,
+              remainingSeconds: 229,
+              barPercent: 45,
+              inBonus: false,
+              ...over,
+            }
+          : { ...item, phase: i < 2 ? ('done' as const) : ('upcoming' as const) },
+      ),
+    );
+  }
+
+  const nowBox = (el: HTMLElement) => el.querySelector<HTMLElement>('[data-phase="now"]')!;
+
+  it('spells the running segment out in full, and abbreviates the rest', () => {
+    const el = live();
+    expect(nowBox(el).textContent).toContain(LD_SEGMENTS[2].displayName);
+
+    const upcoming = el.querySelectorAll('[data-phase="upcoming"]')[0];
+    expect(upcoming.textContent).toContain(LD_SEGMENTS[3].abbreviation);
+    expect(upcoming.textContent).not.toContain(LD_SEGMENTS[3].displayName);
+  });
+
+  it('counts the segment down inside its own box', () => {
+    expect(nowBox(live()).querySelector('[data-rail-clock]')!.textContent).toBe('3:49');
+  });
+
+  it('draws the bar at the share of the segment that has gone', () => {
+    const bar = nowBox(live()).querySelector<HTMLElement>('[data-rail-bar]')!;
+    expect(bar.style.width).toBe('45%');
+  });
+
+  /** "There should be no line if you are not speaking." */
+  it('gives no bar and no clock to a box that is not running', () => {
+    const el = live();
+    for (const box of el.querySelectorAll('[data-phase="done"], [data-phase="upcoming"]')) {
+      expect(box.querySelector('[data-rail-bar]')).toBeNull();
+      expect(box.querySelector('[data-rail-clock]')).toBeNull();
+    }
+  });
+
+  it('turns the box red and the bar white once the bonus is being spent', () => {
+    const el = live({ inBonus: true, remainingSeconds: 44, barPercent: 73 });
+    const box = nowBox(el);
+    expect(box.getAttribute('data-in-bonus')).toBe('true');
+    expect(box.className).toContain('red');
+    expect(box.querySelector('[data-rail-clock]')!.textContent).toBe('0:44');
+    expect(box.querySelector<HTMLElement>('[data-rail-bar]')!.className).toContain('white');
+  });
+
+  /**
+   * 🔴 The rail sits above the stage. A box that grows when its clock
+   * appears shoves everything under it down, mid-debate.
+   */
+  it('reserves the clock and the bar on every box, running or not', () => {
+    const el = live();
+    const boxes = el.querySelectorAll<HTMLElement>('[data-phase]');
+    expect(boxes.length).toBe(7);
+    for (const box of boxes) {
+      expect(box.querySelector('[data-rail-figure]')).not.toBeNull();
+      expect(box.querySelector('[data-rail-track]')).not.toBeNull();
+    }
+  });
+
+  it('keeps the boxes out of the tab order with a clock in one of them', () => {
+    for (const box of live().querySelectorAll('[data-phase]')) {
+      expect(box.hasAttribute('tabindex')).toBe(false);
+      expect(box.querySelector('[tabindex], button, a')).toBeNull();
+    }
+  });
+
+  it('tints a cross-examination by the side running it', () => {
+    const el = render(
+      ITEMS.map((item, i) => ({
+        ...item,
+        side: i === 1 ? ('negative' as const) : item.side,
+        phase: i === 1 ? ('now' as const) : ('upcoming' as const),
+      })),
+    );
+    const box = el.querySelector('[data-phase="now"]')!;
+    expect(box.getAttribute('data-side')).toBe('negative');
+    expect(box.className).toContain('violet');
   });
 });
