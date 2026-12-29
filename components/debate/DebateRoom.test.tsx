@@ -66,6 +66,7 @@ const role = vi.hoisted(() => ({
     userId: 'user-aff' as string | null,
     displayName: 'Ada',
     userRole: 'speaker' as 'speaker' | 'moderator' | 'observer' | 'anonymous',
+    moderatorSide: null as 'affirmative' | 'negative' | null,
     tier: 'connected' as 'inform' | 'connected' | 'empowered' | null,
     token: 'tok' as string | null,
     loading: false,
@@ -464,7 +465,44 @@ describe('DebateRoom — the moderator is also debating', () => {
   }
 
   afterEach(() => {
-    role.current = { ...role.current, userId: 'user-aff', userRole: 'speaker' };
+    role.current = {
+      ...role.current,
+      userId: 'user-aff',
+      userRole: 'speaker',
+      moderatorSide: null,
+    };
+  });
+
+  /**
+   * #218. The chair who also debates read as `'moderator'`, so the two
+   * surfaces that key on "is this person arguing" both refused them: the
+   * rebuttal checklist here, and the transcript's quote popup (covered in
+   * `TranscriptPanel.test.tsx`). They spent a sitting unable to quote the
+   * other side.
+   */
+  describe('the surfaces a debater has', () => {
+    it('gives a chair who also debates the rebuttal checklist', () => {
+      seedDual([activeSegment()]);
+      role.current = { ...role.current, moderatorSide: 'affirmative' };
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.textContent).toContain('Rebuttal checklist');
+    });
+
+    it('withholds it from a chair who does not debate', () => {
+      seed({ status: 'live', segments: [activeSegment()] });
+      role.current = { ...role.current, userId: 'user-mod', userRole: 'moderator' };
+      const el = render({ speakerId: 'spk-mod' });
+
+      expect(el.textContent).not.toContain('Rebuttal checklist');
+    });
+
+    it('still gives an ordinary speaker the rebuttal checklist', () => {
+      seed({ status: 'live', segments: [activeSegment()] });
+      const el = render({ speakerId: 'spk-aff' });
+
+      expect(el.textContent).toContain('Rebuttal checklist');
+    });
   });
 
   it('keeps the rail for a chair who joined on their speaking seat', () => {

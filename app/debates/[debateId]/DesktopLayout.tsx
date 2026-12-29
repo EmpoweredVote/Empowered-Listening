@@ -46,7 +46,7 @@ export default function DesktopLayout({ debateId, hlsUrl, videoPlaceholder, stat
   const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
 
   // Speakers get the transcript-selection affordance; everyone else does not.
-  const { userRole, token } = useUserRole();
+  const { userRole, moderatorSide, token } = useUserRole();
 
   // Build speakers map and segments array from debate store for TranscriptPanel
   const storeSpeakers = useDebateStore(s => s.speakers);
@@ -184,6 +184,7 @@ export default function DesktopLayout({ debateId, hlsUrl, videoPlaceholder, stat
               speakers={speakersMap}
               segments={segmentsArray}
               userRole={userRole}
+              moderatorSide={moderatorSide}
               token={token}
             />
           </div>

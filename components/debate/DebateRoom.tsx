@@ -92,7 +92,7 @@ function InnerRoom({
   // Reading the raw `sub` off a WorkOS token matches no `debate_speakers.user_id`
   // and would silently classify a speaker as an observer: no checklist, no End
   // control, and no error anywhere saying why.
-  const { userId, userRole, token } = useUserRole();
+  const { userId, userRole, moderatorSide, token } = useUserRole();
 
   const debateStatus = useDebateStore(s => s.debate?.status ?? 'scheduled');
   // Before the snapshot lands there is no debate row, and the safe reading is
@@ -300,6 +300,7 @@ function InnerRoom({
           speakers={speakersMap}
           segments={segmentsArray}
           userRole={userRole}
+          moderatorSide={moderatorSide}
           token={token}
         />
       }

@@ -25,6 +25,16 @@ vi.mock('@/hooks/useTranscriptSync', () => ({
   },
 }));
 
+/**
+ * The popup renders nothing until a real DOM selection exists, so its
+ * presence cannot be read off the page. Stood in for by a marker: the
+ * question these tests ask is whether the panel *mounts* it, which is the
+ * whole of the #218 decision.
+ */
+vi.mock('./TranscriptSelectionPopup', () => ({
+  TranscriptSelectionPopup: () => <div data-quote-popup />,
+}));
+
 import { TranscriptPanel } from './TranscriptPanel';
 import { PlaybackOffsetProvider } from '@/hooks/usePlaybackOffset';
 import { resetClock } from '@/lib/debate/clock';
@@ -288,5 +298,58 @@ describe('TranscriptPanel interim expiry', () => {
 
     advance(2_500);
     expect(container.textContent).not.toContain('held behind the video');
+  });
+});
+
+/**
+ * #218. Chris, holding the moderator seat and the affirmative seat in the
+ * sitting of 2026-12-29: "I didn't have the ability to highlight text and
+ * turn it into the rebuttal section or track for a note." He was debating.
+ * He just was not a `'speaker'` — `resolveParticipantRole` gives the
+ * moderator seat precedence.
+ */
+describe('TranscriptPanel quote popup', () => {
+  function mountAs(
+    userRole: 'speaker' | 'moderator' | 'observer' | 'anonymous',
+    moderatorSide: 'affirmative' | 'negative' | null,
+    token: string | null = 'tok',
+  ) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root.render(
+        <TranscriptPanel
+          debateId="d"
+          speakers={speakers}
+          segments={[]}
+          userRole={userRole}
+          moderatorSide={moderatorSide}
+          token={token}
+        />,
+      );
+    });
+    return container.querySelector('[data-quote-popup]');
+  }
+
+  it('offers it to an ordinary speaker', () => {
+    expect(mountAs('speaker', null)).not.toBeNull();
+  });
+
+  it('offers it to a chair who also debates', () => {
+    expect(mountAs('moderator', 'affirmative')).not.toBeNull();
+  });
+
+  it('withholds it from an ordinary chair', () => {
+    expect(mountAs('moderator', null)).toBeNull();
+  });
+
+  it('withholds it from an observer', () => {
+    expect(mountAs('observer', null)).toBeNull();
+  });
+
+  /** The popup writes notes with a bearer token; without one there is none. */
+  it('withholds it from a debater with no token', () => {
+    expect(mountAs('moderator', 'affirmative', null)).toBeNull();
   });
 });
