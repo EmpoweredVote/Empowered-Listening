@@ -277,6 +277,21 @@ describe('UtteranceBuffer', () => {
       expect(buffer.flush()!.endedAt).toBeNull();
     });
 
+    /**
+     * A finite span can still overflow the Date range, and an Invalid Date is
+     * neither a measurement nor a refusal: it reaches `pool.query`, the insert
+     * fails, and `writeUtterance` swallows the error — so the row leaves the
+     * permanent record with nothing on any surface to say so. Not reachable
+     * from real stream offsets, which are bounded by a socket's lifetime, and
+     * it is the last hole in "a bad measurement is no measurement".
+     */
+    it('refuses a span that overflows the date range', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: 0, endSec: 8.7e12 }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
     it('keeps a zero-length span rather than discarding it', () => {
       const buffer = new UtteranceBuffer();
       buffer.add(chunk('mm', 0, { startSec: 4.2, endSec: 4.2 }));

@@ -385,6 +385,47 @@ describe('DeepgramLiveConnection reconnect', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  /**
+   * 🔴 A new socket restarts Deepgram's stream clock at zero, so the word
+   * offsets either side of a reconnect are on different clocks and a span
+   * taken across them is meaningless. The whole measurement rests on an
+   * utterance never spanning a socket.
+   *
+   * `scheduleReconnect` flushes, but it flushes at the START of the backoff
+   * and the dying socket's handlers stay live through it: the generation is
+   * bumped inside `connectDeepgram`, which has not run yet, and `stopped` is
+   * false. So a trailing `is_final` lands in a buffer that is about to meet a
+   * fresh stream clock. The clamp hides the usual direction — a large old
+   * start minus a small new end is negative, so `ended_at` is simply NULL —
+   * but a socket that flapped after a second or two gives a small old start
+   * and a plausible, wrong span.
+   */
+  it('does not measure an utterance across two stream clocks', async () => {
+    const conn = await connected();
+    const timed = (text: string, start: number, end: number) => ({
+      type: 'Results', is_final: true, speech_final: false,
+      channel: { alternatives: [{ transcript: text, confidence: 0.9, words: [{ start, end }] }] },
+    });
+
+    await sockets[0].fire('message', timed('flapping', 0.3, 0.5));
+    await sockets[0].fire('error', Object.assign(new Error('boom'), { status: 500 }));
+    // Still on the old socket, after its flush, before the replacement opens.
+    await sockets[0].fire('message', timed('a trailing final', 0.6, 0.9));
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+
+    // The replacement's clock starts at zero; these offsets are its own.
+    await sockets[1].fire('message', timed('new socket speech', 2.0, 3.0));
+    await sockets[1].fire('message', { type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.0 });
+
+    const [, params] = query.mock.calls[query.mock.calls.length - 1] as [string, unknown[]];
+    const spokenAt = params[2] as Date;
+    const endedAt = params[6] as Date;
+    // 1.0s of the new socket's audio, not 3.0 - 0.6 across both clocks.
+    expect(endedAt.getTime() - spokenAt.getTime()).toBe(1000);
+  });
+
   it('arms one reconnect when a socket errors and then closes', async () => {
     await connected();
 

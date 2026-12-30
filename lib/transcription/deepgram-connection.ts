@@ -56,7 +56,28 @@ export class DeepgramLiveConnection {
   }
 
   private async connectDeepgram(): Promise<void> {
-    // Claim a generation first: the previous socket's handlers are stale from
+    // 🔴 Empty the buffer before a new socket exists, not merely before the
+    // backoff starts. A new socket restarts Deepgram's stream clock at zero,
+    // so word offsets from either side of a reconnect are on different clocks
+    // and `endedAtOf` would subtract across them.
+    //
+    // `scheduleReconnect` already flushes, and that is not enough: it flushes
+    // at the START of the backoff, and the dying socket's handlers stay live
+    // all the way through it. The generation is bumped on the line below,
+    // which has not run yet, and `stopped` is false, so a trailing `is_final`
+    // from the old socket is still buffered — and then meets a fresh clock.
+    // Measured: 'flapping' at 0.3-0.5 then a trailing final at 0.6-0.9, a
+    // reconnect, and 2.0-3.0 on the new socket reported a 2.4s utterance that
+    // was really 1.0s. The clamp hides the common direction, where a large old
+    // start minus a small new end goes negative and the end is simply NULL;
+    // it cannot hide a socket that flapped after a second or two.
+    //
+    // Doing it here makes the invariant structural: every path that creates a
+    // socket passes through this line. `start()` reaches it with an empty
+    // buffer, where it is a no-op.
+    await this.flushBuffer();
+
+    // Claim a generation next: the previous socket's handlers are stale from
     // here on, so closing it below cannot drive this connection's own
     // reconnect logic.
     const generation = ++this.connectionGeneration;

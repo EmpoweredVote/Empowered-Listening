@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import { listeningSchemaColumns } from '@/test/schema-columns';
 
 // ---------------------------------------------------------------------------
 // The ended_at migration, read from source.
@@ -76,8 +77,12 @@ describe('the ended_at migration', () => {
   // check must permit the unmeasured case, which is every historical row and
   // every future row Deepgram gave no usable offsets for.
   it('permits a NULL end and refuses one before spoken_at', () => {
-    expect(SQL).toMatch(/CHECK\s*\(\s*ended_at IS NULL OR ended_at >= spoken_at\s*\)/i);
-    expect(SQL).toMatch(/transcript_entries_ended_at_not_before_spoken_at/);
+    // Comments stripped, like every other rule here: the header describes this
+    // constraint in prose, and a rule must not be satisfied by its own
+    // description.
+    const code = stripComments(SQL);
+    expect(code).toMatch(/CHECK\s*\(\s*ended_at IS NULL OR ended_at >= spoken_at\s*\)/i);
+    expect(code).toMatch(/transcript_entries_ended_at_not_before_spoken_at/);
   });
 
   it('documents the column', () => {
@@ -108,10 +113,33 @@ describe('the ended_at migration', () => {
     expect(stripComments(SQL)).not.toMatch(/ALTER PUBLICATION|REPLICA IDENTITY/i);
   });
 
+  /**
+   * 🔴 The apply has to land before this branch merges, and this is the gate
+   * that says so — deliberately RED until it has.
+   *
+   * Three routes now name `ended_at` in SQL, and `writeUtterance` swallows its
+   * insert error: a deploy against a table without the column is a sitting
+   * whose transcript is never written, with the live panel looking normal
+   * throughout and nothing on any surface saying a word was lost. The two
+   * reads 500 outright. CI cannot otherwise see this — the workflow is
+   * `npm ci / lint / test / build` with no database — and `schema-columns.ts`,
+   * written after the `scheduled_at` production 500, is wired into five test
+   * files, none of them a transcript route.
+   *
+   * It clears itself: `listeningSchemaColumns` reads `supabase/migrations/`
+   * only, so this passes once the apply has stamped a version and the staged
+   * file has moved under it. Red here means the apply has not happened, never
+   * that the SQL is wrong.
+   */
+  it('is applied: ended_at is declared in supabase/migrations', () => {
+    expect(listeningSchemaColumns().get('transcript_entries')).toContain('ended_at');
+  });
+
   // A migration whose version is missing from schema_migrations is re-run, and
   // a bare ADD CONSTRAINT aborts that push on 42710 rather than no-opping.
   it('can be re-run without aborting the push', () => {
-    expect(SQL).toMatch(/ADD COLUMN IF NOT EXISTS/i);
-    expect(SQL).toMatch(/pg_constraint/i);
+    const code = stripComments(SQL);
+    expect(code).toMatch(/ADD COLUMN IF NOT EXISTS/i);
+    expect(code).toMatch(/pg_constraint/i);
   });
 });

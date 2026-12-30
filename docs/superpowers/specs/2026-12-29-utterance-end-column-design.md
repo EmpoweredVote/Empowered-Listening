@@ -65,10 +65,17 @@ Things that would make this a failure even if the column shipped:
 
 - `mcp__supabase-local` is the live shared production instance.
 - The migration's version is whatever the apply stamps, and the filename follows
-  it (`CLAUDE.md`). The SQL is staged under
-  `.superpowers/sdd/2026-12-29-utterance-end-column/` until the apply moves it
-  into `supabase/migrations/`, the same two-location pattern `prep-sql.test.ts`
-  and `banking-sql.test.ts` already use.
+  it (`CLAUDE.md`). The SQL is staged at
+  `docs/superpowers/specs/2026-12-29-utterance-end-column.sql` until the apply
+  moves it into `supabase/migrations/`, the same two-location pattern
+  `prep-sql.test.ts` and `banking-sql.test.ts` use — but staged **beside this
+  document, not under `.superpowers/sdd/`**, which those two named and which is
+  git-ignored in its entirety (`.superpowers/sdd/.gitignore: *`). A file staged
+  there reaches no reviewer and no CI runner; their tests pass today only
+  because their apply already happened and moved the SQL into the tree.
+  🔴 **The apply deletes the staged copy as it creates the applied one** — two
+  copies would diverge silently, because the test's search prefers
+  `supabase/migrations/` and never compares them.
 - Applying through the Supabase API transliterates non-ASCII, so **every string
   literal in the migration stays ASCII** — here that is the `COMMENT ON COLUMN`
   text. 🔴 and em-dashes are fine in comments. A test pins this, copying
@@ -102,6 +109,26 @@ untouched and keeps anchoring everything it anchors; the *duration* becomes
 audio-accurate, so a cross-speaker comparison inherits only `spoken_at`'s jitter
 instead of adding a second helping of it. Costs two fields on `FinalChunk` and a
 NULL path for messages carrying no offsets.
+
+⚠ **The length is exact; the placement is not, and #217's reader must know the
+difference.** Both endpoints are translated by the same amount — `spoken_at` is
+a chunk's arrival, and a chunk cannot arrive before its own window has been
+received — so the interval's *length* is right. But the whole interval sits
+late by the first chunk's own audio duration plus latency, and that quantity is
+**not** common-mode between two consecutive rows. What #217 actually reads is
+
+    gap_measured = true_gap + dur(next.firstChunk) - dur(this.firstChunk)
+
+With `endpointing: 500` and roughly one-second commit windows, that error is
+plausibly 0.5-2s, the same order as the >=1s silence `utterance_end_ms: 1000`
+already guarantees at every row boundary. So the gap is a **signal that a pause
+ran longer than usual**, not a measurement of how long the silence was; a
+paragraph threshold set at a specific number of seconds will fire on the wrong
+rows some of the time. If a tighter gap is ever wanted, the answer is storing
+the stream offsets themselves, not post-processing this column. #223 is
+unaffected beyond the cross-speaker shift already accepted above. (Found in
+review, 2026-12-29: this paragraph claimed the duration was audio-accurate,
+which is true, and was being read as more than it says.)
 
 **C — `duration_ms integer` instead of an end time.** Cannot contradict
 `spoken_at`, and smaller. Rejected: every reader must add before it can compare,

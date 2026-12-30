@@ -159,7 +159,11 @@ function endedAtOf(chunks: FinalChunk[], startedAt: Date): Date | null {
   const spanSec = to - from;
   if (spanSec < 0) return null;
 
-  return new Date(startedAt.getTime() + Math.round(spanSec * 1000));
+  // 🔑 A finite span can still overflow the Date range, and an Invalid Date is
+  // neither a measurement nor a refusal — it reaches the insert, which fails,
+  // and `writeUtterance` swallows that. Null is the only other answer here.
+  const ended = new Date(startedAt.getTime() + Math.round(spanSec * 1000));
+  return Number.isFinite(ended.getTime()) ? ended : null;
 }
 
 /**
