@@ -31,7 +31,7 @@ const SEATS: StageSeat[] = [
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function render(seats: StageSeat[] = SEATS, over: { wide?: boolean; floorRole?: 'affirmative' | 'negative' | 'both' | null } = {}) {
+function render(seats: StageSeat[] = SEATS, over: { live?: boolean; floorRole?: 'affirmative' | 'negative' | 'both' | null } = {}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -41,7 +41,7 @@ function render(seats: StageSeat[] = SEATS, over: { wide?: boolean; floorRole?: 
         seats={seats}
         mySeatId="a"
         floorRole={over.floorRole ?? 'affirmative'}
-        wide={over.wide ?? true}
+        live={over.live ?? true}
       />,
     ),
   );
@@ -62,8 +62,10 @@ afterEach(() => {
 });
 
 describe('CockpitStage', () => {
+  // Role order is the whole order only while nothing is featured, so this is
+  // read before kickoff. Once a debate is live the featured seat comes first.
   it('renders one SpeakerTile per seat, in role order, with no chips while nothing is hidden', () => {
-    const el = render();
+    const el = render(SEATS, { live: false, floorRole: null });
     expect(Array.from(el.querySelectorAll('[data-seat-id]')).map(t => t.getAttribute('data-seat-id'))).toEqual(['a', 'm', 'n']);
     // SpeakerTile's own markup, not a stand-in: the name label and the "Waiting..." placeholder.
     expect(el.textContent).toContain('Mod Name');
@@ -99,22 +101,32 @@ describe('CockpitStage', () => {
   });
 
   it('keeps a hidden feed hidden when the floor changes hands', () => {
-    const el = render(SEATS, { wide: true });
+    const el = render(SEATS, { live: true });
     click(hideControl(el, 'm')!);
     act(() =>
-      root!.render(<CockpitStage seats={SEATS} mySeatId="a" floorRole="negative" wide={false} />),
+      root!.render(<CockpitStage seats={SEATS} mySeatId="a" floorRole="negative" live />),
     );
     expect(tile(el, 'm')).toBeNull();
     expect(chip(el, 'm')).not.toBeNull();
   });
 
   it('exposes the visible count and the featured seat for the shell', () => {
-    const el = render(SEATS, { wide: false, floorRole: 'negative' });
+    const el = render(SEATS, { live: true, floorRole: 'negative' });
     const stage = el.querySelector('[data-stage]')!;
     expect(stage.getAttribute('data-visible-count')).toBe('3');
     expect(stage.getAttribute('data-featured-seat')).toBe('n');
     expect(tile(el, 'n')?.getAttribute('data-featured')).toBe('true');
     click(hideControl(el, 'm')!);
     expect(stage.getAttribute('data-visible-count')).toBe('2');
+  });
+
+  it('features the other debater, not the viewer, while the viewer speaks', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    expect(el.querySelector('[data-stage]')!.getAttribute('data-featured-seat')).toBe('n');
+  });
+
+  it('features nobody before the debate is live', () => {
+    const el = render(SEATS, { live: false, floorRole: null });
+    expect(el.querySelector('[data-stage]')!.getAttribute('data-featured-seat')).toBeNull();
   });
 });

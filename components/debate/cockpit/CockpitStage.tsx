@@ -92,9 +92,15 @@ export interface CockpitStageProps {
   seats: StageSeat[];
   /** The viewer's own `debate_speakers` id, or null for someone with no seat. */
   mySeatId: string | null;
+  /**
+   * The floor now, or the most recent one (`floorRoleNow`, resolved by
+   * `DebateRoom`). Read only to break a non-debating moderator's tie — a
+   * debater's featured seat does not depend on it, which is what keeps the
+   * stage still across a pause.
+   */
   floorRole: 'affirmative' | 'negative' | 'both' | null;
-  /** True while the viewer holds the floor. */
-  wide: boolean;
+  /** True only while `listening.debates.status` is `'live'`. */
+  live: boolean;
   /**
    * The moderator's microphone control, for a paused segment (§4.4 of the
    * two-person debate design). Passed only when the viewer holds the
@@ -130,13 +136,13 @@ export function CockpitStage({
   seats,
   mySeatId,
   floorRole,
-  wide,
+  live,
   onModeratorMicToggle,
 }: CockpitStageProps) {
 
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
 
-  const layout = stageLayout({ seats, hidden: hiddenIds, mySeatId, floorRole, wide });
+  const layout = stageLayout({ seats, hidden: hiddenIds, mySeatId, floorRole, live });
   const seatById = new Map(seats.map(s => [s.id, s]));
   const label = (s: StageSeat) => s.displayName || ROLE_LABEL[s.role];
 
@@ -257,8 +263,9 @@ export function CockpitStage({
           </div>
         </div>
       ) : (
-        // One row: the wide stage while the viewer holds the floor, or a
-        // featured seat that is the only one left showing.
+        // Equal tiles: before kickoff, after the debate ends, when no debater
+        // but the viewer is left on the stage, or when the featured seat is
+        // the only one still showing.
         <div
           data-stage-rows
           className="grid min-h-0 gap-2"
