@@ -294,11 +294,11 @@ export function TranscriptPanel({
           const speaker = speakers[item.speakerId];
           return (
             <TranscriptEntry
-              key={item.parts[0]?.id ?? idx}
+              key={item.paragraphs[0]?.[0]?.id ?? idx}
               entry={{
                 speakerId: item.speakerId,
                 debateTimeMmss: item.debateTimeMmss,
-                parts: item.parts,
+                paragraphs: item.paragraphs,
               }}
               speaker={speaker}
             />

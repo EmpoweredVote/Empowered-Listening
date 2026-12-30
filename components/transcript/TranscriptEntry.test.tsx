@@ -12,14 +12,14 @@ const ROW_2 = '2e259fe0-5f74-4f57-bf5e-db10083b27df';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function renderCard(parts: TranscriptPart[], headingTime = '00:05') {
+function renderCard(paragraphs: TranscriptPart[][], headingTime = '00:05') {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
     root!.render(
       <TranscriptEntry
-        entry={{ speakerId: 'aff', debateTimeMmss: headingTime, parts }}
+        entry={{ speakerId: 'aff', debateTimeMmss: headingTime, paragraphs }}
         speaker={SPEAKER}
       />,
     );
@@ -48,19 +48,19 @@ describe('TranscriptEntry', () => {
    * from seven minutes in was stored as `@ 00:05` (issue #132).
    */
   it('gives each row in a merged card its own anchor id', () => {
-    const el = renderCard([
+    const el = renderCard([[
       { id: ROW_1, text: 'checklist', debateTimeMmss: '00:05' },
       { id: ROW_2, text: 'trying to end my segment', debateTimeMmss: '07:31' },
-    ]);
+    ]]);
 
     expect(attrs(el, 'data-transcript-entry-id')).toEqual([ROW_1, ROW_2]);
   });
 
   it('gives each row its own time, so a quote can be dated (#133)', () => {
-    const el = renderCard([
+    const el = renderCard([[
       { id: ROW_1, text: 'checklist', debateTimeMmss: '00:05' },
       { id: ROW_2, text: 'trying to end my segment', debateTimeMmss: '07:31' },
-    ]);
+    ]]);
 
     expect(attrs(el, 'data-transcript-entry-time')).toEqual(['00:05', '07:31']);
   });
@@ -72,7 +72,7 @@ describe('TranscriptEntry', () => {
    * time, which is the whole of #133's fix.
    */
   it('exposes a time but no anchor id for a row with no persisted id', () => {
-    const el = renderCard([{ id: undefined, text: 'just arrived', debateTimeMmss: '07:31' }], '07:31');
+    const el = renderCard([[{ id: undefined, text: 'just arrived', debateTimeMmss: '07:31' }]], '07:31');
 
     expect(attrs(el, 'data-transcript-entry-id')).toEqual([]);
     expect(attrs(el, 'data-transcript-entry-time')).toEqual(['07:31']);
@@ -80,19 +80,42 @@ describe('TranscriptEntry', () => {
 
   it('rejects a synthetic broadcast id as an anchor', () => {
     const el = renderCard(
-      [{ id: 'aff-2026-12-01T17:19:00.000Z', text: 'live line', debateTimeMmss: '07:31' }],
+      [[{ id: 'aff-2026-12-01T17:19:00.000Z', text: 'live line', debateTimeMmss: '07:31' }]],
       '07:31',
     );
 
     expect(attrs(el, 'data-transcript-entry-id')).toEqual([]);
   });
 
-  it('still reads as one block of speech', () => {
-    const el = renderCard([
+  /**
+   * A card short enough to be one paragraph has to look exactly as it did
+   * before #217 — which is every card in a cross-examination, 45 of the 49 in
+   * the 2026-12-29 sitting.
+   */
+  it('renders a short card as a single paragraph', () => {
+    const el = renderCard([[
       { id: ROW_1, text: 'first part', debateTimeMmss: '00:05' },
       { id: ROW_2, text: 'second part', debateTimeMmss: '07:31' },
+    ]]);
+
+    expect(el.querySelectorAll('p')).toHaveLength(1);
+    expect(el.querySelector('p')?.textContent).toBe('first part second part');
+  });
+
+  /**
+   * The point of #217 — and the constraint it must not break on the way.
+   * `TranscriptSelectionPopup` walks up from the selection with
+   * `closest('[data-transcript-entry-id]')`, so a row has to keep carrying its
+   * own id after the card is split across several paragraphs.
+   */
+  it('renders one paragraph per group, each row keeping its own anchor', () => {
+    const el = renderCard([
+      [{ id: ROW_1, text: 'first part', debateTimeMmss: '00:05' }],
+      [{ id: ROW_2, text: 'second part', debateTimeMmss: '07:31' }],
     ]);
 
-    expect(el.querySelector('p')?.textContent).toBe('first part second part');
+    expect(el.querySelectorAll('p')).toHaveLength(2);
+    expect(attrs(el, 'data-transcript-entry-id')).toEqual([ROW_1, ROW_2]);
+    expect(attrs(el, 'data-transcript-entry-time')).toEqual(['00:05', '07:31']);
   });
 });

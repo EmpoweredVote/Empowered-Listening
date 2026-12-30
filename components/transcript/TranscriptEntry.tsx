@@ -8,11 +8,11 @@ interface TranscriptEntryProps {
     /** The card's heading time — when this speaker's turn began. */
     debateTimeMmss: string;
     /**
-     * The transcript rows this card covers. Consecutive rows from one speaker
-     * are shown as a single block of speech, but each stays addressable: a
-     * quoted note anchors to the row its words came from, not to the card.
+     * The transcript rows this card covers, grouped into paragraphs. Each row
+     * stays addressable wherever it falls: a quoted note anchors to the row
+     * its words came from, not to the card and not to the paragraph.
      */
-    parts: TranscriptPart[];
+    paragraphs: TranscriptPart[][];
   };
   speaker: {
     displayName: string;
@@ -55,7 +55,10 @@ function isUuid(value: string | undefined): value is string {
  * persisted id, and `data-transcript-entry-time` always, so
  * TranscriptSelectionPopup can anchor and date a rebuttal note from the row a
  * selection actually started in (issues #132, #133). The rows are inline
- * spans, so the card still reads as one paragraph of speech.
+ * spans inside the paragraph they fall in, so a long speech reads as several
+ * paragraphs while every row stays separately addressable. Where the breaks
+ * go is `lib/transcript/paragraphs.ts` (#217); this component only draws
+ * them.
  */
 export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
   const role = speaker?.role ?? 'moderator';
@@ -68,18 +71,28 @@ export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
       <div className={`text-xs font-medium ${labelColor}`}>
         {entry.debateTimeMmss}&nbsp;&nbsp;{displayName} · {roleLabel}
       </div>
-      <p className="text-sm text-slate-100 leading-snug">
-        {entry.parts.map((part, idx) => (
-          <span
-            key={part.id ?? `${entry.speakerId}-${part.debateTimeMmss}-${idx}`}
-            data-transcript-entry-time={part.debateTimeMmss}
-            {...(isUuid(part.id) ? { 'data-transcript-entry-id': part.id } : {})}
+      <div className="space-y-2">
+        {entry.paragraphs.map((paragraph, pIdx) => (
+          <p
+            key={
+              paragraph[0]?.id ??
+              `${entry.speakerId}-${paragraph[0]?.debateTimeMmss}-${pIdx}`
+            }
+            className="text-sm text-slate-100 leading-snug"
           >
-            {idx > 0 ? ' ' : ''}
-            {part.text}
-          </span>
+            {paragraph.map((part, idx) => (
+              <span
+                key={part.id ?? `${entry.speakerId}-${part.debateTimeMmss}-${idx}`}
+                data-transcript-entry-time={part.debateTimeMmss}
+                {...(isUuid(part.id) ? { 'data-transcript-entry-id': part.id } : {})}
+              >
+                {idx > 0 ? ' ' : ''}
+                {part.text}
+              </span>
+            ))}
+          </p>
         ))}
-      </p>
+      </div>
     </div>
   );
 }
