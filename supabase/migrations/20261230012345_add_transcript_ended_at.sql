@@ -1,11 +1,16 @@
 -- Migration: an utterance end on the transcript row (#217 / #223)
 -- Design: docs/superpowers/specs/2026-12-29-utterance-end-column-design.md
 --
--- STAGED, NOT YET APPLIED. Applying through the Supabase API or the dashboard
--- stamps the version at apply time, and `supabase db push` matches local
--- filenames against supabase_migrations.schema_migrations, so the filename has
--- to follow the apply. On apply this file moves to
--- supabase/migrations/<version>_add_transcript_ended_at.sql unchanged.
+-- APPLIED 2026-12-30T01:23:45Z as version 20261230012345. The Supabase API
+-- stamps the version at apply time and `supabase db push` matches local
+-- filenames against supabase_migrations.schema_migrations, so this filename
+-- follows the apply rather than the other way round.
+--
+-- These bytes are exactly what was applied. This file is ASCII throughout,
+-- comments included, which is stricter than the house rule (that one covers
+-- string literals only). An apply transliterates non-ASCII, so dropping the
+-- usual emoji markers is what keeps the file and the applied text identical --
+-- and this is the one document a reader diffs against the live schema.
 --
 -- transcript_entries records when an utterance started and nothing about when
 -- it stopped. Two readings of the transcript are blocked on that one gap:
@@ -23,7 +28,7 @@
 -- time carrying its socket's latency, and the two speakers compared for
 -- overlap are on separate sockets.
 --
--- 🔴 Every string literal here is ASCII. An apply transliterates non-ASCII --
+-- Every string literal here is ASCII. An apply transliterates non-ASCII --
 -- the deployed start_segment and repeat_segment differ from their own
 -- migration files because an em-dash in a comment arrived as `--`. Harmless in
 -- prose like this; inside a literal it rewrites the text silently.
@@ -47,7 +52,7 @@ ALTER TABLE listening.transcript_entries
 
 -- 2. An end may be absent, but it may never precede its own start.
 --
---    🔴 The writer already clamps a missing, non-finite or backwards span to
+--    The writer already clamps a missing, non-finite or backwards span to
 --    NULL, so this can only fire for a writer that skips the clamp -- which is
 --    exactly the case worth finding out about. The cost is stated and
 --    accepted: DeepgramLiveConnection.writeUtterance swallows its insert error
