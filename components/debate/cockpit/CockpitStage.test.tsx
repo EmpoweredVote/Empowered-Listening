@@ -57,6 +57,12 @@ function render(
 
 const tile = (el: HTMLElement, id: string) => el.querySelector(`[data-seat-id="${id}"]`);
 const stageBox = (el: HTMLElement) => el.querySelector('[data-stage-box]') as HTMLElement;
+const picker = (el: HTMLElement) => el.querySelector('[data-stage-picker]') as HTMLButtonElement;
+/** A control in the open popover, found by the full sentence it carries. */
+const option = (name: RegExp) =>
+  Array.from(document.querySelectorAll('[data-stage-menu] button')).find(b =>
+    name.test(b.getAttribute('aria-label') ?? ''),
+  ) as HTMLButtonElement;
 const chip = (el: HTMLElement, id: string) => el.querySelector(`[data-restore-seat="${id}"]`) as HTMLButtonElement | null;
 const hideControl = (el: HTMLElement, id: string) =>
   tile(el, id)?.querySelector('[data-hide-seat]') as HTMLButtonElement | null;
@@ -191,6 +197,64 @@ describe('CockpitStage', () => {
    * flex column both collapsed the tile or forced it to 3:1
    * (`scripts/measure/tile-fit.html`).
    */
+  it('opens a popover from a Layout button on the stage', () => {
+    const el = render();
+    expect(document.querySelector('[data-stage-menu]')).toBeNull();
+    click(picker(el));
+    expect(document.querySelector('[data-stage-menu]')).not.toBeNull();
+  });
+
+  it('puts the small tiles before the featured one when asked', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(picker(el));
+    click(option(/before/i));
+    const rows = el.querySelector('[data-stage-rows]')!;
+    expect(rows.className).toContain('stage-featured-before');
+    // The rest comes first in the DOM as well as in the grid.
+    expect(rows.firstElementChild!.hasAttribute('data-stage-rest')).toBe(true);
+  });
+
+  it('flattens the stage when equal tiles are chosen, and reports nothing featured', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(picker(el));
+    click(option(/same size/i));
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+    expect(el.querySelector('[data-stage]')!.getAttribute('data-featured-seat')).toBeNull();
+  });
+
+  it('hides and restores a feed from the picker', () => {
+    const el = render();
+    click(picker(el));
+    click(option(/Mod Name/));
+    expect(tile(el, 'm')).toBeNull();
+    click(option(/Mod Name/));
+    expect(tile(el, 'm')).not.toBeNull();
+  });
+
+  /** Review Focus 5. The viewer's own tile carries the only mic control there is. */
+  it("keeps the arrangement across a hide and a restore, and cannot switch off the viewer's own feed", () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(picker(el));
+    click(option(/before/i));
+    click(option(/Mod Name/));
+    click(option(/Mod Name/));
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-featured-before');
+    expect(option(/Aff Name/).disabled).toBe(true);
+    click(option(/Aff Name/));
+    expect(tile(el, 'a')).not.toBeNull();
+  });
+
+  /** #221's precedent: a viewer's choice is not a per-segment opinion. */
+  it('keeps the arrangement when the floor changes hands', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(picker(el));
+    click(option(/same size/i));
+    act(() =>
+      root!.render(<CockpitStage seats={SEATS} mySeatId="a" floorRole="negative" live />),
+    );
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+  });
+
   it('centres each tile in its cell without an auto margin', () => {
     const el = render();
     const cell = tile(el, 'a') as HTMLElement;

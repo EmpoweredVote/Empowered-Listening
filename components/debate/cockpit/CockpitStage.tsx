@@ -1,8 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { SpeakerTile } from '@/components/debate/SpeakerTile';
 import { canHideSeat, stageLayout } from '@/lib/debate/stage-layout';
+import { placeOverlay, type OverlayPlacement } from '@/lib/debate/overlay-placement';
 
 /**
  * The cockpit's video area: one `SpeakerTile` per seat, plus a restore chip for
@@ -120,6 +122,63 @@ export interface CockpitStageProps {
 }
 
 
+/**
+ * Where the small tiles go relative to the featured one, or no featured tile
+ * at all.
+ *
+ * 🔴 Named for DOM order, not for a direction, because the direction changes
+ * with the axis: "after" is to the right in a wide stage and below in a narrow
+ * one. That is also why the picker's controls carry diagrams rather than
+ * words, with the full sentence in their accessible names.
+ */
+export type StageArrangement = 'after' | 'before' | 'equal';
+
+/** The picker's three options, in the order they are offered. */
+const ARRANGEMENTS: Array<{ kind: StageArrangement; name: string }> = [
+  { kind: 'after', name: 'Small tiles after the large one (to the right, or below)' },
+  { kind: 'before', name: 'Small tiles before the large one (to the left, or above)' },
+  { kind: 'equal', name: 'All tiles the same size' },
+];
+
+/** 24x24 diagrams of the three arrangements. Decorative; each button is labelled. */
+function ArrangementIcon({ kind }: { kind: StageArrangement }) {
+  const bars =
+    kind === 'equal'
+      ? [
+          [1, 1, 6.6, 22],
+          [8.7, 1, 6.6, 22],
+          [16.4, 1, 6.6, 22],
+        ]
+      : kind === 'after'
+        ? [
+            [1, 1, 14, 22],
+            [16, 1, 7, 10.5],
+            [16, 12.5, 7, 10.5],
+          ]
+        : [
+            [1, 1, 7, 10.5],
+            [1, 12.5, 7, 10.5],
+            [9, 1, 14, 22],
+          ];
+  return (
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+      {bars.map(([x, y, w, h], i) => (
+        <rect
+          key={i}
+          x={x}
+          y={y}
+          width={w}
+          height={h}
+          rx="1.5"
+          fill={kind !== 'equal' && ((kind === 'after' && i === 0) || (kind === 'before' && i === 2)) ? 'currentColor' : 'none'}
+          stroke="currentColor"
+          strokeWidth="1.5"
+        />
+      ))}
+    </svg>
+  );
+}
+
 /** A struck-through eye: stop showing me this feed. Decorative; the button is labelled. */
 function EyeOffIcon() {
   return (
@@ -151,6 +210,71 @@ export function CockpitStage({
 }: CockpitStageProps) {
 
   const [hiddenIds, setHiddenIds] = useState<string[]>([]);
+  // Same lifetime and the same reason as the hidden-feed list: per debate, not
+  // persisted, and NOT reset when the floor changes hands (#221). Preferring
+  // your tiles on the left is not a per-segment opinion any more than not
+  // wanting to watch the moderator is.
+  const [arrangement, setArrangement] = useState<StageArrangement>('after');
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pickerRef = useRef<HTMLButtonElement>(null);
+  const [placement, setPlacement] = useState<OverlayPlacement | null>(null);
+
+  // 🔴 The popover is portalled to the body, so it has no layout relationship
+  // to the button and the side it opens on is chosen rather than assumed. The
+  // stage is the top-left zone of the cockpit, so there is usually less room
+  // above the button than the popover needs. Same problem, same solution as
+  // `TileControls` — see `lib/debate/overlay-placement.ts`.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function measure() {
+      const rect = pickerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setPlacement(
+        placeOverlay(
+          { top: rect.top, bottom: rect.bottom, right: rect.right },
+          { width: window.innerWidth, height: window.innerHeight },
+        ),
+      );
+    }
+
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+        pickerRef.current?.focus();
+      }
+    }
+    function onPointerDown(event: MouseEvent) {
+      const target = event.target as Node | null;
+      if (!target) return;
+      // The popover is portalled, so "inside" means the button or the popover;
+      // a containment check on the button alone would close it on its own
+      // first click.
+      if (pickerRef.current?.contains(target)) return;
+      if ((target as Element).closest?.('[data-stage-menu]')) return;
+      setMenuOpen(false);
+    }
+
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [menuOpen]);
 
   const layout = stageLayout({ seats, hidden: hiddenIds, mySeatId, floorRole, live });
   const seatById = new Map(seats.map(s => [s.id, s]));
@@ -162,7 +286,7 @@ export function CockpitStage({
   /** One tile plus its hide control. */
   const tile = (id: string) => {
     const seat = seatById.get(id)!;
-    const featured = layout.featured === id;
+    const featured = featuring && featuredId === id;
     return (
       // 🔴 A grid, so the box below can centre on both axes. NOT
       // `place-items: center` and NOT a centring flex column: measured in
@@ -247,17 +371,36 @@ export function CockpitStage({
   };
 
   /** Evenly divided columns, never `repeat(0, …)` — that is invalid CSS. */
-  const rest = layout.visible.filter(id => id !== layout.featured);
+  // The viewer's choice overrides the rule: equal tiles mean equal tiles.
+  const featuredId = arrangement === 'equal' ? null : layout.featured;
+  const rest = layout.visible.filter(id => id !== featuredId);
   // An arrangement with no small tiles has no second track to size, so a lone
   // featured tile takes the equal container rather than a 2:1 split against
   // an empty track.
-  const featuring = layout.featured !== null && rest.length > 0;
+  const featuring = featuredId !== null && rest.length > 0;
+  // Every seat in role order, hidden ones included, for the Feeds list.
+  // 🔴 Asked of `stageLayout` rather than re-sorted here, so the order stays
+  // defined in exactly one place: nothing hidden and nothing featured is the
+  // question "what is the stage order?".
+  const orderedSeats = stageLayout({
+    seats,
+    hidden: [],
+    mySeatId,
+    floorRole: null,
+    live: false,
+  }).visible.map(id => seatById.get(id)!);
+
+  const rowsClass = !featuring
+    ? 'stage-equal'
+    : arrangement === 'before'
+      ? 'stage-featured-before'
+      : 'stage-featured-after';
 
   return (
     <div
       data-stage
       data-visible-count={layout.visible.length}
-      data-featured-seat={layout.featured ?? undefined}
+      data-featured-seat={featuring ? featuredId! : undefined}
       className="grid h-full min-h-0 gap-2"
       // The chips row takes what it needs; the tiles take the rest and no more.
       style={{
@@ -295,6 +438,103 @@ export function CockpitStage({
         content, and this box held 570px in both panel states.
       */}
       <div data-stage-box className="relative grid min-h-0 grid-rows-[minmax(0,1fr)] [container-type:size]">
+        {/*
+          Top-right, overlaying rather than costing a track: the threshold is
+          read off this box, so anything that took a row from it would move the
+          crossover. Not in the header — #219 has not landed and nothing here
+          may depend on it.
+        */}
+        <button
+          ref={pickerRef}
+          type="button"
+          data-stage-picker
+          aria-haspopup="dialog"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen(o => !o)}
+          className="absolute right-2 top-2 z-10 flex items-center gap-1.5 rounded bg-slate-800/90 px-2 py-1 text-xs text-slate-100 hover:bg-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+        >
+          <ArrangementIcon kind={arrangement} />
+          Layout
+        </button>
+
+        {menuOpen && typeof document !== 'undefined' && createPortal(
+          <div
+            data-stage-menu
+            role="dialog"
+            aria-label="Stage layout"
+            className="fixed z-50 w-64 overflow-y-auto rounded-lg border border-slate-700 bg-slate-800 p-3 text-slate-200 shadow-xl"
+            style={{
+              ...(placement?.top !== undefined ? { top: `${placement.top}px` } : {}),
+              ...(placement?.bottom !== undefined ? { bottom: `${placement.bottom}px` } : {}),
+              right: `${placement?.right ?? 8}px`,
+              maxHeight: `${placement?.maxHeight ?? 320}px`,
+            }}
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-400">Arrangement</p>
+            {/*
+              Diagrams, not words. "Right" becomes "below" in a narrow stage,
+              so the words would change meaning with the axis; the accessible
+              names carry the whole sentence instead.
+            */}
+            <div role="group" aria-label="Arrangement" className="mt-2 flex gap-2">
+              {ARRANGEMENTS.map(({ kind, name }) => (
+                <button
+                  key={kind}
+                  type="button"
+                  aria-label={name}
+                  aria-pressed={arrangement === kind}
+                  onClick={() => setArrangement(kind)}
+                  // 🔴 A selected control keeps neutral text and signals with a
+                  // ring and a tint. Colouring the text would be the signal
+                  // doing two jobs and neither well.
+                  className={`flex flex-1 items-center justify-center rounded border py-2 text-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                    arrangement === kind
+                      ? 'border-blue-400 bg-slate-700 ring-1 ring-blue-400'
+                      : 'border-slate-600 hover:bg-slate-700'
+                  }`}
+                >
+                  <ArrangementIcon kind={kind} />
+                </button>
+              ))}
+            </div>
+
+            <p className="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-400">Feeds</p>
+            {/*
+              The hide control already existed and already worked; what failed
+              in the sitting was finding a 16px eye in the corner of a video.
+              The eye stays — it is the one-press path — and this is the
+              discoverable one.
+            */}
+            <ul className="mt-2 space-y-1">
+              {orderedSeats.map(seat => {
+                const shown = !layout.hidden.includes(seat.id);
+                const mine = !canHideSeat(seat.id, mySeatId);
+                return (
+                  <li key={seat.id}>
+                    <button
+                      type="button"
+                      disabled={mine}
+                      aria-pressed={shown}
+                      aria-label={`${shown ? 'Hide' : 'Show'} ${label(seat)}`}
+                      onClick={() => (shown ? hide(seat.id) : restore(seat.id))}
+                      className="flex w-full items-center justify-between rounded px-2 py-1.5 text-left text-sm text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:text-slate-400 disabled:hover:bg-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                      <span className="truncate">{label(seat)}</span>
+                      <span className="ml-2 shrink-0 text-xs text-slate-400">
+                        {mine ? 'you' : shown ? 'shown' : 'hidden'}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="mt-2 px-2 text-xs text-slate-400">
+              Your own tile stays on: it carries your microphone and camera controls.
+            </p>
+          </div>,
+          document.body,
+        )}
+
         {featuring ? (
           // Featured tile plus the rest. Which axis is split is the container
           // query's call; whichever it is, every track on it is a
@@ -302,17 +542,25 @@ export function CockpitStage({
           // `minmax(0, 1fr)` track, so no arrangement can put a tile below the
           // fold. 2:1 keeps the small row at a usable head-and-shoulders size,
           // which is what cross-examination needs.
-          <div data-stage-rows className="grid min-h-0 gap-2 stage-featured-after">
-            {tile(layout.featured!)}
-            <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
-              {rest.map(tile)}
-            </div>
+          <div data-stage-rows className={`grid min-h-0 gap-2 ${rowsClass}`}>
+            {/* DOM order carries the arrangement; the template sizes the tracks to match. */}
+            {arrangement === 'before' && (
+              <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
+                {rest.map(tile)}
+              </div>
+            )}
+            {tile(featuredId!)}
+            {arrangement !== 'before' && (
+              <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
+                {rest.map(tile)}
+              </div>
+            )}
           </div>
         ) : (
           // Equal tiles: before kickoff, after the debate ends, when no
           // debater but the viewer is left on the stage, or when the featured
           // seat is the only one still showing.
-          <div data-stage-rows className="grid min-h-0 gap-2 stage-equal">
+          <div data-stage-rows className={`grid min-h-0 gap-2 ${rowsClass}`}>
             {layout.visible.map(tile)}
           </div>
         )}
