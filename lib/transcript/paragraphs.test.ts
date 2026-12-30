@@ -7,6 +7,8 @@ const words = (n: number, id?: string) => row(Array(n).fill('word').join(' '), i
 /** `n` words, ending a sentence. */
 const sentence = (n: number, id?: string) => row(`${Array(n).fill('word').join(' ')}.`, id);
 const shape = (groups: { text: string }[][]) => groups.map(g => g.length);
+const wordsOf = (group: { text: string }[]) =>
+  group.reduce((n, r) => n + (r.text.trim() === '' ? 0 : r.text.trim().split(/\s+/).length), 0);
 
 describe('groupIntoParagraphs', () => {
   it('uses a word floor of 45', () => {
@@ -56,6 +58,39 @@ describe('groupIntoParagraphs', () => {
     const rows = Array.from({ length: 12 }, (_, i) => sentence(20, `row-${i}`));
     const flat = groupIntoParagraphs(rows).flat();
     expect(flat.map(r => r.id)).toEqual(rows.map(r => r.id));
+  });
+
+  /**
+   * The case neither pure case covers. Deciding the fallback once for the
+   * whole card means a single stray terminator turns the strict rule on for
+   * every row of it — so a mostly-unpunctuated 600-word card came back as two
+   * paragraphs of 45 and 555 words. That is the #217 wall, handed back by the
+   * change meant to remove it, and it is worst on exactly the long
+   * constructives the feature exists for.
+   */
+  it('still breaks a card that is only partly punctuated', () => {
+    const ROW_WORDS = 15;
+    const rows = Array.from({ length: 40 }, (_, i) =>
+      i === 3 ? sentence(ROW_WORDS, `row-${i}`) : words(ROW_WORDS, `row-${i}`),
+    );
+    const sizes = groupIntoParagraphs(rows).map(wordsOf);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(2 * PARAGRAPH_WORD_FLOOR + ROW_WORDS);
+  });
+
+  /**
+   * The ceiling is not a hard maximum and cannot be: a break falls only at a
+   * row boundary, so the row that carries a paragraph past the ceiling is
+   * still part of it. The bound is the ceiling plus one row.
+   */
+  it('overshoots the ceiling by at most the row that crosses it', () => {
+    const ROW_WORDS = 20;
+    const rows = [
+      sentence(10),
+      ...Array.from({ length: 10 }, () => words(ROW_WORDS)),
+      sentence(10),
+    ];
+    expect(Math.max(...groupIntoParagraphs(rows).map(wordsOf)))
+      .toBeLessThanOrEqual(2 * PARAGRAPH_WORD_FLOOR + ROW_WORDS);
   });
 
   it('takes an explicit floor', () => {

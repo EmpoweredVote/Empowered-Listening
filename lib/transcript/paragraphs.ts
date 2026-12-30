@@ -36,6 +36,19 @@
  */
 export const PARAGRAPH_WORD_FLOOR = 45;
 
+/**
+ * How far past the floor a paragraph may run while waiting for a sentence to
+ * end, before it breaks anyway. Twice the floor.
+ *
+ * Without this the fallback is decided once per card — "does any row here end
+ * a sentence?" — and a single stray terminator turns the strict rule on for
+ * every other row. A mostly-unpunctuated 600-word card then comes back as two
+ * paragraphs of 45 and 555 words: the wall this module exists to remove,
+ * worst on exactly the long constructives it was written for. Deepgram does
+ * not promise a terminator per row, so the mixed card is not hypothetical.
+ */
+const CEILING_FACTOR = 2;
+
 /** A sentence terminator, allowing a closing quote or bracket after it. */
 const ENDS_SENTENCE = /[.!?]["')\]]*$/;
 
@@ -56,8 +69,10 @@ function endsSentence(text: string): boolean {
  * unpunctuated case, which is every card recorded before Deepgram's
  * `smart_format` was turned on on 2026-12-16, so 282 of the 471 rows in
  * production — the sentence condition is dropped and the floor alone breaks
- * it. A trailing paragraph below half the floor is folded back into the one
- * before it, so a speech never ends on a two-word stub.
+ * it. Either way a paragraph breaks once it reaches twice the floor, which is
+ * what keeps a card that is only *partly* punctuated from coming back as one
+ * block. A trailing paragraph below half the floor is folded back into the
+ * one before it, so a speech never ends on a two-word stub.
  *
  * Every row comes back exactly once, in order.
  */
@@ -81,8 +96,11 @@ export function groupIntoParagraphs<T extends { text: string }>(
 
     const longEnough = currentWords >= wordFloor;
     const atSentenceEnd = !needsSentenceEnd || endsSentence(r.text);
+    // The backstop: a paragraph that has run twice the floor without finding a
+    // sentence to end on breaks anyway, at the row boundary it has reached.
+    const overCeiling = currentWords >= wordFloor * CEILING_FACTOR;
 
-    if (longEnough && atSentenceEnd) {
+    if ((longEnough && atSentenceEnd) || overCeiling) {
       groups.push(current);
       current = [];
       currentWords = 0;

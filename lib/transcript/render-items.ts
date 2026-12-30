@@ -109,10 +109,10 @@ export function buildTranscriptRenderItems(
     if (lastEntrySpeakerId === entry.speaker_id) {
       const lastItem = items[items.length - 1];
       if (lastItem?.type === 'entry') {
-        // Append, never flatten. The card reads as one block of speech, but
-        // each row stays addressable so a quote taken from it anchors to the
-        // row the words came from rather than to the speaker's first words
-        // (issue #132).
+        // Append, never flatten. Each row stays addressable so a quote taken
+        // from it anchors to the row the words came from rather than to the
+        // speaker's first words (issue #132). Where the card then breaks into
+        // paragraphs is decided below, after the merge.
         lastItem.parts = [
           ...lastItem.parts,
           { id: entry.id, text: entry.text, debateTimeMmss: entry.debate_time_mmss },
