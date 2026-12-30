@@ -43,9 +43,19 @@ import { canHideSeat, stageLayout } from '@/lib/debate/stage-layout';
  * fold. That is the one moment a debater most needs to see the person
  * questioning them.
  *
- * **The rule, which holds for any box height and is the thing to check:**
- * every row is a fraction of the zone, so `featured + gap + rest = the box`,
- * by construction. No arrangement of seats can put a tile below the fold.
+ * **The rule, restated so it survives a second axis, and the thing to check:**
+ * every track on the axis that is split is a `minmax(0, …)` fraction of the
+ * box, and the other axis is a single `minmax(0, 1fr)` track. So
+ * `featured + gap + rest = the box` by construction, whichever way the stage
+ * is cut, and no arrangement of seats can put a tile below the fold.
+ *
+ * 🔴 **Which way it is cut is a container query, not this component.** The
+ * stage box carries `container-type: size`; `app/globals.css` holds the two
+ * rule sets and `lib/debate/stage-axis.ts` the threshold and the arithmetic
+ * (#216). There is no JavaScript in it: no observer, no state, nothing to
+ * keep in sync, and the same re-flow on a panel toggle, a window resize and a
+ * browser zoom. One DOM, two rule sets — a re-flow re-styles rather than
+ * re-mounts, so no video track is torn down when a panel opens.
  *
  * The worked numbers, for the reader who wants to see it land. They are
  * illustrative; the rule above is what binds. The chrome around the stage:
@@ -154,7 +164,13 @@ export function CockpitStage({
     const seat = seatById.get(id)!;
     const featured = layout.featured === id;
     return (
-      <div key={id} data-seat-id={id} data-featured={featured ? 'true' : undefined} className="min-h-0 min-w-0">
+      // 🔴 A grid, so the box below can centre on both axes. NOT
+      // `place-items: center` and NOT a centring flex column: measured in
+      // Chromium (`scripts/measure/tile-fit.html`), the first collapses the
+      // tile to 0x0 and the second flattens a 600x200 cell to a 3:1 tile.
+      // `justify-self` stays at its default `stretch`, which is what keeps
+      // `width: auto` filling the cell.
+      <div key={id} data-seat-id={id} data-featured={featured ? 'true' : undefined} className="grid min-h-0 min-w-0">
         {/*
           🔴 The tile is a 16:9 box fitted inside the cell, and every piece of
           chrome hangs off *this* element rather than off the cell. It used to
@@ -168,11 +184,30 @@ export function CockpitStage({
 
           No width class, on purpose: with `width: auto` the aspect ratio and
           the two `max-*` constraints are resolved together, so a cell *wider*
-          than 16:9 shrinks the box's width instead of flattening it. `m-auto`
-          then centres what is left. Either way every dimension is ≤ the cell,
-          so the height cap above is untouched.
+          than 16:9 shrinks the box's width instead of flattening it. Either
+          way every dimension is ≤ the cell, so the height cap above is
+          untouched.
+
+          🔴 `align-self: center` and NOTHING ELSE. `m-auto` used to sit here
+          and centred horizontally only — the tile rode the top of its cell.
+          The obvious fix breaks the width rule: make the cell a *centring*
+          flex or grid context and this box becomes an item whose `width: auto`
+          turns into shrink-to-fit, and since `SpeakerTile` with `fill` is
+          `h-full w-full` and contributes no intrinsic size, that is **zero**.
+          Measured, five candidates, in `scripts/measure/tile-fit.html`:
+          `place-items: center` → 0x0, `grid` + `margin: auto` → 0x0, a
+          centring flex column → a 3:1 tile in a 600x200 cell. An auto margin
+          on a grid item disables stretch, which is how two of them reached
+          zero, so `justify-self` must stay at its default.
+
+          ⚠ One residual, accepted: with `justify-self: stretch` the box is
+          left-aligned rather than centred where its cell is *wider* than 16:9.
+          The container query makes that a stage wider than about 2.67:1 —
+          beyond both measured boxes (2.33 and 1.08), reachable on an
+          ultrawide. Centring it there would cost the width rule, which
+          matters everywhere.
         */}
-        <div className="relative m-auto aspect-video max-h-full max-w-full overflow-hidden rounded-lg">
+        <div className="relative aspect-video max-h-full max-w-full self-center overflow-hidden rounded-lg">
           <SpeakerTile
             // An unclaimed seat has no identity; '' matches no participant,
             // so the tile reads "Waiting..." instead of throwing.
@@ -212,9 +247,11 @@ export function CockpitStage({
   };
 
   /** Evenly divided columns, never `repeat(0, …)` — that is invalid CSS. */
-  const columns = (n: number) => `repeat(${Math.max(n, 1)}, minmax(0, 1fr))`;
-
   const rest = layout.visible.filter(id => id !== layout.featured);
+  // An arrangement with no small tiles has no second track to size, so a lone
+  // featured tile takes the equal container rather than a 2:1 split against
+  // an empty track.
+  const featuring = layout.featured !== null && rest.length > 0;
 
   return (
     <div
@@ -246,34 +283,40 @@ export function CockpitStage({
         </div>
       )}
 
-      {layout.featured && rest.length > 0 ? (
-        // Featured over the rest. Both rows are `minmax(0, …)` fractions of
-        // the zone, so the whole stage is exactly as tall as the space it was
-        // given — there is no arrangement of seats that puts a tile below the
-        // fold. 2:1 keeps the small row at a usable head-and-shoulders size,
-        // which is what cross-examination needs.
-        <div
-          data-stage-rows
-          className="grid min-h-0 gap-2"
-          style={{ gridTemplateRows: 'minmax(0, 2fr) minmax(0, 1fr)' }}
-        >
-          {tile(layout.featured)}
-          <div className="grid min-h-0 gap-2" style={{ gridTemplateColumns: columns(rest.length) }}>
-            {rest.map(tile)}
+      {/*
+        🔴 The size container, and it wraps ONLY the tile region. A container
+        query cannot style its own container, so the class that flips sits on
+        the child below; and the threshold has to be measured on the box the
+        tiles actually divide, or the chips row above — an `auto` track in the
+        same grid — would be enough to send the query the wrong way near 16:9.
+
+        Measured: `container-type: size` does not collapse the height here.
+        The stage's height comes from the shell's flex row rather than from its
+        content, and this box held 570px in both panel states.
+      */}
+      <div data-stage-box className="relative grid min-h-0 grid-rows-[minmax(0,1fr)] [container-type:size]">
+        {featuring ? (
+          // Featured tile plus the rest. Which axis is split is the container
+          // query's call; whichever it is, every track on it is a
+          // `minmax(0, …)` fraction of the box and the other axis is a single
+          // `minmax(0, 1fr)` track, so no arrangement can put a tile below the
+          // fold. 2:1 keeps the small row at a usable head-and-shoulders size,
+          // which is what cross-examination needs.
+          <div data-stage-rows className="grid min-h-0 gap-2 stage-featured-after">
+            {tile(layout.featured!)}
+            <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
+              {rest.map(tile)}
+            </div>
           </div>
-        </div>
-      ) : (
-        // Equal tiles: before kickoff, after the debate ends, when no debater
-        // but the viewer is left on the stage, or when the featured seat is
-        // the only one still showing.
-        <div
-          data-stage-rows
-          className="grid min-h-0 gap-2"
-          style={{ gridTemplateColumns: columns(layout.visible.length) }}
-        >
-          {layout.visible.map(tile)}
-        </div>
-      )}
+        ) : (
+          // Equal tiles: before kickoff, after the debate ends, when no
+          // debater but the viewer is left on the stage, or when the featured
+          // seat is the only one still showing.
+          <div data-stage-rows className="grid min-h-0 gap-2 stage-equal">
+            {layout.visible.map(tile)}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

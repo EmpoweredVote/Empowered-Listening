@@ -31,7 +31,14 @@ const SEATS: StageSeat[] = [
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function render(seats: StageSeat[] = SEATS, over: { live?: boolean; floorRole?: 'affirmative' | 'negative' | 'both' | null } = {}) {
+function render(
+  seats: StageSeat[] = SEATS,
+  over: {
+    live?: boolean;
+    floorRole?: 'affirmative' | 'negative' | 'both' | null;
+    mySeatId?: string | null;
+  } = {},
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -39,7 +46,7 @@ function render(seats: StageSeat[] = SEATS, over: { live?: boolean; floorRole?: 
     root!.render(
       <CockpitStage
         seats={seats}
-        mySeatId="a"
+        mySeatId={over.mySeatId === undefined ? 'a' : over.mySeatId}
         floorRole={over.floorRole ?? 'affirmative'}
         live={over.live ?? true}
       />,
@@ -49,6 +56,7 @@ function render(seats: StageSeat[] = SEATS, over: { live?: boolean; floorRole?: 
 }
 
 const tile = (el: HTMLElement, id: string) => el.querySelector(`[data-seat-id="${id}"]`);
+const stageBox = (el: HTMLElement) => el.querySelector('[data-stage-box]') as HTMLElement;
 const chip = (el: HTMLElement, id: string) => el.querySelector(`[data-restore-seat="${id}"]`) as HTMLButtonElement | null;
 const hideControl = (el: HTMLElement, id: string) =>
   tile(el, id)?.querySelector('[data-hide-seat]') as HTMLButtonElement | null;
@@ -128,5 +136,67 @@ describe('CockpitStage', () => {
   it('features nobody before the debate is live', () => {
     const el = render(SEATS, { live: false, floorRole: null });
     expect(el.querySelector('[data-stage]')!.getAttribute('data-featured-seat')).toBeNull();
+  });
+
+  /**
+   * 🔴 A container query cannot style its own container, and the threshold has
+   * to be read off the box the tiles actually divide. The chips row is an
+   * `auto` track in the same grid, so a row of chips would be enough to send
+   * the query the wrong way near 16:9 if it sat inside.
+   */
+  it('carries the size container around the tiles and not around the chips', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(hideControl(el, 'm')!);
+    expect(stageBox(el).className).toContain('[container-type:size]');
+    expect(stageBox(el).querySelector('[data-restore-seat]')).toBeNull();
+    expect(stageBox(el).querySelector('[data-stage-rows]')).not.toBeNull();
+    expect(el.querySelector('[data-restore-seat]')).not.toBeNull();
+  });
+
+  /**
+   * One DOM, two rule sets. The arrangements differ by which CSS wins, so a
+   * re-flow re-styles rather than re-mounts and no video track is torn down
+   * when a panel opens.
+   */
+  it('is one shape: a featured tile and one container for the rest', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    const rows = el.querySelector('[data-stage-rows]')!;
+    expect(rows.className).toContain('stage-featured-after');
+    expect(rows.children).toHaveLength(2);
+    expect(el.querySelector('[data-stage-rest]')!.className).toContain('stage-featured-rest');
+  });
+
+  it('uses the equal container when nothing is featured', () => {
+    const el = render(SEATS, { live: false, floorRole: null });
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+    expect(el.querySelector('[data-stage-rest]')).toBeNull();
+  });
+
+  /** Review Focus 3: one tile left, so there is no rest row to render. */
+  it('renders no rest container when the featured tile is the only one showing', () => {
+    const el = render([SEATS[0], SEATS[2]], {
+      live: true,
+      floorRole: 'affirmative',
+      mySeatId: null,
+    });
+    click(hideControl(el, 'a')!);
+    expect(el.querySelector('[data-stage-rest]')).toBeNull();
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+  });
+
+  /**
+   * 🔴 `m-auto` had to go: an auto margin on a grid item disables stretch, and
+   * `width: auto` is what lets the transferred max-height shrink the box
+   * rather than flatten it. Measured — `place-items: center` and a centring
+   * flex column both collapsed the tile or forced it to 3:1
+   * (`scripts/measure/tile-fit.html`).
+   */
+  it('centres each tile in its cell without an auto margin', () => {
+    const el = render();
+    const cell = tile(el, 'a') as HTMLElement;
+    const box = cell.firstElementChild as HTMLElement;
+    expect(cell.className).toContain('grid');
+    expect(box.className).toContain('self-center');
+    expect(box.className).not.toContain('m-auto');
   });
 });
