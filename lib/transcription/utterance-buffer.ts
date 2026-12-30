@@ -87,6 +87,17 @@ export interface FinalChunk {
   text: string;
   confidence: number;
   receivedAt: Date;
+  /**
+   * Where this chunk's words sit on Deepgram's stream clock, from
+   * `wordTimingsOf`. Either end is null when the message carried nothing
+   * usable.
+   *
+   * 🔴 Required properties rather than optional ones, on purpose: the
+   * connection is the only producer, and the compiler should refuse a call
+   * site that forgets rather than silently writing an unmeasured row.
+   */
+  startSec: number | null;
+  endSec: number | null;
 }
 
 /** A complete utterance, ready to become one `transcript_entries` row. */
@@ -101,6 +112,58 @@ export interface Utterance {
    * every quote marker to the end of the sentence it quotes.
    */
   startedAt: Date;
+  /**
+   * When they stopped, or null when it could not be measured.
+   *
+   * `startedAt` plus the utterance's own span on Deepgram's stream clock —
+   * the last surviving chunk's last word minus the first surviving chunk's
+   * first word. This becomes `transcript_entries.ended_at`, and it exists for
+   * two readings that a start time alone cannot support: a paragraph break on
+   * a pause (#217), which needs the gap between one row's end and the next
+   * row's start, and crosstalk (#223), which needs two speakers' spans to
+   * intersect.
+   *
+   * 🔴 The span is measured, the anchor is not. `startedAt` is an arrival
+   * time and carries its socket's latency; taking the end from a second
+   * arrival time would carry that latency twice, and the two speakers being
+   * compared for overlap are on separate sockets with separate latencies.
+   *
+   * 🔴 Null is a real answer and not a failure to report. A missing,
+   * non-finite or backwards span yields null rather than a guess, because
+   * `writeUtterance` swallows its insert error: a value that violates the
+   * column's CHECK would delete that row from the permanent record silently.
+   */
+  endedAt: Date | null;
+}
+
+/**
+ * The utterance's end, or null when it cannot be measured.
+ *
+ * Both offsets come from the same socket — an utterance never spans one,
+ * because `scheduleReconnect` empties the buffer synchronously before
+ * reconnecting — so the subtraction is on a single stream clock and needs no
+ * wall-clock anchor of its own.
+ *
+ * The chunks are the ones that survived `CONFIDENCE_FLOOR`, which are the same
+ * chunks `startedAt` and `text` are taken from. A span that is incomplete,
+ * non-finite or negative is no measurement; zero is a measurement, and a
+ * one-word chunk can legitimately produce it.
+ */
+function endedAtOf(chunks: FinalChunk[], startedAt: Date): Date | null {
+  const from = chunks[0].startSec;
+  const to = chunks[chunks.length - 1].endSec;
+
+  if (from === null || to === null) return null;
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return null;
+
+  const spanSec = to - from;
+  if (spanSec < 0) return null;
+
+  // 🔑 A finite span can still overflow the Date range, and an Invalid Date is
+  // neither a measurement nor a refusal — it reaches the insert, which fails,
+  // and `writeUtterance` swallows that. Null is the only other answer here.
+  const ended = new Date(startedAt.getTime() + Math.round(spanSec * 1000));
+  return Number.isFinite(ended.getTime()) ? ended : null;
 }
 
 /**
@@ -152,13 +215,16 @@ export class UtteranceBuffer {
     const chunks = this.chunks;
     this.chunks = [];
 
+    const startedAt = chunks[0].receivedAt;
+
     return {
       text: chunks.map((c) => c.text).join(' '),
       // The lowest chunk confidence, not an average: a row is only as
       // trustworthy as its least certain words, and averaging would let a run
       // of confident filler hide a garbled clause in the middle.
       confidence: Math.min(...chunks.map((c) => c.confidence)),
-      startedAt: chunks[0].receivedAt,
+      startedAt,
+      endedAt: endedAtOf(chunks, startedAt),
     };
   }
 

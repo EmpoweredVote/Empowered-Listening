@@ -6,6 +6,15 @@ export interface FinalEntry {
   speakerId: string;
   text: string;
   spokenAt: string;         // ISO timestamp string
+  /**
+   * When the utterance stopped (#217, #223), or null when it was not measured.
+   *
+   * ⚠ Optional on the type because the wire is not versioned: a server that
+   * has not taken this change yet broadcasts a payload without the key, and
+   * during a deploy both are in flight. `finalEntryToRow` is where that
+   * becomes a plain null.
+   */
+  endedAt?: string | null;
   debateTimeMmss: string;
 }
 

@@ -61,9 +61,19 @@ vi.mock('@deepgram/sdk', () => ({
 
 import { DeepgramLiveConnection } from './deepgram-connection';
 import { MAX_UTTERANCE_MS } from './utterance-buffer';
+import { sendBroadcast } from '@/lib/supabase/broadcast';
+
+/** The payload of the one `final` message broadcast so far. */
+function finalPayload(): Record<string, unknown> {
+  const messages = vi.mocked(sendBroadcast).mock.calls.flatMap(([msgs]) => msgs);
+  const finals = messages.filter((m) => m.event === 'final');
+  expect(finals).toHaveLength(1);
+  return finals[0].payload as Record<string, unknown>;
+}
 
 beforeEach(() => {
   query.mockReset().mockResolvedValue({ rows: [] });
+  vi.mocked(sendBroadcast).mockClear();
   connectOptions = null;
   sockets.length = 0;
   failNextOpen = false;
@@ -141,15 +151,29 @@ describe('DeepgramLiveConnection transcription options', () => {
  */
 const RESULTS = { type: 'Results', is_final: true, speech_final: false };
 
+/** One committed result. `words` left off means Deepgram sent no word timings. */
+interface TestChunk {
+  text: string;
+  confidence?: number;
+  words?: Array<{ start: number; end: number }>;
+}
+
 /** A connection with its socket handlers registered and `chunks` buffered. */
-async function connectionHolding(...chunks: { text: string; confidence?: number }[]) {
+async function connectionHolding(...chunks: TestChunk[]) {
   const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
   await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
   const onMessage = (d: unknown) => sockets[sockets.length - 1].fire('message', d);
-  const results = (c: { text: string; confidence?: number }) =>
+  const results = (c: TestChunk) =>
     onMessage({
       ...RESULTS,
-      channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
+      channel: {
+        alternatives: [
+          // `words` is omitted rather than empty when the caller gives none:
+          // an empty array is a different Deepgram shape with its own
+          // fallback, and it has its own test in word-timings.test.ts.
+          { transcript: c.text, confidence: c.confidence ?? 0.9, ...(c.words ? { words: c.words } : {}) },
+        ],
+      },
     });
   for (const c of chunks) await results(c);
   return {
@@ -169,6 +193,57 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
     // params: debateId, speakerId, spokenAt, debate_time_mmss, text, confidence
     const [, params] = query.mock.calls[0] as [string, unknown[]];
     expect(params[4]).toBe("the other screen you're showing");
+  });
+
+  /**
+   * The span #217 and #223 both read.
+   *
+   * 🔴 `ended_at` is appended as the insert's LAST parameter on purpose. The
+   * assertions above and below index `params` positionally, and inserting the
+   * column anywhere earlier would move `text` out from under every one of them.
+   */
+  it('writes the measured end on the row', async () => {
+    const { utteranceEnd } = await connectionHolding(
+      { text: 'the other screen', words: [{ start: 5.0, end: 5.8 }] },
+      { text: 'you are showing', words: [{ start: 5.9, end: 7.0 }] },
+    );
+    await utteranceEnd();
+
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    const spokenAt = params[2] as Date;
+    const endedAt = params[6] as Date;
+    expect(endedAt.getTime() - spokenAt.getTime()).toBe(2000);
+  });
+
+  it('writes a null end when Deepgram gave no offsets', async () => {
+    const { utteranceEnd } = await connectionHolding({ text: 'no timings' });
+    await utteranceEnd();
+
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(params[6]).toBeNull();
+  });
+
+  it('broadcasts the end alongside the text', async () => {
+    const { utteranceEnd } = await connectionHolding({
+      text: 'hello', words: [{ start: 1.0, end: 2.0 }],
+    });
+    await utteranceEnd();
+
+    expect(finalPayload().endedAt).toBe((query.mock.calls[0][1] as Date[])[6].toISOString());
+  });
+
+  /**
+   * Null, not absent. A live row and a fetched row must carry the same keys,
+   * or a renderer reading the broadcast gets `undefined` where the database
+   * gives it `null` and has two unmeasured cases to tell apart instead of one.
+   */
+  it('broadcasts a null end rather than omitting it', async () => {
+    const { utteranceEnd } = await connectionHolding({ text: 'hello' });
+    await utteranceEnd();
+
+    const payload = finalPayload();
+    expect(payload.endedAt).toBeNull();
+    expect('endedAt' in payload).toBe(true);
   });
 
   it('writes nothing when UtteranceEnd arrives with an empty buffer', async () => {
@@ -309,6 +384,47 @@ describe('DeepgramLiveConnection reconnect', () => {
 
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+
+  /**
+   * 🔴 A new socket restarts Deepgram's stream clock at zero, so the word
+   * offsets either side of a reconnect are on different clocks and a span
+   * taken across them is meaningless. The whole measurement rests on an
+   * utterance never spanning a socket.
+   *
+   * `scheduleReconnect` flushes, but it flushes at the START of the backoff
+   * and the dying socket's handlers stay live through it: the generation is
+   * bumped inside `connectDeepgram`, which has not run yet, and `stopped` is
+   * false. So a trailing `is_final` lands in a buffer that is about to meet a
+   * fresh stream clock. The clamp hides the usual direction — a large old
+   * start minus a small new end is negative, so `ended_at` is simply NULL —
+   * but a socket that flapped after a second or two gives a small old start
+   * and a plausible, wrong span.
+   */
+  it('does not measure an utterance across two stream clocks', async () => {
+    const conn = await connected();
+    const timed = (text: string, start: number, end: number) => ({
+      type: 'Results', is_final: true, speech_final: false,
+      channel: { alternatives: [{ transcript: text, confidence: 0.9, words: [{ start, end }] }] },
+    });
+
+    await sockets[0].fire('message', timed('flapping', 0.3, 0.5));
+    await sockets[0].fire('error', Object.assign(new Error('boom'), { status: 500 }));
+    // Still on the old socket, after its flush, before the replacement opens.
+    await sockets[0].fire('message', timed('a trailing final', 0.6, 0.9));
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+
+    // The replacement's clock starts at zero; these offsets are its own.
+    await sockets[1].fire('message', timed('new socket speech', 2.0, 3.0));
+    await sockets[1].fire('message', { type: 'UtteranceEnd', channel: [0, 1], last_word_end: 3.0 });
+
+    const [, params] = query.mock.calls[query.mock.calls.length - 1] as [string, unknown[]];
+    const spokenAt = params[2] as Date;
+    const endedAt = params[6] as Date;
+    // 1.0s of the new socket's audio, not 3.0 - 0.6 across both clocks.
+    expect(endedAt.getTime() - spokenAt.getTime()).toBe(1000);
+  });
 
   it('arms one reconnect when a socket errors and then closes', async () => {
     await connected();

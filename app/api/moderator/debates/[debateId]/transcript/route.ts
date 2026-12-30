@@ -10,6 +10,13 @@ export interface ModeratorTranscriptEntry {
   debate_id: string;
   speaker_id: string;
   spoken_at: string;
+  /**
+   * When the utterance stopped, or null when it was not measured (#217, #223).
+   *
+   * Served here as well as on the public route, so a moderator-side renderer
+   * of either issue does not have to reopen the writer to reach it.
+   */
+  ended_at: string | null;
   debate_time_mmss: string;
   text: string;
   original_text: string | null;
@@ -88,7 +95,7 @@ export async function GET(
   }
 
   const { rows: entries } = await pool.query<ModeratorTranscriptEntry>(
-    `SELECT te.id, te.debate_id, te.speaker_id, te.spoken_at, te.debate_time_mmss,
+    `SELECT te.id, te.debate_id, te.speaker_id, te.spoken_at, te.ended_at, te.debate_time_mmss,
             te.text, te.original_text, te.edited, te.edited_at, te.edited_by,
             ds.display_name, ds.role AS speaker_role
        FROM listening.transcript_entries te

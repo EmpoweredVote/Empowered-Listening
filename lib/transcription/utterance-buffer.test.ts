@@ -18,6 +18,10 @@ function chunk(
     text,
     confidence: 0.9,
     receivedAt: new Date(T0.getTime() + offsetMs),
+    // Unmeasured by default, so every test written before #217/#223 keeps
+    // exercising the path where Deepgram gave no usable word offsets.
+    startSec: null,
+    endSec: null,
     ...overrides,
   };
 }
@@ -206,6 +210,103 @@ describe('UtteranceBuffer', () => {
 
       expect(buffer.flush()?.text).toBe('once');
       expect(buffer.flush()).toBeNull();
+    });
+  });
+
+  /**
+   * The span that #217 and #223 both read.
+   *
+   * `startedAt` is an arrival time and carries the socket's own latency;
+   * measuring the end from a second arrival time would carry it twice, and the
+   * two speakers in a crosstalk comparison are on separate sockets. So the
+   * length comes off Deepgram's word offsets and the anchor stays `startedAt`.
+   */
+  describe('utterance end', () => {
+    it('measures the end from the word offsets, not the clock', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('since', 0, { startSec: 10.0, endSec: 10.4 }));
+      buffer.add(chunk('you are home', 900, { startSec: 10.5, endSec: 12.5 }));
+
+      const u = buffer.flush()!;
+      // startedAt is the first chunk's arrival; the span is 2.5s of audio.
+      expect(u.endedAt!.getTime() - u.startedAt.getTime()).toBe(2500);
+    });
+
+    it('leaves the end unmeasured when no chunk carried offsets', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('no timings', 0));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    it('leaves the end unmeasured when the first chunk has no start', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: null, endSec: 1.0 }));
+      buffer.add(chunk('b', 500, { startSec: 1.1, endSec: 2.0 }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    it('leaves the end unmeasured when the last chunk has no end', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: 1.0, endSec: 1.4 }));
+      buffer.add(chunk('b', 500, { startSec: 1.5, endSec: null }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    /**
+     * A socket swap mid-buffer would restart the stream clock at zero. The
+     * buffer is flushed before a reconnect, so this should be unreachable —
+     * but an `ended_at` before `spoken_at` violates the column's CHECK, and
+     * `writeUtterance` swallows an insert error, so the row would be gone from
+     * the record with nothing on any surface to say so.
+     */
+    it('refuses a span that runs backwards rather than preceding spoken_at', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: 9.0, endSec: 9.5 }));
+      buffer.add(chunk('b', 500, { startSec: 0.1, endSec: 0.4 }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    it('refuses a non-finite span', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: 1.0, endSec: Infinity }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    /**
+     * A finite span can still overflow the Date range, and an Invalid Date is
+     * neither a measurement nor a refusal: it reaches `pool.query`, the insert
+     * fails, and `writeUtterance` swallows the error — so the row leaves the
+     * permanent record with nothing on any surface to say so. Not reachable
+     * from real stream offsets, which are bounded by a socket's lifetime, and
+     * it is the last hole in "a bad measurement is no measurement".
+     */
+    it('refuses a span that overflows the date range', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('a', 0, { startSec: 0, endSec: 8.7e12 }));
+
+      expect(buffer.flush()!.endedAt).toBeNull();
+    });
+
+    it('keeps a zero-length span rather than discarding it', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('mm', 0, { startSec: 4.2, endSec: 4.2 }));
+
+      const u = buffer.flush()!;
+      expect(u.endedAt!.getTime()).toBe(u.startedAt.getTime());
+    });
+
+    it('measures across the surviving chunks, ignoring ones below the floor', () => {
+      const buffer = new UtteranceBuffer();
+      buffer.add(chunk('hiss', 0, { confidence: 0.01, startSec: 0.0, endSec: 0.2 }));
+      buffer.add(chunk('real words', 300, { startSec: 1.0, endSec: 3.0 }));
+
+      const u = buffer.flush()!;
+      expect(u.endedAt!.getTime() - u.startedAt.getTime()).toBe(2000);
     });
   });
 

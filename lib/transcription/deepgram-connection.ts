@@ -4,6 +4,7 @@ import { pool } from '@/lib/db/pool';
 import { sendBroadcast } from '@/lib/supabase/broadcast';
 import { computeDebateTimeMmss } from './debate-time';
 import { UtteranceBuffer, MAX_UTTERANCE_MS, type Utterance } from './utterance-buffer';
+import { wordTimingsOf } from './word-timings';
 
 /**
  * How long a socket must stay open to count as healthy.
@@ -55,7 +56,28 @@ export class DeepgramLiveConnection {
   }
 
   private async connectDeepgram(): Promise<void> {
-    // Claim a generation first: the previous socket's handlers are stale from
+    // 🔴 Empty the buffer before a new socket exists, not merely before the
+    // backoff starts. A new socket restarts Deepgram's stream clock at zero,
+    // so word offsets from either side of a reconnect are on different clocks
+    // and `endedAtOf` would subtract across them.
+    //
+    // `scheduleReconnect` already flushes, and that is not enough: it flushes
+    // at the START of the backoff, and the dying socket's handlers stay live
+    // all the way through it. The generation is bumped on the line below,
+    // which has not run yet, and `stopped` is false, so a trailing `is_final`
+    // from the old socket is still buffered — and then meets a fresh clock.
+    // Measured: 'flapping' at 0.3-0.5 then a trailing final at 0.6-0.9, a
+    // reconnect, and 2.0-3.0 on the new socket reported a 2.4s utterance that
+    // was really 1.0s. The clamp hides the common direction, where a large old
+    // start minus a small new end goes negative and the end is simply NULL;
+    // it cannot hide a socket that flapped after a second or two.
+    //
+    // Doing it here makes the invariant structural: every path that creates a
+    // socket passes through this line. `start()` reaches it with an empty
+    // buffer, where it is a no-op.
+    await this.flushBuffer();
+
+    // Claim a generation next: the previous socket's handlers are stale from
     // here on, so closing it below cannot drive this connection's own
     // reconnect logic.
     const generation = ++this.connectionGeneration;
@@ -146,10 +168,15 @@ export class DeepgramLiveConnection {
 
       // `is_final` commits a window, it does not end a sentence. The buffer
       // holds committed chunks until `UtteranceEnd` above marks the boundary.
+      //
+      // The word offsets ride along so the buffer can measure the utterance's
+      // length. They are read from the whole message, not from `alt`, because
+      // the fallback for a result with no words is the message's own window.
       const utterance = this.buffer.add({
         text: alt.transcript ?? '',
         confidence: alt.confidence ?? 0,
         receivedAt: new Date(),
+        ...wordTimingsOf(data),
       });
       this.syncUtteranceTimer();
       if (utterance) await this.writeUtterance(utterance);
@@ -179,37 +206,50 @@ export class DeepgramLiveConnection {
   }
 
   /** Write one grouped utterance as a `transcript_entries` row. */
-  private async writeUtterance({ text, confidence, startedAt }: Utterance): Promise<void> {
+  private async writeUtterance({ text, confidence, startedAt, endedAt }: Utterance): Promise<void> {
     // When the speaker *started* the sentence, not when the buffer released
     // it — this is what a quoted note anchors to. See utterance-buffer.ts.
     const spokenAt = startedAt;
     const debateTimeMmss = computeDebateTimeMmss(this.debateActualStart, spokenAt);
 
     try {
+      // 🔴 `ended_at` is appended LAST. The parameters are positional and the
+      // tests index them; putting the new column anywhere earlier moves every
+      // one of those indexes silently.
       await pool.query(
         `INSERT INTO listening.transcript_entries
-           (debate_id, segment_id, speaker_id, spoken_at, debate_time_mmss, text, confidence_score)
+           (debate_id, segment_id, speaker_id, spoken_at, debate_time_mmss, text, confidence_score, ended_at)
          VALUES ($1,
            (SELECT id FROM listening.debate_segments
             WHERE debate_id = $1 AND status = 'active' LIMIT 1),
-           $2, $3, $4, $5, $6)`,
-        [this.debateId, this.speakerId, spokenAt, debateTimeMmss, text, confidence],
+           $2, $3, $4, $5, $6, $7)`,
+        [this.debateId, this.speakerId, spokenAt, debateTimeMmss, text, confidence, endedAt],
       );
     } catch (err) {
       console.error('[deepgram] DB insert failed:', err);
     }
 
-    await this.broadcastFinal(text, spokenAt);
+    await this.broadcastFinal(text, spokenAt, endedAt);
   }
 
-  private async broadcastFinal(text: string, spokenAt: Date): Promise<void> {
+  private async broadcastFinal(text: string, spokenAt: Date, endedAt: Date | null): Promise<void> {
     const debateTimeMmss = computeDebateTimeMmss(this.debateActualStart, spokenAt);
     try {
       await sendBroadcast([
         {
           topic: `transcript-${this.debateId}`,
           event: 'final',
-          payload: { speakerId: this.speakerId, text, spokenAt: spokenAt.toISOString(), debateTimeMmss },
+          payload: {
+            speakerId: this.speakerId,
+            text,
+            spokenAt: spokenAt.toISOString(),
+            debateTimeMmss,
+            // 🔑 Always present, null when unmeasured. A row arriving live and
+            // the same row fetched from the database must carry the same keys,
+            // or a reader has `undefined` on one path and `null` on the other
+            // and two unmeasured cases to tell apart instead of one.
+            endedAt: endedAt?.toISOString() ?? null,
+          },
         },
       ]);
     } catch (err) {
