@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { background: #020617; font: 12px sans-serif; color: #f1f5f9; }
+
+  .cell { outline: 1px solid #f59e0b; }
+  .tile { aspect-ratio: 16/9; max-height: 100%; max-width: 100%;
+          overflow: hidden; border-radius: 8px; background: #0369a1; }
+  /* SpeakerTile with `fill` contributes no intrinsic size: h-full w-full inside. */
+  .tile > .inner { height: 100%; width: 100%; }
+
+  /* --- candidate A: today's code. cell is a plain block, tile margin:auto --- */
+  .a .cell { display: block; }
+  .a .tile { margin: auto; }
+
+  /* --- candidate B: cell is a grid; tile centred in the block axis only --- */
+  .b .cell { display: grid; }
+  .b .tile { align-self: center; }
+
+  /* --- candidate C: cell is a grid with place-items:center --- */
+  .c .cell { display: grid; place-items: center; }
+
+  /* --- candidate D: flex column, centred on the main axis, stretched on cross --- */
+  .d .cell { display: flex; flex-direction: column; justify-content: center; }
+
+  /* --- candidate E: cell is a grid; tile keeps margin:auto --- */
+  .e .cell { display: grid; }
+  .e .tile { margin: auto; }
+</style>
+</head>
+<body>
+<script>
+  // Two cell shapes: one wider than 16:9 (height-constrained, needs the width to
+  // shrink) and one taller (width-constrained, needs vertical centring).
+  const SHAPES = [
+    { name: 'cell WIDER than 16:9  (600x200)', w: 600, h: 200 },
+    { name: 'cell TALLER than 16:9 (400x400)', w: 400, h: 400 },
+  ];
+  const CANDS = ['a', 'b', 'c', 'd', 'e'];
+  const out = [];
+  for (const cand of CANDS) {
+    for (const [si, s] of SHAPES.entries()) {
+      const wrap = document.createElement('div');
+      wrap.className = cand;
+      wrap.innerHTML =
+        '<div class="cell" style="width:' + s.w + 'px;height:' + s.h + 'px">' +
+        '<div class="tile" data-k="' + cand + si + '"><div class="inner"></div></div></div>';
+      document.body.appendChild(wrap);
+    }
+  }
+</script>
+</body>
+</html>
