@@ -20,6 +20,76 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
+ * The cockpit stage's axis (#216).
+ *
+ * `container-type: size` is set on the stage's tile region in `CockpitStage`.
+ * A container query cannot style its own container, so the classes below sit
+ * on its children. The threshold, and the arithmetic that chose it, are in
+ * `lib/debate/stage-axis.ts`; `stage-axis-css.test.ts` holds this file to it.
+ * jsdom evaluates no container query, so nothing else in the suite can see any
+ * of this, and the geometry is measured by hand (`scripts/measure/`).
+ *
+ * 🔴 Both axes in every rule set. One that changes only the axis it cares
+ * about leaves the other inheriting a stale template.
+ *
+ * 🔴 The rest row and the equal grid run in OPPOSITE directions. A featured
+ * arrangement's small tiles divide the *complement* of the featured region, so
+ * their axis is the inverse of the box's; equal tiles divide the whole box and
+ * follow it directly. An earlier draft of the design had this inverted, and
+ * three tiles side by side in the open-panel box is a 200x112 face.
+ *
+ * No tile count appears here: both grids flow into implicit tracks, so two
+ * debaters, a separate moderator and a panelist later are all the same CSS.
+ */
+@custom-variant stage-wide {
+  @container (min-aspect-ratio: 16/9) { @slot; }
+}
+
+/* Featured tile first, the small ones after it: to its right in a wide box, below it in a narrow one. */
+.stage-featured-after {
+  grid-template-rows: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  @variant stage-wide {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
+/* Mirrored: the small tiles come first, in the DOM and in the grid. */
+.stage-featured-before {
+  grid-template-rows: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: minmax(0, 1fr);
+  @variant stage-wide {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
+/* The small tiles, dividing the complement of the featured region. */
+.stage-featured-rest {
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-rows: minmax(0, 1fr);
+  @variant stage-wide {
+    grid-auto-flow: row;
+    grid-auto-rows: minmax(0, 1fr);
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
+/* Equal tiles, dividing the whole box — the inverse of the row above. */
+.stage-equal {
+  grid-auto-flow: row;
+  grid-auto-rows: minmax(0, 1fr);
+  grid-auto-columns: minmax(0, 1fr);
+  @variant stage-wide {
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-rows: minmax(0, 1fr);
+  }
+}
+
+/*
  * Civic Spaces brand tokens, copied verbatim from civicspaces.empowered.vote so
  * the two Connect products share one design system (bg-brand, text-brand-light,
  * bg-brand-btn hover:bg-brand-hover, ...). Hand-written, outside the generated
