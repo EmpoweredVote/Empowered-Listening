@@ -144,11 +144,23 @@ Chromium 1440x812, against a static reproduction of the shell's nesting
 
 | panels | stage box | ratio | query fires | featured tile | small tile |
 |---|---|---|---|---|---|
-| both folded | 1328x570 | 2.33 | wide | 880x495 | 440x247.5 |
-| both open | 616x570 | 1.08 | narrow | 616x346.5 | 304x171 |
+| both folded | 1328x574 | 2.31 | wide | 880x495 | 440x247.5 |
+| both open | 616x574 | 1.07 | narrow | 616x346.5 | 304x171 |
 
 Nothing scrolled and no tile crossed the fold in either. Today's arrangement in the
 first of those gives 667x375.
+
+🔴 **Those two rows are now the shipped component's own numbers**, taken by
+`scripts/measure/stage-live.mjs` against `/preview/stage` once the work had landed, and
+they are what the design is held to. The reproduction read **570** rather than 574,
+because its hand-built header and footer came to 4px more chrome than the real ones; the
+tile sizes are identical, both boxes being width-limited. The two tables below were taken
+on the reproduction and still say 570, which is the box they were measured in.
+
+The live pass also covers two panel states the reproduction never had — one panel open,
+the other folded — at 956x574 (1.67) and 988x574 (1.72). Both are narrow, both give a
+670.8x377.3 featured tile over 335.4x188.7 small ones, and the crossover therefore sits
+between "one panel open" and "both folded", as the arithmetic says it should.
 
 Equal tiles, same two boxes, both axes measured:
 

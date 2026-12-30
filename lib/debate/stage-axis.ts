@@ -46,9 +46,14 @@
  * jsdom evaluates no container query and the measurement scripts are run by
  * hand.
  *
- * Measured, not estimated — Chromium 1440x812, against `scripts/measure/`:
- * both panels folded gives a 1328x570 box (ratio 2.33, wide) and both open
- * gives 616x570 (ratio 1.08, narrow).
+ * Measured, not estimated — Chromium 1440x812, by `scripts/measure/stage-live.mjs`
+ * against the shipped component at `/preview/stage`: both panels folded gives a
+ * 1328x574 box (ratio 2.31, wide) and both open gives 616x574 (ratio 1.07,
+ * narrow). One panel open is 956x574 (1.67) or 988x574 (1.72), both narrow, so
+ * the crossover sits between one panel open and both folded. The static
+ * reproduction these numbers were first taken from read 570 rather than 574 —
+ * its hand-built chrome was 4px taller than the real thing — and the design
+ * document says which table came from which.
  */
 
 /** As written in the `@custom-variant stage-wide` declaration in `app/globals.css`. */
