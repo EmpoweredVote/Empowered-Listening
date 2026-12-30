@@ -4,6 +4,7 @@ import { pool } from '@/lib/db/pool';
 import { sendBroadcast } from '@/lib/supabase/broadcast';
 import { computeDebateTimeMmss } from './debate-time';
 import { UtteranceBuffer, MAX_UTTERANCE_MS, type Utterance } from './utterance-buffer';
+import { wordTimingsOf } from './word-timings';
 
 /**
  * How long a socket must stay open to count as healthy.
@@ -146,10 +147,15 @@ export class DeepgramLiveConnection {
 
       // `is_final` commits a window, it does not end a sentence. The buffer
       // holds committed chunks until `UtteranceEnd` above marks the boundary.
+      //
+      // The word offsets ride along so the buffer can measure the utterance's
+      // length. They are read from the whole message, not from `alt`, because
+      // the fallback for a result with no words is the message's own window.
       const utterance = this.buffer.add({
         text: alt.transcript ?? '',
         confidence: alt.confidence ?? 0,
         receivedAt: new Date(),
+        ...wordTimingsOf(data),
       });
       this.syncUtteranceTimer();
       if (utterance) await this.writeUtterance(utterance);
@@ -179,37 +185,50 @@ export class DeepgramLiveConnection {
   }
 
   /** Write one grouped utterance as a `transcript_entries` row. */
-  private async writeUtterance({ text, confidence, startedAt }: Utterance): Promise<void> {
+  private async writeUtterance({ text, confidence, startedAt, endedAt }: Utterance): Promise<void> {
     // When the speaker *started* the sentence, not when the buffer released
     // it — this is what a quoted note anchors to. See utterance-buffer.ts.
     const spokenAt = startedAt;
     const debateTimeMmss = computeDebateTimeMmss(this.debateActualStart, spokenAt);
 
     try {
+      // 🔴 `ended_at` is appended LAST. The parameters are positional and the
+      // tests index them; putting the new column anywhere earlier moves every
+      // one of those indexes silently.
       await pool.query(
         `INSERT INTO listening.transcript_entries
-           (debate_id, segment_id, speaker_id, spoken_at, debate_time_mmss, text, confidence_score)
+           (debate_id, segment_id, speaker_id, spoken_at, debate_time_mmss, text, confidence_score, ended_at)
          VALUES ($1,
            (SELECT id FROM listening.debate_segments
             WHERE debate_id = $1 AND status = 'active' LIMIT 1),
-           $2, $3, $4, $5, $6)`,
-        [this.debateId, this.speakerId, spokenAt, debateTimeMmss, text, confidence],
+           $2, $3, $4, $5, $6, $7)`,
+        [this.debateId, this.speakerId, spokenAt, debateTimeMmss, text, confidence, endedAt],
       );
     } catch (err) {
       console.error('[deepgram] DB insert failed:', err);
     }
 
-    await this.broadcastFinal(text, spokenAt);
+    await this.broadcastFinal(text, spokenAt, endedAt);
   }
 
-  private async broadcastFinal(text: string, spokenAt: Date): Promise<void> {
+  private async broadcastFinal(text: string, spokenAt: Date, endedAt: Date | null): Promise<void> {
     const debateTimeMmss = computeDebateTimeMmss(this.debateActualStart, spokenAt);
     try {
       await sendBroadcast([
         {
           topic: `transcript-${this.debateId}`,
           event: 'final',
-          payload: { speakerId: this.speakerId, text, spokenAt: spokenAt.toISOString(), debateTimeMmss },
+          payload: {
+            speakerId: this.speakerId,
+            text,
+            spokenAt: spokenAt.toISOString(),
+            debateTimeMmss,
+            // 🔑 Always present, null when unmeasured. A row arriving live and
+            // the same row fetched from the database must carry the same keys,
+            // or a reader has `undefined` on one path and `null` on the other
+            // and two unmeasured cases to tell apart instead of one.
+            endedAt: endedAt?.toISOString() ?? null,
+          },
         },
       ]);
     } catch (err) {

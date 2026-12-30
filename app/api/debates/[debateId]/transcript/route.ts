@@ -21,6 +21,13 @@ export interface TranscriptEntryRow {
   id: string;
   speaker_id: string;
   spoken_at: string;        // ISO timestamp string
+  /**
+   * When the utterance stopped, or null when it was not measured (#217, #223).
+   *
+   * Null for every row written before 2026-12-29 and for any row Deepgram gave
+   * no usable word offsets for, so a reader degrades rather than assuming one.
+   */
+  ended_at: string | null;
   debate_time_mmss: string;
   text: string;
   confidence_score: number | null;
@@ -61,6 +68,7 @@ export async function GET(
        te.id,
        te.speaker_id,
        te.spoken_at,
+       te.ended_at,
        te.debate_time_mmss,
        te.text,
        te.confidence_score

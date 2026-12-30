@@ -61,9 +61,19 @@ vi.mock('@deepgram/sdk', () => ({
 
 import { DeepgramLiveConnection } from './deepgram-connection';
 import { MAX_UTTERANCE_MS } from './utterance-buffer';
+import { sendBroadcast } from '@/lib/supabase/broadcast';
+
+/** The payload of the one `final` message broadcast so far. */
+function finalPayload(): Record<string, unknown> {
+  const messages = vi.mocked(sendBroadcast).mock.calls.flatMap(([msgs]) => msgs);
+  const finals = messages.filter((m) => m.event === 'final');
+  expect(finals).toHaveLength(1);
+  return finals[0].payload as Record<string, unknown>;
+}
 
 beforeEach(() => {
   query.mockReset().mockResolvedValue({ rows: [] });
+  vi.mocked(sendBroadcast).mockClear();
   connectOptions = null;
   sockets.length = 0;
   failNextOpen = false;
@@ -141,15 +151,29 @@ describe('DeepgramLiveConnection transcription options', () => {
  */
 const RESULTS = { type: 'Results', is_final: true, speech_final: false };
 
+/** One committed result. `words` left off means Deepgram sent no word timings. */
+interface TestChunk {
+  text: string;
+  confidence?: number;
+  words?: Array<{ start: number; end: number }>;
+}
+
 /** A connection with its socket handlers registered and `chunks` buffered. */
-async function connectionHolding(...chunks: { text: string; confidence?: number }[]) {
+async function connectionHolding(...chunks: TestChunk[]) {
   const conn = new DeepgramLiveConnection('debate', 'speaker', {} as never, new Date());
   await (conn as unknown as { connectDeepgram(): Promise<void> }).connectDeepgram();
   const onMessage = (d: unknown) => sockets[sockets.length - 1].fire('message', d);
-  const results = (c: { text: string; confidence?: number }) =>
+  const results = (c: TestChunk) =>
     onMessage({
       ...RESULTS,
-      channel: { alternatives: [{ transcript: c.text, confidence: c.confidence ?? 0.9 }] },
+      channel: {
+        alternatives: [
+          // `words` is omitted rather than empty when the caller gives none:
+          // an empty array is a different Deepgram shape with its own
+          // fallback, and it has its own test in word-timings.test.ts.
+          { transcript: c.text, confidence: c.confidence ?? 0.9, ...(c.words ? { words: c.words } : {}) },
+        ],
+      },
     });
   for (const c of chunks) await results(c);
   return {
@@ -169,6 +193,57 @@ describe('DeepgramLiveConnection UtteranceEnd handling', () => {
     // params: debateId, speakerId, spokenAt, debate_time_mmss, text, confidence
     const [, params] = query.mock.calls[0] as [string, unknown[]];
     expect(params[4]).toBe("the other screen you're showing");
+  });
+
+  /**
+   * The span #217 and #223 both read.
+   *
+   * 🔴 `ended_at` is appended as the insert's LAST parameter on purpose. The
+   * assertions above and below index `params` positionally, and inserting the
+   * column anywhere earlier would move `text` out from under every one of them.
+   */
+  it('writes the measured end on the row', async () => {
+    const { utteranceEnd } = await connectionHolding(
+      { text: 'the other screen', words: [{ start: 5.0, end: 5.8 }] },
+      { text: 'you are showing', words: [{ start: 5.9, end: 7.0 }] },
+    );
+    await utteranceEnd();
+
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    const spokenAt = params[2] as Date;
+    const endedAt = params[6] as Date;
+    expect(endedAt.getTime() - spokenAt.getTime()).toBe(2000);
+  });
+
+  it('writes a null end when Deepgram gave no offsets', async () => {
+    const { utteranceEnd } = await connectionHolding({ text: 'no timings' });
+    await utteranceEnd();
+
+    const [, params] = query.mock.calls[0] as [string, unknown[]];
+    expect(params[6]).toBeNull();
+  });
+
+  it('broadcasts the end alongside the text', async () => {
+    const { utteranceEnd } = await connectionHolding({
+      text: 'hello', words: [{ start: 1.0, end: 2.0 }],
+    });
+    await utteranceEnd();
+
+    expect(finalPayload().endedAt).toBe((query.mock.calls[0][1] as Date[])[6].toISOString());
+  });
+
+  /**
+   * Null, not absent. A live row and a fetched row must carry the same keys,
+   * or a renderer reading the broadcast gets `undefined` where the database
+   * gives it `null` and has two unmeasured cases to tell apart instead of one.
+   */
+  it('broadcasts a null end rather than omitting it', async () => {
+    const { utteranceEnd } = await connectionHolding({ text: 'hello' });
+    await utteranceEnd();
+
+    const payload = finalPayload();
+    expect(payload.endedAt).toBeNull();
+    expect('endedAt' in payload).toBe(true);
   });
 
   it('writes nothing when UtteranceEnd arrives with an empty buffer', async () => {

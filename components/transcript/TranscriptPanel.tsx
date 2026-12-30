@@ -8,6 +8,7 @@ import type { UserRole } from '@/hooks/useUserRole';
 import { viewerDebates } from '@/lib/debate/user-role';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems, sortStartedSegments } from '@/lib/transcript/render-items';
+import { finalEntryToRow } from '@/lib/transcript/final-entry';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
 import {
   INTERIM_PRUNE_POLL_MS,
@@ -157,14 +158,7 @@ export function TranscriptPanel({
 
   // Broadcast callbacks
   const onFinal = useCallback((entry: FinalEntry) => {
-    const newEntry: TranscriptEntryRow = {
-      id: `${entry.speakerId}-${entry.spokenAt}`,
-      speaker_id: entry.speakerId,
-      spoken_at: entry.spokenAt,
-      debate_time_mmss: entry.debateTimeMmss,
-      text: entry.text,
-      confidence_score: null,
-    };
+    const newEntry: TranscriptEntryRow = finalEntryToRow(entry);
     setEntries(prev => [...prev, newEntry]);
     setInterims(prev => dropInterim(prev, entry.speakerId));
   }, []);
