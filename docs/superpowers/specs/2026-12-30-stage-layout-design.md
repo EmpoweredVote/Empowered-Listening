@@ -426,6 +426,12 @@ What has to be checked by looking, against the live baseline:
 7. **Press Pause mid-speech. Nothing on the stage may move** — not the featured seat, not
    the axis, not a tile's size. Then Resume, same. This is the §1 decision, and it is the
    one check that is about something *not* happening.
+   🔴 **For a given panel state.** A pause deliberately reopens a panel the speaker folded by
+   hand (#221, `cockpit-focus.ts`), which widens the stage box, so in a folded state the tiles
+   really do resize when the clock stops — that is the other design's rule arriving, not this
+   one breaking. Set the panels, pause, set them again, then compare.
+   `scripts/measure/stage-live.mjs` does exactly that, which is why it can assert that every tile
+   rect is identical across the toggle.
 8. The gap between segments and a prep, from the moderator's seat — the last floor is still
    featured rather than the stage flattening.
 9. Contrast on the new chrome, measured through canvas.
