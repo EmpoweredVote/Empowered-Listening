@@ -84,6 +84,12 @@ async function setToggle(page, name, value) {
   const current = await page.getAttribute(`[${attr}]`, attr);
   if (current !== value) await page.click(`[data-preview-set="${name}:${value}"]`);
   await page.waitForSelector(`[${attr}="${value}"]`);
+  // 🔴 And then wait for the STORE to carry it. The toggle attribute is
+  // written from React state in the commit the click causes; the debate store
+  // is written from an effect one commit later, and the shell reads the store.
+  // A gate on the attribute alone can resolve while the stage still shows the
+  // previous combination, so the numbers printed would belong to it.
+  await page.waitForSelector('[data-preview-ready="true"]', { state: 'attached' });
 }
 
 async function setPanels(page, want) {
@@ -109,6 +115,7 @@ async function measure(page) {
         w: r(b.width),
         h: r(b.height),
         bottom: r(b.bottom),
+        right: r(b.right),
         // Two places: the threshold is 1.78, and one place cannot tell 1.77
         // from 1.79.
         ratio: Math.round((b.width / b.height) * 100) / 100,
@@ -118,6 +125,7 @@ async function measure(page) {
       // the small tiles divide the complement of the featured region, equal
       // tiles divide the whole box. See lib/debate/stage-axis.ts.
       restFlow: rest ? getComputedStyle(rest).gridAutoFlow : null,
+      restClass: rest ? (rest.className.split(' ').find(c => c.startsWith('stage-')) ?? null) : null,
       rowsFlow: getComputedStyle(rows).gridAutoFlow,
       featuredSeat: stage.getAttribute('data-featured-seat'),
       visibleCount: stage.getAttribute('data-visible-count'),
@@ -133,15 +141,26 @@ async function measure(page) {
           w: r(pic.width),
           h: r(pic.height),
           bottom: r(pic.bottom),
+          right: r(pic.right),
         };
       }),
     };
   });
 }
 
-/** `wide` means the small tiles went into a column, or equal tiles side by side. */
+/**
+ * `wide` means the small tiles went into a column, or equal tiles side by side.
+ *
+ * 🔴 Read off the one container that divides tiles, and in opposite
+ * directions for the two rule sets: a featured arrangement's small tiles divide
+ * the complement of the featured region, so their axis is the inverse of the
+ * box’s, while equal tiles divide the whole box and follow it directly. An
+ * early draft of the design had exactly this pairing inverted.
+ */
 function queryWide(m) {
-  return m.restFlow ? m.restFlow === 'row' : m.rowsFlow === 'column';
+  if (m.restClass === 'stage-equal') return m.restFlow === 'column';
+  if (m.restClass === 'stage-featured-rest') return m.restFlow === 'row';
+  return m.rowsFlow === 'column';
 }
 
 function sameRects(a, b) {
@@ -189,7 +208,7 @@ for (const panels of PANELS) {
       console.log(
         `${panels.key}  ${seats} seats  ${segment.key.padEnd(6)}  ` +
           `box ${m.box.w}x${m.box.h} (${m.box.ratio}, ${wide ? 'wide  ' : 'narrow'})  ` +
-          `${(m.rowsClass ?? '-').padEnd(22)} ${tiles}`,
+          `${(m.rowsClass ?? m.restClass ?? '-').padEnd(22)} ${tiles}`,
       );
 
       // The query must agree with the box it measured. Skipped within 0.5% of
@@ -200,8 +219,15 @@ for (const panels of PANELS) {
       }
 
       for (const t of m.tiles) {
+        // 🔴 Both edges. In the wide rule set the box is divided along its
+        // columns, so an arrangement that overflowed would overflow to the
+        // RIGHT, which a bottom-only check structurally cannot see — and that
+        // is half the combinations measured here.
         if (t.bottom > m.box.bottom + FOLD_TOLERANCE) {
           fail(where, `tile ${t.id} ends ${r1(t.bottom - m.box.bottom)}px below the box`);
+        }
+        if (t.right > m.box.right + FOLD_TOLERANCE) {
+          fail(where, `tile ${t.id} ends ${r1(t.right - m.box.right)}px past the right edge`);
         }
         if (t.w < MIN_TILE_WIDTH) {
           fail(where, `tile ${t.id} is ${t.w}px wide, under the ${MIN_TILE_WIDTH}px floor`);

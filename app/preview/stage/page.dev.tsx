@@ -258,6 +258,7 @@ export default function StagePreviewPage() {
       data-preview-segment={toggles.segment}
       data-preview-clock={toggles.clock}
     >
+      <StoreReady snapshot={snapshot} />
       <HarnessBar toggles={toggles} onChange={setToggles} />
       {/*
         The shell fills what the bar leaves, exactly as it fills the viewport in
@@ -348,6 +349,43 @@ function HarnessCockpit({
       controls={<span className="text-xs text-slate-500">End debate sits here.</span>}
     />
   );
+}
+
+/**
+ * Says when the STORE carries the combination the toggles describe.
+ *
+ * 🔴 The toggle attributes on the root are written from React state in the
+ * commit the click causes; `setInitialSnapshot` runs in an effect one commit
+ * later, and the shell reads the store. So for one commit the page advertises
+ * a combination the stage is not showing yet, and a measurement gated on the
+ * toggle alone could read the previous one. This compares what the store holds
+ * against the snapshot that was handed to it, and the measurement script waits
+ * for it rather than for the toggle.
+ *
+ * Rendered as a sibling of the bar so that subscribing to the store does not
+ * re-render the page around the cockpit.
+ */
+function StoreReady({ snapshot }: { snapshot: HarnessSnapshot }) {
+  const debateStatus = useDebateStore(s => s.debate?.status ?? null);
+  const segments = useDebateStore(s => s.segments);
+  const speakers = useDebateStore(s => s.speakers);
+
+  const signature = (status: string | null, segs: DebateSegmentRow[], seats: DebateSpeakerRow[]) =>
+    [
+      status,
+      seats.length,
+      segs
+        .slice()
+        .sort((a, b) => a.sequence_order - b.sequence_order)
+        .map(s => `${s.sequence_order}${s.status}${s.actual_start ?? '-'}`)
+        .join(','),
+    ].join('|');
+
+  const ready =
+    signature(debateStatus, Object.values(segments), Object.values(speakers)) ===
+    signature(snapshot.debate.status, snapshot.segments, snapshot.speakers);
+
+  return <span hidden data-preview-ready={ready ? 'true' : 'false'} />;
 }
 
 function Placeholder({ label, note }: { label: string; note: string }) {

@@ -172,22 +172,32 @@ describe('CockpitStage', () => {
     expect(el.querySelector('[data-stage-rest]')!.className).toContain('stage-featured-rest');
   });
 
+  // The container that divides tiles carries the rule set, so with nothing
+  // featured it is the one holding all of them and the row element passes the
+  // box straight through. Keeping that container in every arrangement is what
+  // stops a tile being re-parented, and so re-mounted, when the viewer picks
+  // one -- see 'keeps every tile mounted' below.
   it('uses the equal container when nothing is featured', () => {
     const el = render(SEATS, { live: false, floorRole: null });
-    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
-    expect(el.querySelector('[data-stage-rest]')).toBeNull();
+    const rest = el.querySelector('[data-stage-rest]')!;
+    expect(rest.className).toContain('stage-equal');
+    expect(rest.children).toHaveLength(3);
+    expect(el.querySelector('[data-stage-rows]')!.className).not.toContain('stage-equal');
+    expect(el.querySelector('[data-stage-rows]')!.children).toHaveLength(1);
   });
 
-  /** Review Focus 3: one tile left, so there is no rest row to render. */
-  it('renders no rest container when the featured tile is the only one showing', () => {
+  /** Review Focus 3: one tile left, so there is nothing to divide it from. */
+  it('renders the lone remaining tile equal, not against an empty track', () => {
     const el = render([SEATS[0], SEATS[2]], {
       live: true,
       floorRole: 'affirmative',
       mySeatId: null,
     });
     click(hideControl(el, 'a')!);
-    expect(el.querySelector('[data-stage-rest]')).toBeNull();
-    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+    const rest = el.querySelector('[data-stage-rest]')!;
+    expect(rest.className).toContain('stage-equal');
+    expect(rest.children).toHaveLength(1);
+    expect(el.querySelector('[data-stage-rows]')!.children).toHaveLength(1);
   });
 
   /**
@@ -218,7 +228,7 @@ describe('CockpitStage', () => {
     const el = render(SEATS, { live: true, floorRole: 'affirmative' });
     click(picker(el));
     click(option(/same size/i));
-    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+    expect(el.querySelector('[data-stage-rest]')!.className).toContain('stage-equal');
     expect(el.querySelector('[data-stage]')!.getAttribute('data-featured-seat')).toBeNull();
   });
 
@@ -252,7 +262,94 @@ describe('CockpitStage', () => {
     act(() =>
       root!.render(<CockpitStage seats={SEATS} mySeatId="a" floorRole="negative" live />),
     );
-    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-equal');
+    expect(el.querySelector('[data-stage-rest]')!.className).toContain('stage-equal');
+  });
+
+  /**
+   * 🔴 A re-flow re-styles; it must not re-mount. A remounted tile detaches
+   * its `<video>` and attaches to a new one — a black flash mid-debate — and
+   * resets `TileControls`' own state, which is the only microphone and camera
+   * control on the page.
+   *
+   * The two featured orderings are the same two children in a different
+   * order, so React matches them by key and nothing is torn down. ⚠ The one
+   * exception is the tile that *enters or leaves* the featured slot, which
+   * changes parent and so must re-mount: equal mode holds every tile in one
+   * container and a featured arrangement holds the small ones in another.
+   * That tile is never the viewer's own — `stageLayout` cannot feature the
+   * viewer — so the control that has state to lose is never the one affected.
+   */
+  it('keeps every tile mounted when the small tiles move to the other side', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    const before = Array.from(el.querySelectorAll('[data-seat-id]')).map(
+      n => [n.getAttribute('data-seat-id')!, n] as const,
+    );
+    expect(before).toHaveLength(3);
+
+    click(picker(el));
+    click(option(/before/i));
+    for (const [id, node] of before) {
+      expect(el.querySelector(`[data-seat-id="${id}"]`)).toBe(node);
+    }
+
+    click(option(/after/i));
+    for (const [id, node] of before) {
+      expect(el.querySelector(`[data-seat-id="${id}"]`)).toBe(node);
+    }
+  });
+
+  /** The half of the rule above that holds across every arrangement change. */
+  it("never re-mounts the viewer's own tile when the arrangement changes", () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    const mine = tile(el, 'a');
+    click(picker(el));
+    for (const name of [/before/i, /same size/i, /after/i]) {
+      click(option(name));
+      expect(tile(el, 'a')).toBe(mine);
+    }
+  });
+
+  /**
+   * 🔴 The popover is portalled to the end of `document.body`, so Tab from
+   * the Layout button goes to the next control in the cockpit, not into the
+   * dialog. Without this a keyboard user reaches the arrangement controls
+   * only after tabbing through every tile, both panels and the footer — the
+   * discoverable replacement for the 16px eye would be harder to operate
+   * than the thing it replaces.
+   */
+  it('moves focus into the layout popover, onto the arrangement in force', () => {
+    const el = render(SEATS, { live: true });
+    click(picker(el));
+    const focused = document.activeElement as HTMLElement;
+    expect(focused.closest('[data-stage-menu]')).not.toBeNull();
+    expect(focused.getAttribute('role')).toBe('radio');
+    expect(focused.getAttribute('aria-checked')).toBe('true');
+  });
+
+  /**
+   * One choice of three, not three independent switches. As `aria-pressed`
+   * toggles they announced as "pressed / not pressed / not pressed" with
+   * nothing saying they were alternatives.
+   */
+  it('offers the arrangements as one radio group, and moves with the arrow keys', () => {
+    const el = render(SEATS, { live: true, floorRole: 'affirmative' });
+    click(picker(el));
+    const group = document.querySelector('[data-stage-menu] [role="radiogroup"]');
+    expect(group).not.toBeNull();
+    const radios = Array.from(group!.querySelectorAll('[role="radio"]')) as HTMLButtonElement[];
+    expect(radios).toHaveLength(3);
+    // Roving tabindex: only the one in force is in the tab order.
+    expect(radios.map(r => r.tabIndex)).toEqual([0, -1, -1]);
+    expect(radios.map(r => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
+
+    act(() => radios[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+    expect(radios.map(r => r.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
+    expect(document.activeElement).toBe(radios[1]);
+    expect(el.querySelector('[data-stage-rows]')!.className).toContain('stage-featured-before');
+
+    // And it wraps, so the group is a loop rather than a dead end.
+    act(() => radios[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })));
+    expect(radios.map(r => r.getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
   });
 
   it('centres each tile in its cell without an auto margin', () => {

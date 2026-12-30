@@ -218,7 +218,30 @@ export function CockpitStage({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const pickerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const radioRefs = useRef<Partial<Record<StageArrangement, HTMLButtonElement | null>>>({});
   const [placement, setPlacement] = useState<OverlayPlacement | null>(null);
+
+  /**
+   * Arrow keys move the selection and take the focus with them, which is what
+   * a radio group does. Wraps at both ends, so the group is a loop rather
+   * than a dead end.
+   */
+  const onArrangementKey = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const step =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const at = ARRANGEMENTS.findIndex(a => a.kind === arrangement);
+    const next = ARRANGEMENTS[(at + step + ARRANGEMENTS.length) % ARRANGEMENTS.length].kind;
+    setArrangement(next);
+    // Every option is mounted, so the ref is already there to focus.
+    radioRefs.current[next]?.focus();
+  };
 
   // 🔴 The popover is portalled to the body, so it has no layout relationship
   // to the button and the side it opens on is chosen rather than assumed. The
@@ -255,7 +278,25 @@ export function CockpitStage({
       if (event.key === 'Escape') {
         setMenuOpen(false);
         pickerRef.current?.focus();
+        return;
       }
+      // 🔴 Tab wraps inside the dialog. It is portalled to the end of
+      // `document.body`, so without this, Tab out of it lands in the next
+      // control of the cockpit rather than back at its first — and Tab *into*
+      // it would mean passing every tile, both panels and the footer. The
+      // background is not made inert and Escape still closes, so this traps
+      // the key, not the person.
+      if (event.key !== 'Tab' || !menuRef.current) return;
+      const active = document.activeElement;
+      if (!active || !menuRef.current.contains(active)) return;
+      const stops = Array.from(
+        menuRef.current.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"])'),
+      );
+      if (stops.length === 0) return;
+      const edge = event.shiftKey ? stops[0] : stops[stops.length - 1];
+      if (active !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
     }
     function onPointerDown(event: MouseEvent) {
       const target = event.target as Node | null;
@@ -274,6 +315,22 @@ export function CockpitStage({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', onPointerDown);
     };
+  }, [menuOpen]);
+
+  // 🔴 A `role="dialog"` is expected to take focus, and this one is portalled
+  // past the whole cockpit. Opening it put focus nowhere, so the only way to
+  // the arrangement controls was to tab through every tile, both panels and
+  // the footer — the discoverable replacement for the 16px eye was harder to
+  // operate than the eye. Focus lands on the arrangement in force, which is
+  // also where the roving tabindex is.
+  //
+  // On open only: `arrangement` is deliberately not a dependency, because the
+  // arrow keys already move focus with the selection and re-running this
+  // would take it back from wherever the viewer has since tabbed.
+  useEffect(() => {
+    if (!menuOpen) return;
+    radioRefs.current[arrangement]?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [menuOpen]);
 
   const layout = stageLayout({ seats, hidden: hiddenIds, mySeatId, floorRole, live });
@@ -370,7 +427,6 @@ export function CockpitStage({
     );
   };
 
-  /** Evenly divided columns, never `repeat(0, …)` — that is invalid CSS. */
   // The viewer's choice overrides the rule: equal tiles mean equal tiles.
   const featuredId = arrangement === 'equal' ? null : layout.featured;
   const rest = layout.visible.filter(id => id !== featuredId);
@@ -378,6 +434,17 @@ export function CockpitStage({
   // featured tile takes the equal container rather than a 2:1 split against
   // an empty track.
   const featuring = featuredId !== null && rest.length > 0;
+  // 🔴 **One container holds every tile that is not featured, in every
+  // arrangement**, and when nothing is featured it holds all of them. The
+  // obvious shape — a flat list in equal mode, a featured tile plus a
+  // container in the others — reads the same and re-parents every tile when
+  // the viewer picks an arrangement, which React can only do by re-mounting:
+  // `VideoTrack` detaches from its `<video>` and attaches to a new one, a
+  // black flash, and `TileControls` loses its open menu and its error toast.
+  // Keeping the container means the only tile that ever changes parent is the
+  // one entering or leaving the featured slot — and that is never the
+  // viewer's own, which is the one with state to lose.
+  const unfeatured = featuring ? rest : layout.visible;
   // Every seat in role order, hidden ones included, for the Feeds list.
   // 🔴 Asked of `stageLayout` rather than re-sorted here, so the order stays
   // defined in exactly one place: nothing hidden and nothing featured is the
@@ -390,11 +457,32 @@ export function CockpitStage({
     live: false,
   }).visible.map(id => seatById.get(id)!);
 
-  const rowsClass = !featuring
-    ? 'stage-equal'
-    : arrangement === 'before'
+  // 🔴 Which element carries which rule set. The container above is the one
+  // that divides tiles, so `stage-equal` sits on *it* when nothing is
+  // featured, and the row element is then a single `minmax(0, 1fr)` track
+  // that passes the box straight through. The stylesheet is untouched by
+  // this: the four classes and their two rule sets each are exactly as
+  // `stage-axis-css.test.ts` pins them.
+  const rowsClass = featuring
+    ? arrangement === 'before'
       ? 'stage-featured-before'
-      : 'stage-featured-after';
+      : 'stage-featured-after'
+    : 'grid-rows-[minmax(0,1fr)]';
+  const restClass = featuring ? 'stage-featured-rest' : 'stage-equal';
+
+  // Keyed, and the same two children in both featured orderings, so React
+  // matches by key rather than by slot. See `unfeatured` above.
+  const restContainer = (
+    <div key="rest" data-stage-rest className={`grid min-h-0 gap-2 ${restClass}`}>
+      {unfeatured.map(tile)}
+    </div>
+  );
+  const featuredTile = featuring ? tile(featuredId!) : null;
+  const rowChildren = !featuring
+    ? [restContainer]
+    : arrangement === 'before'
+      ? [restContainer, featuredTile]
+      : [featuredTile, restContainer];
 
   return (
     <div
@@ -459,6 +547,7 @@ export function CockpitStage({
 
         {menuOpen && typeof document !== 'undefined' && createPortal(
           <div
+            ref={menuRef}
             data-stage-menu
             role="dialog"
             aria-label="Stage layout"
@@ -476,13 +565,28 @@ export function CockpitStage({
               so the words would change meaning with the axis; the accessible
               names carry the whole sentence instead.
             */}
-            <div role="group" aria-label="Arrangement" className="mt-2 flex gap-2">
+            {/*
+              🔴 A radio group, not three toggles. As `aria-pressed` buttons
+              these announced "pressed / not pressed / not pressed" with
+              nothing saying they were one choice of three, so a non-sighted
+              moderator could not tell whether "All tiles the same size" would
+              replace the arrangement in force or add to it. Roving tabindex
+              and arrow keys come with the role: a radio group is one tab
+              stop.
+            */}
+            <div role="radiogroup" aria-label="Arrangement" className="mt-2 flex gap-2">
               {ARRANGEMENTS.map(({ kind, name }) => (
                 <button
                   key={kind}
                   type="button"
+                  ref={el => {
+                    radioRefs.current[kind] = el;
+                  }}
+                  role="radio"
                   aria-label={name}
-                  aria-pressed={arrangement === kind}
+                  aria-checked={arrangement === kind}
+                  tabIndex={arrangement === kind ? 0 : -1}
+                  onKeyDown={onArrangementKey}
                   onClick={() => setArrangement(kind)}
                   // 🔴 A selected control keeps neutral text and signals with a
                   // ring and a tint. Colouring the text would be the signal
@@ -535,35 +639,22 @@ export function CockpitStage({
           document.body,
         )}
 
-        {featuring ? (
-          // Featured tile plus the rest. Which axis is split is the container
-          // query's call; whichever it is, every track on it is a
-          // `minmax(0, …)` fraction of the box and the other axis is a single
-          // `minmax(0, 1fr)` track, so no arrangement can put a tile below the
-          // fold. 2:1 keeps the small row at a usable head-and-shoulders size,
-          // which is what cross-examination needs.
-          <div data-stage-rows className={`grid min-h-0 gap-2 ${rowsClass}`}>
-            {/* DOM order carries the arrangement; the template sizes the tracks to match. */}
-            {arrangement === 'before' && (
-              <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
-                {rest.map(tile)}
-              </div>
-            )}
-            {tile(featuredId!)}
-            {arrangement !== 'before' && (
-              <div data-stage-rest className="grid min-h-0 gap-2 stage-featured-rest">
-                {rest.map(tile)}
-              </div>
-            )}
-          </div>
-        ) : (
-          // Equal tiles: before kickoff, after the debate ends, when no
-          // debater but the viewer is left on the stage, or when the featured
-          // seat is the only one still showing.
-          <div data-stage-rows className={`grid min-h-0 gap-2 ${rowsClass}`}>
-            {layout.visible.map(tile)}
-          </div>
-        )}
+        {/*
+          One shape, whatever is featured. Which axis is split is the
+          container query's call; whichever it is, every track on it is a
+          `minmax(0, …)` fraction of the box and the other axis is a single
+          `minmax(0, 1fr)` track, so no arrangement can put a tile below the
+          fold. 2:1 keeps the small row at a usable head-and-shoulders size,
+          which is what cross-examination needs.
+
+          Equal tiles are what is left: before kickoff, after the debate ends,
+          when no debater but the viewer is on the stage, or when the featured
+          seat is the only one still showing. DOM order carries the
+          arrangement; the template sizes the tracks to match.
+        */}
+        <div data-stage-rows className={`grid min-h-0 gap-2 ${rowsClass}`}>
+          {rowChildren}
+        </div>
       </div>
     </div>
   );
