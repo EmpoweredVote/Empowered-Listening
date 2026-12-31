@@ -7,6 +7,8 @@
  * `lib/debate/teardown-rules.ts`.
  */
 
+import { groupIntoParagraphs } from './paragraphs';
+
 export interface RenderSegment {
   id: string;
   name: string;
@@ -44,6 +46,25 @@ export type RenderItem =
       /** The card's own heading time — when this speaker's turn began. */
       debateTimeMmss: string;
       spokenAt: string;
+      /**
+       * The card's speech: a list of paragraphs, each a list of the rows that
+       * fall in it (#217). Never a re-joined string — see `paragraphs.ts`.
+       */
+      paragraphs: TranscriptPart[][];
+    };
+
+/**
+ * What the merge loop below builds: the same card, before its rows are
+ * grouped into paragraphs. Grouping is a single pass at the end, so the loop
+ * stays the one thing that decides where a card starts and stops.
+ */
+type WorkingItem =
+  | { type: 'header'; segment: RenderSegment }
+  | {
+      type: 'entry';
+      speakerId: string;
+      debateTimeMmss: string;
+      spokenAt: string;
       parts: TranscriptPart[];
     };
 
@@ -73,7 +94,7 @@ export function buildTranscriptRenderItems(
   segments: RenderSegment[],
 ): RenderItem[] {
   const sortedSegments = sortStartedSegments(segments);
-  const items: RenderItem[] = [];
+  const items: WorkingItem[] = [];
   let lastSegmentId: string | null = null;
   let lastEntrySpeakerId: string | null = null;
 
@@ -88,10 +109,10 @@ export function buildTranscriptRenderItems(
     if (lastEntrySpeakerId === entry.speaker_id) {
       const lastItem = items[items.length - 1];
       if (lastItem?.type === 'entry') {
-        // Append, never flatten. The card reads as one block of speech, but
-        // each row stays addressable so a quote taken from it anchors to the
-        // row the words came from rather than to the speaker's first words
-        // (issue #132).
+        // Append, never flatten. Each row stays addressable so a quote taken
+        // from it anchors to the row the words came from rather than to the
+        // speaker's first words (issue #132). Where the card then breaks into
+        // paragraphs is decided below, after the merge.
         lastItem.parts = [
           ...lastItem.parts,
           { id: entry.id, text: entry.text, debateTimeMmss: entry.debate_time_mmss },
@@ -109,5 +130,13 @@ export function buildTranscriptRenderItems(
     }
   }
 
-  return items;
+  // One pass at the end: a card's rows become its paragraphs. Doing it here
+  // rather than inside the loop keeps the break rule out of the merge rule —
+  // the break rule is the half that will change again when the pause signal
+  // arrives (#217).
+  return items.map(item => {
+    if (item.type !== 'entry') return item;
+    const { parts, ...rest } = item;
+    return { ...rest, paragraphs: groupIntoParagraphs(parts) };
+  });
 }

@@ -117,8 +117,8 @@ export default function ViewerPreviewPage() {
                   </div>
                 ) : (
                   <TranscriptEntry
-                    key={item.parts[0]?.id ?? idx}
-                    entry={{ speakerId: item.speakerId, debateTimeMmss: item.debateTimeMmss, parts: item.parts }}
+                    key={item.paragraphs[0]?.[0]?.id ?? idx}
+                    entry={{ speakerId: item.speakerId, debateTimeMmss: item.debateTimeMmss, paragraphs: item.paragraphs }}
                     speaker={speakers[item.speakerId]}
                   />
                 ),
