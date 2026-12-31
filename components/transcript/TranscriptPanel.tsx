@@ -9,6 +9,7 @@ import { viewerDebates } from '@/lib/debate/user-role';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems, sortStartedSegments } from '@/lib/transcript/render-items';
 import { finalEntryToRow } from '@/lib/transcript/final-entry';
+import { mergeEntries } from '@/lib/transcript/merge-entries';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
 import {
   INTERIM_PRUNE_POLL_MS,
@@ -116,7 +117,12 @@ export function TranscriptPanel({
         return r.json() as Promise<{ entries: TranscriptEntryRow[] }>;
       })
       .then(data => {
-        setEntries(data.entries);
+        // 🔴 Merged, not assigned (#236). The response is the whole debate now,
+        // so it is in flight for longer, and a line committed while it was
+        // would be dropped by a plain `setEntries(data.entries)` — present in
+        // neither the snapshot nor the state it overwrote. The key is the
+        // utterance, not the row id; see lib/transcript/merge-entries.ts.
+        setEntries(prev => mergeEntries(prev, data.entries));
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : 'Failed to load transcript';

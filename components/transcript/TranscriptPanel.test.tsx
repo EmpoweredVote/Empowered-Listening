@@ -353,3 +353,66 @@ describe('TranscriptPanel quote popup', () => {
     expect(mountAs('moderator', 'affirmative', null)).toBeNull();
   });
 });
+
+/**
+ * #236. The snapshot used to replace state rather than merge into it, so a
+ * line committed between mount and the response arriving was dropped. These
+ * cases hold the response open deliberately, because that window is what the
+ * bug lives in — and it is wider now that the response is the whole debate
+ * rather than its oldest fifty rows.
+ */
+describe('TranscriptPanel snapshot load', () => {
+  /** Replace the stubbed fetch with one the test resolves by hand. */
+  function deferSnapshot() {
+    let release!: (entries: unknown[]) => void;
+    const settled = new Promise<unknown[]>(resolve => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ entries: await settled }) })),
+    );
+    return async (entries: unknown[]) => {
+      release(entries);
+      // Two microtask turns: one for `r.json()`, one for the `.then` that sets state.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+  }
+
+  function dbRow(spokenAt: string, text: string, id = `te-${text}`) {
+    return {
+      id,
+      speaker_id: SPEAKER,
+      spoken_at: spokenAt,
+      ended_at: null,
+      debate_time_mmss: '00:04',
+      text,
+      confidence_score: 0.9,
+    };
+  }
+
+  it('keeps a line that arrived while the snapshot was loading', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(null);
+
+    sendFinal('Said while the snapshot was in flight.');
+    await resolveSnapshot([dbRow('2026-12-16T18:59:00.000Z', 'From the database.')]);
+
+    expect(container.textContent).toContain('From the database.');
+    expect(container.textContent).toContain('Said while the snapshot was in flight.');
+  });
+
+  it('shows an utterance once when it is in the snapshot and the broadcast', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(null);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'te-7')]);
+
+    expect(container.textContent?.match(/Said once\./g) ?? []).toHaveLength(1);
+  });
+});
