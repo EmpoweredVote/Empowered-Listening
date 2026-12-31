@@ -99,11 +99,20 @@ rows.
   nothing defaults any more; the doc comment at the top of the file is rewritten
   to say what the route now does, and to say why — a reader who finds an
   uncapped query wants the reason in the file.
-- `components/transcript/TranscriptPanel.tsx`: the snapshot **merges by `id`**
-  instead of replacing. Today it is `setEntries(data.entries)`, so a broadcast
-  row landing between mount and the response is dropped; the response is larger
-  now, so the window is wider. Rows stay ordered by `spoken_at`. This is my
-  call, not Chris's — flagged as such in review.
+- `components/transcript/TranscriptPanel.tsx`: the snapshot **merges with
+  whatever has already arrived** instead of replacing it. Today it is
+  `setEntries(data.entries)`, so a broadcast row landing between mount and the
+  response is dropped; the response is larger now, so the window is wider.
+  Rows stay ordered by `spoken_at`. This is my call, not Chris's — flagged as
+  such in review.
+- 🔴 **The merge key is `(speaker_id, spoken_at)`, never `id`.** A broadcast row
+  gets the synthetic id `speakerId-spokenAt` from `finalEntryToRow`, while the
+  database row carries a uuid, so the same utterance has two different ids
+  depending on how it arrived. Keying on `id` would keep both and render the
+  line twice — a duplicated row in place of a dropped one. `final-entry.ts`
+  already names that pair as the unique one: one speaker cannot begin two
+  utterances at once. Where both exist the database row wins, because it has
+  the real id and `confidence_score`.
 
 ## What is left to the builder
 
@@ -117,7 +126,9 @@ rows.
 
 - A route test — **the first for this route**, which has none today: no `limit`
   returns every row; an explicit `limit` still caps at `MAX_LIMIT`; `before`
-  still filters.
+  still filters; and an unusable `limit` (`0`, or not a number) falls back to
+  all rather than to one row, which is where `parseInt(...) || DEFAULT_LIMIT`
+  used to land it.
 - A panel-side test that a row arriving between mount and the snapshot response
   survives, rather than being replaced away.
 - `npm run lint`, `npm test`, `npm run build` all green, per `.github/workflows/ci.yml`.
