@@ -9,6 +9,7 @@ import { viewerDebates } from '@/lib/debate/user-role';
 import type { TranscriptEntryRow } from '@/app/api/debates/[debateId]/transcript/route';
 import { buildTranscriptRenderItems, sortStartedSegments } from '@/lib/transcript/render-items';
 import { finalEntryToRow } from '@/lib/transcript/final-entry';
+import { mergeEntries } from '@/lib/transcript/merge-entries';
 import { shouldAutoScroll } from '@/lib/transcript/auto-scroll';
 import {
   INTERIM_PRUNE_POLL_MS,
@@ -116,7 +117,12 @@ export function TranscriptPanel({
         return r.json() as Promise<{ entries: TranscriptEntryRow[] }>;
       })
       .then(data => {
-        setEntries(data.entries);
+        // 🔴 Merged, not assigned (#236). The response is the whole debate now,
+        // so it is in flight for longer, and a line committed while it was
+        // would be dropped by a plain `setEntries(data.entries)` — present in
+        // neither the snapshot nor the state it overwrote. The key is the
+        // utterance, not the row id; see lib/transcript/merge-entries.ts.
+        setEntries(prev => mergeEntries(prev, data.entries));
       })
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : 'Failed to load transcript';
@@ -157,9 +163,24 @@ export function TranscriptPanel({
   }, []);
 
   // Broadcast callbacks
+  // 🔴 The mirror of the snapshot merge, and the half that bites hardest here
+  // (#236). The worker INSERTs before it broadcasts, so a row can already be in
+  // the snapshot; behind a delayed video the broadcast copy is then held five
+  // to thirty seconds (#151) and released long after the snapshot merged.
+  // Appending it blind renders the utterance twice, under two different React
+  // keys — uuid and synthetic — so React cannot collapse them.
+  //
+  // 🔴 Not `mergeEntries(prev, [newEntry])`: there the incoming row wins, which
+  // would overwrite the database row's uuid with the synthetic id and strip the
+  // quote anchor off a line that already had one. Here the row already on
+  // screen is the one to keep.
   const onFinal = useCallback((entry: FinalEntry) => {
     const newEntry: TranscriptEntryRow = finalEntryToRow(entry);
-    setEntries(prev => [...prev, newEntry]);
+    setEntries(prev =>
+      prev.some(e => e.speaker_id === entry.speakerId && e.spoken_at === entry.spokenAt)
+        ? prev
+        : [...prev, newEntry],
+    );
     setInterims(prev => dropInterim(prev, entry.speakerId));
   }, []);
 
