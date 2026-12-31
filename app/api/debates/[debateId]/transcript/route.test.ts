@@ -109,12 +109,64 @@ describe('GET /api/debates/[debateId]/transcript', () => {
     },
   );
 
+  /**
+   * 🔴 `Number.parseInt('1e9', 10)` is 1, and `parseInt('1.5', 10)` is 1. Both
+   * would hand a caller who asked for everything a single row — silently, and
+   * in exactly the shape of the bug #236 exists to fix. Only a plain run of
+   * digits names a row count.
+   */
+  it.each(['?limit=1e9', '?limit=1.5', '?limit=0x10', '?limit=50abc'])(
+    'does not read a row count out of a non-integer limit (%s)',
+    async qs => {
+      await GET(request(qs), params());
+
+      expect(transcriptSql()).not.toMatch(/LIMIT/i);
+      expect(transcriptParams()).toEqual([DEBATE_ID, null]);
+    },
+  );
+
+  /**
+   * Whitespace padding is accepted, and that is not the same leniency. ' 2'
+   * can only mean two, so reading it is a right answer rather than a quiet
+   * wrong one — the failure mode above is that a number *looks* readable and
+   * means something else.
+   */
+  it.each([
+    ['?limit=%202', 2],
+    ['?limit=+5', 5],
+  ])('reads a whitespace-padded limit (%s)', async (qs, expected) => {
+    await GET(request(qs as string), params());
+
+    expect(transcriptParams()).toEqual([DEBATE_ID, null, expected]);
+  });
+
+  it('composes a syntactically whole LIMIT clause', async () => {
+    await GET(request('?limit=10'), params());
+
+    // Not /LIMIT/i: that matches `LIMIT$3`, `LIMITED`, and a LIMIT inside a
+    // comment. No Postgres ever parses this string in the suite, so the shape
+    // of the clause is the only thing standing in for a parse.
+    expect(transcriptSql()).toMatch(/ORDER BY\s+te\.spoken_at ASC\s+LIMIT \$3\s*$/);
+  });
+
   // Review Focus 2
   it('filters on before and still returns every matching row', async () => {
     await GET(request('?before=2026-12-29T17:13:00.000Z'), params());
 
     expect(transcriptSql()).not.toMatch(/LIMIT/i);
     expect(transcriptParams()).toEqual([DEBATE_ID, '2026-12-29T17:13:00.000Z']);
+  });
+
+  /**
+   * `searchParams.get` returns '' for `?before=`, not null, and '' reaches
+   * `$2::timestamptz` as a value Postgres refuses — a 500 on an anonymous
+   * route for an empty query parameter. An unusable cursor means the same
+   * thing an unusable limit does: the caller named no bound.
+   */
+  it('treats an empty before as no cursor at all', async () => {
+    await GET(request('?before='), params());
+
+    expect(transcriptParams()).toEqual([DEBATE_ID, null]);
   });
 
   it('keeps the before predicate when a limit is given too', async () => {

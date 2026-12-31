@@ -415,4 +415,50 @@ describe('TranscriptPanel snapshot load', () => {
 
     expect(container.textContent?.match(/Said once\./g) ?? []).toHaveLength(1);
   });
+
+  /**
+   * 🔴 The other half of the same race, and the half that actually bites on
+   * the observer page. The worker INSERTs before it broadcasts, so a row can
+   * be in the snapshot already; behind a delayed video the broadcast copy is
+   * then held for five to thirty seconds (#151) and released long after the
+   * snapshot merged. An `onFinal` that appends blind renders it twice, under
+   * two different React keys — uuid and synthetic — so React cannot collapse
+   * them.
+   *
+   * Before #236 this was mostly out of reach: the snapshot was the oldest
+   * fifty rows, so in a long sitting the recent rows were never in it.
+   * Serving the whole debate puts them there, which is what makes this ours.
+   */
+  it('shows an utterance once when the snapshot held it and the delay line releases it later', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(9_000);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'te-7')]);
+
+    expect(container.textContent).toContain('Said once.');
+
+    advance(9_500);
+
+    expect(container.textContent?.match(/Said once\./g) ?? []).toHaveLength(1);
+  });
+
+  /**
+   * The database row must survive that collapse, not the broadcast copy: its
+   * id is the uuid `buildTranscriptRenderItems` puts into a quoted note's
+   * `source_transcript_entry_id`. Keeping the synthetic id would strip the
+   * quote anchor off a line that already had one.
+   */
+  it('keeps the database row, not the broadcast copy, when both exist', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(9_000);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'cdd3f0f4-0e04-4a6e-9a0e-3a1d6c5a7b21')]);
+    advance(9_500);
+
+    expect(container.innerHTML).toContain('cdd3f0f4-0e04-4a6e-9a0e-3a1d6c5a7b21');
+  });
 });

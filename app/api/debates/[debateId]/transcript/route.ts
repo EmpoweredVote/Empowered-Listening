@@ -20,24 +20,44 @@ import { getPool } from '@/lib/db/pool';
  * default would have moved the cliff eleven rows, since `MAX_LIMIT` is 200 and
  * a full Lincoln-Douglas sitting already makes 189.
  *
- * An uncapped query is correct here for three reasons, and a reader who finds
- * one is owed them:
+ * An uncapped query is correct here, and a reader who finds one is owed the
+ * reasons:
  *
- *   1. it is filtered by `debate_id`, so it is bounded by the format — 1920
- *      speaking seconds plus banked and bonus time, a few hundred rows;
- *   2. the two sibling readers of this table have always done exactly this —
+ *   1. 🔑 **An anonymous caller could already fetch essentially all of it** by
+ *      sending `?limit=200`, since `MAX_LIMIT` is 200 and the largest sitting
+ *      to date made 189 rows. What this adds is rows 201+ of a debate that
+ *      runs long — not a new capability. This is the reason that actually
+ *      makes the change safe, and it is listed first for that reason;
+ *   2. it is filtered by `debate_id`, and served by the `(debate_id,
+ *      spoken_at)` index without a sort;
+ *   3. it is not an aggregate, which is what the shared instance's Disk IO
+ *      budget cares about (ev-cto decision 0038);
+ *   4. the two sibling readers of this table have always done exactly this —
  *      `app/api/moderator/debates/[debateId]/transcript/route.ts` and the PDF
  *      export in `app/api/debates/[debateId]/notes/export/route.ts` both select
- *      from `listening.transcript_entries` with no `LIMIT` at all;
- *   3. it is not an aggregate, which is what the shared instance's Disk IO
- *      budget actually cares about (ev-cto decision 0038).
+ *      from `listening.transcript_entries` with no `LIMIT` at all. ⚠ But both
+ *      sit behind auth, and this route does not: it is the first
+ *      *unauthenticated* uncapped reader of the table. The precedent is about
+ *      the query, not about who may run it, so it is the weakest of the four.
+ *
+ * ⚠ "Bounded by the Lincoln-Douglas format" is NOT one of those reasons, though
+ * it reads like the obvious one. A debate that nobody ends runs until a watcher
+ * ends it — the idle clock allows roughly twelve minutes of quiet, and an
+ * egress once ran 6h18m — so the real bound is looser than 1920 speaking
+ * seconds. Still a few thousand rows at worst, which is fine; it is just not
+ * the format that enforces it.
  *
  * ⚠ An unusable `limit` (`0`, negative, or not a number) falls back to the whole
  * debate rather than to one row. The old `parseInt(...) || DEFAULT_LIMIT` put
  * all three on 50, so nothing depends on the previous answer.
  *
- * The debate existence gate uses the service-role pool (bypasses RLS), so we
- * guard explicitly in the WHERE clause (same pattern as observer-snapshot).
+ * The debate existence gate uses the service-role pool (bypasses RLS), so the
+ * guard lives in the WHERE clause rather than in a policy.
+ *
+ * ⚠ That reasoning is shared with `observer-snapshot`, but the gate is not the
+ * same one and this comment used to say it was: `observer-snapshot` also
+ * requires `status IN ('live','completed')`, while this route deliberately
+ * serves a transcript whatever the debate's status, as a public civic record.
  */
 
 export interface TranscriptEntryRow {
@@ -67,6 +87,11 @@ const MAX_LIMIT = 200;
  */
 function parseLimit(raw: string | null): number | null {
   if (raw === null) return null;
+  // 🔴 A plain run of digits, tested before parsing. `Number.parseInt` reads
+  // '1e9' as 1 and '1.5' as 1, so a caller asking for a billion rows would be
+  // handed exactly one — silently, in the shape of the bug this route is
+  // being fixed for.
+  if (!/^\s*\d+\s*$/.test(raw)) return null;
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < 1) return null;
   return Math.min(MAX_LIMIT, parsed);
@@ -81,7 +106,11 @@ export async function GET(
 
   // Parse query params
   const url = req.nextUrl;
-  const beforeParam = url.searchParams.get('before') ?? null;
+  // `|| null`, not `?? null`: `?before=` yields '', which is not null and which
+  // Postgres refuses on the `$2::timestamptz` cast — a 500 on an anonymous
+  // route for an empty query parameter. An unusable cursor names no bound, the
+  // same answer `parseLimit` gives an unusable limit.
+  const beforeParam = url.searchParams.get('before') || null;
   const limit = parseLimit(url.searchParams.get('limit'));
 
   // Gate: verify debate exists (any status — transcript is a public record regardless of status)

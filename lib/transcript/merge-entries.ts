@@ -39,11 +39,30 @@ export function mergeEntries(
   existing: TranscriptEntryRow[],
   incoming: TranscriptEntryRow[],
 ): TranscriptEntryRow[] {
-  const byKey = new Map<string, TranscriptEntryRow>();
-  for (const entry of existing) byKey.set(utteranceKey(entry), entry);
-  for (const entry of incoming) byKey.set(utteranceKey(entry), entry);
+  // 🔴 Every `incoming` row is kept, and the utterance key only decides which
+  // `existing` rows it displaces. Keying the snapshot side as well would drop
+  // one of two database rows that share the key — and nothing forbids that
+  // pair. There is no unique constraint on `(speaker_id, spoken_at)`, and
+  // `spoken_at` is the websocket handler's own `receivedAt` at millisecond
+  // resolution, so a socket delivering a backlog in one event-loop turn can
+  // stamp two utterances from one speaker identically. Losing one would put a
+  // line in the database, the moderator review page and the exported PDF but
+  // not the panel, with nothing on screen to say so — worse than the
+  // duplicate this key exists to prevent.
+  const displaced = new Set(incoming.map(utteranceKey));
+  const kept = existing.filter(entry => !displaced.has(utteranceKey(entry)));
 
-  return [...byKey.values()].sort(
-    (a, b) => Date.parse(a.spoken_at) - Date.parse(b.spoken_at),
-  );
+  return [...incoming, ...kept].sort(byTime);
+}
+
+/**
+ * ⚠ `Date.parse` of an unusable timestamp is NaN, and a comparator that
+ * returns NaN does not misplace one row — it makes the order of the whole
+ * array implementation-defined. Sorting such a row to the front is a visible,
+ * bounded wrong answer; scrambling the transcript is not.
+ */
+function byTime(a: TranscriptEntryRow, b: TranscriptEntryRow): number {
+  const left = Date.parse(a.spoken_at);
+  const right = Date.parse(b.spoken_at);
+  return (Number.isNaN(left) ? 0 : left) - (Number.isNaN(right) ? 0 : right);
 }

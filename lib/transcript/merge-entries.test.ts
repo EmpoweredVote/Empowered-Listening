@@ -95,6 +95,57 @@ describe('mergeEntries', () => {
     expect(mergeEntries(live, [])).toEqual(live);
   });
 
+  /**
+   * 🔴 Nothing stops two database rows sharing the key. There is no unique
+   * constraint on `(speaker_id, spoken_at)`, and `spoken_at` is the websocket
+   * handler's own `receivedAt` at millisecond resolution — a socket that
+   * delivers a backlog in one event-loop turn can stamp two utterances from
+   * one speaker identically.
+   *
+   * Dropping one would be worse than the duplicate this key exists to
+   * prevent: the line would be in the database, in the moderator review page
+   * and in the exported PDF, and missing only from the panel, with nothing on
+   * screen to say so. A uuid never collides, so the snapshot side keys on it.
+   */
+  it('keeps both database rows when two share the utterance key', () => {
+    const spokenAt = '2026-12-29T17:13:00.000Z';
+
+    const merged = mergeEntries(
+      [],
+      [dbRow('te-1', spokenAt, 'First half.'), dbRow('te-2', spokenAt, 'Second half.')],
+    );
+
+    expect(merged.map(e => e.id)).toEqual(['te-1', 'te-2']);
+  });
+
+  it('still drops the broadcast copy when the snapshot has two rows at that key', () => {
+    const spokenAt = '2026-12-29T17:13:00.000Z';
+
+    const merged = mergeEntries(
+      [liveRow(spokenAt, 'First half.')],
+      [dbRow('te-1', spokenAt, 'First half.'), dbRow('te-2', spokenAt, 'Second half.')],
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged.every(e => e.id.startsWith('te-'))).toBe(true);
+  });
+
+  /**
+   * A comparator that returns NaN does not misplace one row — it makes the
+   * sort order of the whole array implementation-defined.
+   */
+  it('does not scramble the order when a row has an unparseable time', () => {
+    const broken = dbRow('te-bad', 'not a timestamp', 'Broken.');
+    const early = dbRow('te-1', '2026-12-29T17:00:00.000Z', 'First.');
+    const late = dbRow('te-2', '2026-12-29T17:20:00.000Z', 'Last.');
+
+    const merged = mergeEntries([], [late, broken, early]);
+
+    expect(merged).toHaveLength(3);
+    const texts = merged.map(e => e.text);
+    expect(texts.indexOf('First.')).toBeLessThan(texts.indexOf('Last.'));
+  });
+
   it('does not mutate either input', () => {
     const existing = [liveRow('2026-12-29T17:20:00.000Z', 'Last.')];
     const incoming = [dbRow('te-1', '2026-12-29T17:00:00.000Z', 'First.')];
