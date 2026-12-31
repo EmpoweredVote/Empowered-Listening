@@ -18,6 +18,7 @@ import { useUserRole } from '@/hooks/useUserRole';
 import { useDebateStore } from '@/store/debateStore';
 import { authFetch } from '@/lib/auth/client-session';
 import { advanceSlot } from '@/lib/debate/advance-slot';
+import { floorRoleNow } from '@/lib/debate/floor-role';
 
 import { resolveParticipantRole } from '@/lib/debate/user-role';
 import { redundantChairSeatIds } from '@/lib/debate/seat-presentation';
@@ -42,9 +43,6 @@ interface DebateRoomProps {
   speakerId: string;
   topic: string | null;
 }
-
-/** segment_type → who holds the floor, read from the canonical table. */
-const SEGMENT_FLOOR = new Map(LD_SEGMENTS.map(s => [s.segmentType, s.activeSpeakerRole]));
 
 /** segment_type → display name, for the transcript's segment dividers. */
 const SEGMENT_DISPLAY_NAME = Object.fromEntries(
@@ -103,7 +101,7 @@ function InnerRoom({
   const betweenSegments = useDebateStore(s => s.debate?.between_segments ?? 'moderator');
   const storeSpeakers = useDebateStore(s => s.speakers);
   const storeSegments = useDebateStore(s => s.segments);
-  const activeSegment = useDebateStore(s => s.getActiveSegment());
+
 
   // The seat is the one the join link claimed, not "a seat this account holds":
   // one account can hold two seats in a debate, and the floor belongs to a seat.
@@ -142,16 +140,17 @@ function InnerRoom({
 
 
 
-  // Only a running segment has a floor. Prep (`paused`) hands it to nobody:
-  // the speaker is building their case, not delivering it, so no tile is
-  // featured and the stage does not widen.
-  const floorRole =
-    activeSegment?.status === 'active'
-      ? SEGMENT_FLOOR.get(activeSegment.segment_type) ?? null
-      : null;
-  // 'both' is cross-examination, which is answering rather than speaking, so it
-  // deliberately does not widen the stage. An exact match is the whole rule.
-  const wide = floorRole !== null && floorRole === viewerRole;
+  // The floor now, or the most recent one — resolved here and handed to
+  // `stageLayout` as a single value, which keeps that module pure and keyed on
+  // one input, the shape `advanceSlot` is fed.
+  //
+  // 🔴 **Not the active segment's floor.** That is null through every pause,
+  // every gap and all of prep, and since #216 the stage features someone
+  // during your own speech, so a null would flatten it the moment a clock
+  // stopped — resizing every tile exactly when the moderator is reaching for
+  // the per-seat microphone control, which is offered only while paused. See
+  // `lib/debate/floor-role.ts`.
+  const floorRole = floorRoleNow(Object.values(storeSegments));
 
   // A chair who debates holds two seats and joins on the speaking one, so the
   // moderator seat's identity is never claimed: it showed as a permanent
@@ -296,7 +295,7 @@ function InnerRoom({
               seats={stageSeats}
               mySeatId={mySeat?.id ?? null}
               floorRole={floorRole}
-              wide={wide}
+              live={debateStatus === 'live'}
               // Only the moderator is handed one, and the tile offers it only
               // while a segment is paused. The route checks all of it again in
               // SQL — this pool bypasses RLS, so a gate that lives in a

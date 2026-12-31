@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: #020617; color: #f1f5f9; font: 12px sans-serif; }
+
+  /* CockpitShell: flex column inside a 4px frame */
+  .shell { display: flex; flex-direction: column; height: 100%; border: 4px solid #1e293b; }
+  .header { height: 169px; flex-shrink: 0; background: #0f172a; }
+  .footer { height: 49px; flex-shrink: 0; background: #0f172a; }
+
+  /* the three columns */
+  .cols { display: grid; min-height: 0; flex: 1; }
+  .shell.folded .cols { grid-template-columns: minmax(20rem,1fr) 2.75rem 2.75rem; }
+  .shell.open   .cols { grid-template-columns: minmax(20rem,1fr) minmax(18rem,26rem) minmax(16rem,24rem); }
+  .panel { border-left: 0; background: #0f172a; min-width: 0; }
+
+  /* the stage zone: the focusable scroller */
+  .stage { min-width: 0; overflow-y: auto; overflow-x: hidden; background: #000; }
+
+  /* DebateRoom's wrapper: grid h-full min-h-0 gap-2 p-2 */
+  .stagewrap { display: grid; height: 100%; min-height: 0; gap: 8px; padding: 8px;
+               grid-template-rows: minmax(0,1fr); }
+
+  /* ---- CockpitStage root: THE SIZE CONTAINER ---- */
+  .cstage { container-type: size; display: grid; height: 100%; min-height: 0;
+            grid-template-rows: minmax(0,1fr); }
+
+  /* narrow (default): small tiles in a ROW under the featured one */
+  .outer { display: grid; min-height: 0; gap: 8px;
+           grid-template-rows: minmax(0,2fr) minmax(0,1fr);
+           grid-template-columns: minmax(0,1fr); }
+  .inner { display: grid; min-height: 0; gap: 8px;
+           grid-auto-flow: column; grid-auto-columns: minmax(0,1fr);
+           grid-auto-rows: minmax(0,1fr); }
+
+  /* wide: small tiles in a COLUMN beside the featured one */
+  @container (min-aspect-ratio: 16/9) {
+    .outer { grid-template-columns: minmax(0,2fr) minmax(0,1fr);
+             grid-template-rows: minmax(0,1fr); }
+    .inner { grid-auto-flow: row; grid-auto-rows: minmax(0,1fr);
+             grid-auto-columns: minmax(0,1fr); }
+  }
+
+  /* the cell: a centring context, so m-auto works on BOTH axes */
+  .cell { min-height: 0; min-width: 0; display: grid; }
+  /* candidate B: justify-self stays `stretch`, so width:auto still fills and the
+     max-height transferred through the ratio can shrink it; align-self does the
+     vertical centring that today's block cell cannot. */
+  .tile { align-self: center; aspect-ratio: 16/9; max-height: 100%; max-width: 100%;
+          overflow: hidden; border-radius: 8px; background: #334155; }
+  .featured .tile { background: #0369a1; }
+</style>
+</head>
+<body>
+  <div class="shell folded" id="shell">
+    <div class="header"></div>
+    <div class="cols">
+      <section class="stage" id="stage">
+        <div class="stagewrap">
+          <div class="cstage" id="cstage">
+            <div class="outer" id="outer">
+              <div class="cell featured" id="featuredcell"><div class="tile" id="featured"></div></div>
+              <div class="inner" id="inner">
+                <div class="cell"><div class="tile" id="small1"></div></div>
+                <div class="cell"><div class="tile" id="small2"></div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div class="panel"></div>
+      <div class="panel"></div>
+    </div>
+    <div class="footer"></div>
+  </div>
+</body>
+</html>
