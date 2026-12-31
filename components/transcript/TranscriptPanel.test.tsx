@@ -353,3 +353,112 @@ describe('TranscriptPanel quote popup', () => {
     expect(mountAs('moderator', 'affirmative', null)).toBeNull();
   });
 });
+
+/**
+ * #236. The snapshot used to replace state rather than merge into it, so a
+ * line committed between mount and the response arriving was dropped. These
+ * cases hold the response open deliberately, because that window is what the
+ * bug lives in — and it is wider now that the response is the whole debate
+ * rather than its oldest fifty rows.
+ */
+describe('TranscriptPanel snapshot load', () => {
+  /** Replace the stubbed fetch with one the test resolves by hand. */
+  function deferSnapshot() {
+    let release!: (entries: unknown[]) => void;
+    const settled = new Promise<unknown[]>(resolve => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ entries: await settled }) })),
+    );
+    return async (entries: unknown[]) => {
+      release(entries);
+      // Two microtask turns: one for `r.json()`, one for the `.then` that sets state.
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+  }
+
+  function dbRow(spokenAt: string, text: string, id = `te-${text}`) {
+    return {
+      id,
+      speaker_id: SPEAKER,
+      spoken_at: spokenAt,
+      ended_at: null,
+      debate_time_mmss: '00:04',
+      text,
+      confidence_score: 0.9,
+    };
+  }
+
+  it('keeps a line that arrived while the snapshot was loading', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(null);
+
+    sendFinal('Said while the snapshot was in flight.');
+    await resolveSnapshot([dbRow('2026-12-16T18:59:00.000Z', 'From the database.')]);
+
+    expect(container.textContent).toContain('From the database.');
+    expect(container.textContent).toContain('Said while the snapshot was in flight.');
+  });
+
+  it('shows an utterance once when it is in the snapshot and the broadcast', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(null);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'te-7')]);
+
+    expect(container.textContent?.match(/Said once\./g) ?? []).toHaveLength(1);
+  });
+
+  /**
+   * 🔴 The other half of the same race, and the half that actually bites on
+   * the observer page. The worker INSERTs before it broadcasts, so a row can
+   * be in the snapshot already; behind a delayed video the broadcast copy is
+   * then held for five to thirty seconds (#151) and released long after the
+   * snapshot merged. An `onFinal` that appends blind renders it twice, under
+   * two different React keys — uuid and synthetic — so React cannot collapse
+   * them.
+   *
+   * Before #236 this was mostly out of reach: the snapshot was the oldest
+   * fifty rows, so in a long sitting the recent rows were never in it.
+   * Serving the whole debate puts them there, which is what makes this ours.
+   */
+  it('shows an utterance once when the snapshot held it and the delay line releases it later', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(9_000);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'te-7')]);
+
+    expect(container.textContent).toContain('Said once.');
+
+    advance(9_500);
+
+    expect(container.textContent?.match(/Said once\./g) ?? []).toHaveLength(1);
+  });
+
+  /**
+   * The database row must survive that collapse, not the broadcast copy: its
+   * id is the uuid `buildTranscriptRenderItems` puts into a quoted note's
+   * `source_transcript_entry_id`. Keeping the synthetic id would strip the
+   * quote anchor off a line that already had one.
+   */
+  it('keeps the database row, not the broadcast copy, when both exist', async () => {
+    const resolveSnapshot = deferSnapshot();
+    mount(9_000);
+
+    const spokenAt = new Date(NOW).toISOString();
+    sendFinal('Said once.', spokenAt);
+    await resolveSnapshot([dbRow(spokenAt, 'Said once.', 'cdd3f0f4-0e04-4a6e-9a0e-3a1d6c5a7b21')]);
+    advance(9_500);
+
+    expect(container.innerHTML).toContain('cdd3f0f4-0e04-4a6e-9a0e-3a1d6c5a7b21');
+  });
+});
