@@ -1,5 +1,5 @@
 import { AdvanceSlot, type AdvanceSlotProps } from './AdvanceSlot';
-import { BonusPools, type FloorBar } from './BonusPools';
+import { BonusPools, type FloorBar, type PrepLive } from './BonusPools';
 import { SegmentRail } from './SegmentRail';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 import type { PrepPool } from '@/lib/debate/prep-charge';
@@ -97,6 +97,16 @@ export interface CockpitHeaderProps {
   /** Whose prep it is, by display name. Null if the seat cannot be found. */
   prepOwner: string | null;
   /**
+   * The same prep, as the two pool readings need it: both pools live, and
+   * which one is being spent. Null when no prep is running.
+   *
+   * 🔴 It is the same countdown `prepMs` shows, derived from the same
+   * `prepStanding` in `CockpitShell` -- not worked out again here. The big
+   * clock and the debater's own box now show one number in two places, and
+   * they have to agree to the second.
+   */
+  prepLive: PrepLive | null;
+  /**
    * The moderator pressed Pause.
    *
    * 🔴 A pause is unbounded and charges nobody, so nothing but the page stops
@@ -129,6 +139,7 @@ export function CockpitHeader({
   prepMs,
   prepSpending,
   prepOwner,
+  prepLive,
   paused,
   timerState,
   advance,
@@ -211,7 +222,7 @@ export function CockpitHeader({
           through the bonus pool, and one source for it is what stops the line
           and the rail's own clock disagreeing a few inches apart (#215). */}
       <div className="mt-2">
-        <BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floorBar(railItems)} />
+        <BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floorBar(railItems)} prep={prepLive} />
       </div>
     </header>
   );

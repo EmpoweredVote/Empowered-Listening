@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { prepCharge, prepElapsedMs, prepPoolNamed, prepStanding } from './prep-charge';
+import {
+  prepCharge,
+  prepElapsedMs,
+  prepPoolNamed,
+  prepPoolsStanding,
+  prepStanding,
+} from './prep-charge';
 
 /**
  * `prepCharge` is the contract `listening.charge_prep` implements. These cases
@@ -155,6 +161,36 @@ describe('prepPoolNamed', () => {
 });
 
 /** #163. The client's copy of what `charge_prep` measures. */
+/**
+ * Both pools at once, for the cockpit's pool boxes (#241). The invariant that
+ * matters: whichever pool `prepStanding` says is being spent, this agrees with
+ * it to the unit — the big clock and the box show the same number.
+ */
+describe('prepPoolsStanding', () => {
+  it('leaves the bonus pool whole while the prep pool lasts', () => {
+    const s = prepStanding(90, 240, 60);
+    expect(prepPoolsStanding(s, 60)).toEqual({ pool: 150, bonus: 60 });
+  });
+
+  it('empties the prep pool once the bonus has taken over', () => {
+    const s = prepStanding(260, 240, 60);
+    expect(prepPoolsStanding(s, 60)).toEqual({ pool: 0, bonus: 40 });
+  });
+
+  it('agrees with the clock about the pool being spent', () => {
+    for (const elapsed of [0, 1, 239, 240, 241, 299, 300, 400]) {
+      const s = prepStanding(elapsed, 240, 60);
+      const both = prepPoolsStanding(s, 60);
+      expect(s.spending === 'pool' ? both.pool : both.bonus).toBe(s.remaining);
+    }
+  });
+
+  it('floors a negative bonus pool rather than showing it', () => {
+    const s = prepStanding(10, 240, -5);
+    expect(prepPoolsStanding(s, -5).bonus).toBe(0);
+  });
+});
+
 describe('prepElapsedMs', () => {
   const START = '2026-12-02T10:30:00.000Z';
   const startMs = Date.parse(START);

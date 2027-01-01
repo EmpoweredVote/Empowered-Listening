@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import type { PrepLive } from './BonusPools';
 import { CockpitHeader } from './CockpitHeader';
 import { IdleCheckIn } from './IdleCheckIn';
 import { idleCheckInView } from './idle-check-in-view';
@@ -11,7 +12,7 @@ import { overrideScope, resolveCockpitPanels, type PanelOverride } from '@/lib/d
 import { segmentRailItems } from '@/lib/debate/segment-rail';
 import { LD_SEGMENTS } from '@/lib/debate/segments';
 import { pageTimerState, type PrepTimerInput, type SegmentTimerState } from '@/lib/debate/timer-state';
-import { prepElapsedMs, prepPoolNamed, prepStanding } from '@/lib/debate/prep-charge';
+import { prepElapsedMs, prepPoolNamed, prepPoolsStanding, prepStanding } from '@/lib/debate/prep-charge';
 import { useDebateStore } from '@/store/debateStore';
 
 /**
@@ -258,6 +259,20 @@ export function CockpitShell({
     : null;
   const prepMs = standing ? standing.remaining : null;
 
+  // 🔴 The pool boxes' copy of the same countdown, off the same `standing`.
+  // The server debits neither pool until the prep ends, so the stored numbers
+  // sit still for the whole prep and then jump -- which is exactly what the
+  // box used to show while the clock above it counted down (#241).
+  const prepLive: PrepLive | null =
+    standing && prepInput && prepSegment?.prep_speaker_id
+      ? {
+          speakerId: prepSegment.prep_speaker_id,
+          prepSeconds: prepPoolsStanding(standing, prepInput.bonusMs).pool / 1000,
+          bonusSeconds: prepPoolsStanding(standing, prepInput.bonusMs).bonus / 1000,
+          spending: standing.spending,
+        }
+      : null;
+
   // The one rule for how urgent the page is. Red from a prep that has begun
   // spending bonus comes in here, as its own reason — not by widening what a
   // segment reads as, which would paint every prep red.
@@ -357,6 +372,7 @@ export function CockpitShell({
         // the prep has outrun its pool, which is a real thing to say.
         prepSpending={standing && prepInput ? prepPoolNamed(standing, prepInput.bonusMs) : null}
         prepOwner={prepSeat?.display_name ?? null}
+        prepLive={prepLive}
         // Either clock the moderator can stop: a paused speech, or a paused
         // prep between segments (#163).
         paused={segmentStatus === 'paused' || prepSegment?.prep_paused_at != null}

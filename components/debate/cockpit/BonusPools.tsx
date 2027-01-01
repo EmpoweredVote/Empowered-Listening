@@ -42,6 +42,26 @@ const BAR_TONE: Record<BonusPool['role'], string> = {
   negative: 'bg-violet-500',
 };
 
+/**
+ * A prep in progress, as the pool boxes need it (#241).
+ *
+ * 🔴 **Both numbers come from `prepPoolsStanding`, which derives them from
+ * `prepStanding` — the single copy of the pivot rule.** The same countdown is
+ * now on screen twice, in the big clock and in the debater's own box, and the
+ * only way two readings of one number stay equal is by not computing it
+ * twice.
+ */
+export interface PrepLive {
+  /** Whose prep it is. Only that debater's box reads live. */
+  speakerId: string;
+  /** Live seconds left of their prep pool; 0 once the bonus has taken over. */
+  prepSeconds: number;
+  /** Live seconds left of their bonus pool; untouched until the pivot. */
+  bonusSeconds: number;
+  /** Which of the two the prep is spending, so the right one lights up. */
+  spending: 'pool' | 'bonus';
+}
+
 /** `m:ss`, floored and clamped — the format the deleted prep controls used. */
 function formatPool(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -76,19 +96,35 @@ export function BonusPools({
   pools,
   mySpeakerId,
   floor,
+  prep,
 }: {
   pools: BonusPool[];
   mySpeakerId: string | null;
   /** The running segment's line, or null when no segment is running. */
   floor: FloorBar | null;
+  /** A prep in progress, or null. */
+  prep: PrepLive | null;
 }) {
   return (
     <div className="flex gap-3">
       {pools.map(pool => {
-        const seconds = Math.ceil(pool.remainingSeconds);
-        const mm = Math.floor(seconds / 60);
-        const ss = (seconds % 60).toString().padStart(2, '0');
         const spent = pool.remainingSeconds <= 0;
+        // 🔴 This debater's prep, if one is running. While it is, both
+        // readings come from the live standing rather than the stored row:
+        // the server debits neither pool until the prep ends, so the stored
+        // numbers sit still for four minutes while the big clock counts down,
+        // and then jump. The box and the clock now read the same instant.
+        const myPrep = prep && prep.speakerId === pool.speakerId ? prep : null;
+        const prepReading = myPrep ? myPrep.prepSeconds : pool.prepSeconds;
+        const bonusReading = myPrep ? myPrep.bonusSeconds : pool.remainingSeconds;
+        // Lit means "this pool is the one being spent right now" — and the
+        // label lights with the number, because a bright figure under a grey
+        // word is half a signal.
+        const prepLit = myPrep !== null && myPrep.spending === 'pool';
+        const bonusLit = myPrep !== null ? myPrep.spending === 'bonus' : pool.draining && !spent;
+        const seconds = Math.ceil(bonusReading);
+        const bonusMM = Math.floor(seconds / 60);
+        const bonusSS = (seconds % 60).toString().padStart(2, '0');
         // Only the side holding the floor has a line; the other box keeps the
         // reserved row and nothing in it.
         const hasFloor = floor !== null && floor.side === pool.role && floor.barPercent !== null;
@@ -117,15 +153,18 @@ export function BonusPools({
               {/* `shrink-0`, so the name truncates before either number does.
                   Prep first, bonus last: the bonus reading is the one that
                   moves, and it keeps the right-hand edge it has always had. */}
-              <span className="flex shrink-0 items-baseline gap-2">
+              <span className="flex shrink-0 items-baseline gap-3">
                 <span
                   data-prep-remaining
-                  className="font-mono text-[10px] uppercase tracking-wide tabular-nums opacity-70"
+                  className={`font-mono text-sm uppercase tracking-wide tabular-nums ${prepLit ? '' : 'opacity-60'}`}
                 >
-                  Prep {formatPool(pool.prepSeconds)}
+                  Prep {formatPool(prepReading)}
                 </span>
-                <span data-bonus-remaining className="font-mono tabular-nums">
-                  {mm}:{ss}
+                <span
+                  data-bonus-remaining
+                  className={`font-mono text-sm uppercase tracking-wide tabular-nums ${bonusLit ? '' : 'opacity-60'}`}
+                >
+                  Bonus {bonusMM}:{bonusSS}
                 </span>
               </span>
             </div>

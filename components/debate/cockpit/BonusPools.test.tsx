@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { BonusPools, type FloorBar } from './BonusPools';
+import { BonusPools, type FloorBar, type PrepLive } from './BonusPools';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 
 let container: HTMLDivElement | null = null;
@@ -13,13 +13,25 @@ const POOLS: BonusPool[] = [
   { speakerId: 'n', role: 'negative', displayName: 'Andrews', poolSeconds: 22, remainingSeconds: 22, draining: false, prepSeconds: 240 },
 ];
 
-function render(pools: BonusPool[], mySpeakerId: string | null, floor: FloorBar | null = null) {
+function render(
+  pools: BonusPool[],
+  mySpeakerId: string | null,
+  floor: FloorBar | null = null,
+  prep: PrepLive | null = null,
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floor} />));
+  act(() =>
+    root!.render(
+      <BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floor} prep={prep} />,
+    ),
+  );
   return container;
 }
+
+const reading = (el: HTMLElement, role: 'affirmative' | 'negative', which: 'prep' | 'bonus') =>
+  el.querySelector<HTMLElement>(`[data-pool-role="${role}"] [data-${which}-remaining]`)!;
 
 const bar = (el: HTMLElement, role: 'affirmative' | 'negative') =>
   el.querySelector<HTMLElement>(`[data-pool-role="${role}"] [data-pool-bar]`);
@@ -229,5 +241,72 @@ describe('BonusPools — prep remaining', () => {
     const el = render(POOLS, null);
     const prep = el.querySelector('[data-pool-role="negative"] [data-prep-remaining]')!;
     expect(prep.textContent).toMatch(/prep/i);
+  });
+});
+
+/**
+ * The two readings (#241). They were a 10px "Prep 4:00" next to a base-size
+ * bare number, so the bigger one looked like the important one and the bare
+ * one did not say what it was. Now they are the same size, both muted until
+ * a pool is actually being spent, and both labelled.
+ */
+describe('BonusPools — the two readings', () => {
+  const prepRunning: PrepLive = { speakerId: 'a', prepSeconds: 150, bonusSeconds: 38, spending: 'pool' };
+
+  it('sets both readings at the same size', () => {
+    const el = render(POOLS, null);
+    const prep = reading(el, 'negative', 'prep');
+    const bonus = reading(el, 'negative', 'bonus');
+    const size = (n: HTMLElement) => n.className.match(/text-(xs|sm|base|lg|\[\d+px\])/)?.[0];
+    expect(size(prep)).toBeDefined();
+    expect(size(prep)).toBe(size(bonus));
+  });
+
+  it('labels the bonus reading, so a bare number cannot be mistaken for the prep one', () => {
+    const el = render(POOLS, null);
+    expect(reading(el, 'negative', 'bonus').textContent).toMatch(/bonus/i);
+    expect(reading(el, 'negative', 'prep').textContent).toMatch(/prep/i);
+  });
+
+  it('mutes both readings while neither pool is being spent', () => {
+    const el = render(POOLS, null);
+    expect(reading(el, 'negative', 'prep').className).toContain('opacity-60');
+    expect(reading(el, 'negative', 'bonus').className).toContain('opacity-60');
+  });
+
+  /** Label and number together: a bright number under a grey label is half a signal. */
+  it('brightens the whole bonus reading while the segment eats the bonus pool', () => {
+    const el = render(POOLS, null);
+    const bonus = reading(el, 'affirmative', 'bonus');
+    expect(bonus.className).not.toContain('opacity-60');
+    expect(reading(el, 'affirmative', 'prep').className).toContain('opacity-60');
+  });
+
+  /**
+   * 🔴 The reading the big clock is showing. Before this the box held the
+   * stored number through the whole prep and only caught up at the end, so
+   * the two disagreed for four minutes and then jumped.
+   */
+  it('counts the prep reading down live, and brightens it, during that debater’s prep', () => {
+    const el = render(POOLS, null, null, prepRunning);
+    const prep = reading(el, 'affirmative', 'prep');
+    expect(prep.textContent).toContain('2:30');
+    expect(prep.className).not.toContain('opacity-60');
+  });
+
+  it('hands the brightness to the bonus reading once the prep pivots into bonus', () => {
+    const el = render(POOLS, null, null, { speakerId: 'a', prepSeconds: 0, bonusSeconds: 25, spending: 'bonus' });
+    expect(reading(el, 'affirmative', 'prep').textContent).toContain('0:00');
+    expect(reading(el, 'affirmative', 'prep').className).toContain('opacity-60');
+    const bonus = reading(el, 'affirmative', 'bonus');
+    expect(bonus.textContent).toContain('0:25');
+    expect(bonus.className).not.toContain('opacity-60');
+  });
+
+  it('leaves the other debater’s box alone during a prep', () => {
+    const el = render(POOLS, null, null, prepRunning);
+    const prep = reading(el, 'negative', 'prep');
+    expect(prep.textContent).toContain('4:00');
+    expect(prep.className).toContain('opacity-60');
   });
 });
