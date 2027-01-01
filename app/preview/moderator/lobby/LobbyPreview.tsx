@@ -77,6 +77,7 @@ export function LobbyPreview(props: {
         scheduledStart={props.scheduledStart}
         speakers={speakers}
         moderatorUrl={null}
+        observerUrl="https://listening.empowered.vote/debates/preview"
         routes={PREVIEW_MODERATOR_ROUTES}
         summaryHref="/preview/viewer"
         onRetryInvite={(side, email) => setInvites((cur) => ({ ...cur, [side]: { kind: 'sending', email } }))}
