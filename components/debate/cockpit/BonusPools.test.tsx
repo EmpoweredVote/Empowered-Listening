@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { BonusPools } from './BonusPools';
+import { BonusPools, type FloorBar } from './BonusPools';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 
 let container: HTMLDivElement | null = null;
@@ -13,13 +13,16 @@ const POOLS: BonusPool[] = [
   { speakerId: 'n', role: 'negative', displayName: 'Andrews', poolSeconds: 22, remainingSeconds: 22, draining: false, prepSeconds: 240 },
 ];
 
-function render(pools: BonusPool[], mySpeakerId: string | null) {
+function render(pools: BonusPool[], mySpeakerId: string | null, floor: FloorBar | null = null) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => root!.render(<BonusPools pools={pools} mySpeakerId={mySpeakerId} />));
+  act(() => root!.render(<BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floor} />));
   return container;
 }
+
+const bar = (el: HTMLElement, role: 'affirmative' | 'negative') =>
+  el.querySelector<HTMLElement>(`[data-pool-role="${role}"] [data-pool-bar]`);
 
 afterEach(() => {
   if (root) act(() => root!.unmount());
@@ -72,12 +75,19 @@ describe('BonusPools', () => {
     expect(box.className).not.toContain('bg-red-800');
   });
 
-  /** After end_segment charges, a pool can be stored as 0 — the fraction guard. */
-  it('renders a pool stored as zero seconds as 0:00 with an empty bar', () => {
+  /**
+   * After end_segment charges, a pool can be stored as 0.
+   *
+   * This used to also assert an empty bar, guarding a `poolSeconds > 0`
+   * divide-by-zero in the fraction behind it. That fraction is gone with
+   * #240: the line no longer measures the bonus pool at all, it measures the
+   * running segment, and it comes in already computed as `barPercent`. So
+   * there is no division here any more to guard — only the reading.
+   */
+  it('renders a pool stored as zero seconds as 0:00', () => {
     const empty = [{ ...POOLS[0], poolSeconds: 0, remainingSeconds: 0, draining: false }, POOLS[1]];
     const box = render(empty, null).querySelector('[data-pool-role="affirmative"]') as HTMLElement;
     expect(box.textContent).toContain('0:00');
-    expect(box.querySelector<HTMLElement>('[style]')?.style.width).toBe('0%');
   });
 
   it('falls back to the role when a seat has no name', () => {
@@ -89,6 +99,80 @@ describe('BonusPools', () => {
     const el = render(POOLS, null);
     expect(el.querySelector('[data-pool-role="affirmative"]')?.textContent).toContain('using bonus time');
     expect(el.querySelector('[data-pool-role="negative"]')?.textContent).not.toContain('using bonus time');
+  });
+});
+
+/**
+ * The two lines (#240). Before this there were nine: one under each of the
+ * seven rail boxes and one in each pool box, all of them filling a grey
+ * track. Now there are two, one per debater, and only the one whose side
+ * holds the floor has anything in it — so the moving line *is* the answer to
+ * "whose turn is it".
+ */
+describe('BonusPools — the floor line', () => {
+  const AFF: FloorBar = { side: 'affirmative', barPercent: 40, inBonus: false };
+
+  it('gives the line to the side holding the floor, and to no other', () => {
+    const el = render(POOLS, null, AFF);
+    expect(bar(el, 'affirmative')).not.toBeNull();
+    expect(bar(el, 'negative')).toBeNull();
+  });
+
+  it('follows the floor when it moves to the other side', () => {
+    const el = render(POOLS, null, { side: 'negative', barPercent: 10, inBonus: false });
+    expect(bar(el, 'affirmative')).toBeNull();
+    expect(bar(el, 'negative')).not.toBeNull();
+  });
+
+  it('paints the line in that side’s own colour', () => {
+    expect(bar(render(POOLS, null, AFF), 'affirmative')!.className).toContain('bg-blue-500');
+    const neg = render(POOLS, null, { side: 'negative', barPercent: 10, inBonus: false });
+    expect(bar(neg, 'negative')!.className).toContain('bg-violet-500');
+  });
+
+  /**
+   * 🔴 The whole point of the change: grow from nothing, left to right. A grey
+   * track behind it reads as a second line that is always full, which is what
+   * made nine lines feel like nine lines.
+   */
+  it('has no track behind it — the line grows from nothing', () => {
+    const el = render(POOLS, null, AFF);
+    const row = el.querySelector<HTMLElement>('[data-pool-role="affirmative"] [data-pool-track]')!;
+    expect(row.className).not.toContain('bg-white/20');
+    expect(bar(el, 'affirmative')!.style.width).toBe('40%');
+  });
+
+  /**
+   * Carried over from the rail it replaces: the bar stops reading as the
+   * side's colour at the moment the box stops being that colour. The box is
+   * already red here (`draining`), so a blue line on it would be the one part
+   * of the pivot that had not happened.
+   */
+  it('turns the line white in bonus time', () => {
+    const el = render(POOLS, null, { side: 'affirmative', barPercent: 80, inBonus: true });
+    const b = bar(el, 'affirmative')!;
+    expect(b.className).toContain('bg-white');
+    expect(b.className).not.toContain('bg-blue-500');
+  });
+
+  /**
+   * 🔴 The row is reserved whether or not anything is in it. This is fixed
+   * chrome above the stage: a line that appears at kickoff would shove the
+   * rail, both clocks and the whole stage down mid-debate, and jsdom cannot
+   * see that — so it is pinned here instead.
+   */
+  it('reserves the line row when nobody holds the floor', () => {
+    const el = render(POOLS, null, null);
+    for (const role of ['affirmative', 'negative'] as const) {
+      expect(el.querySelector(`[data-pool-role="${role}"] [data-pool-track]`)).not.toBeNull();
+      expect(bar(el, role)).toBeNull();
+    }
+  });
+
+  it('draws nothing while a segment has no bar to draw', () => {
+    const el = render(POOLS, null, { side: 'affirmative', barPercent: null, inBonus: false });
+    expect(bar(el, 'affirmative')).toBeNull();
+    expect(el.querySelector('[data-pool-role="affirmative"] [data-pool-track]')).not.toBeNull();
   });
 });
 
