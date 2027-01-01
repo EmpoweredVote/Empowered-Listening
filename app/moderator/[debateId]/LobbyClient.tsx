@@ -142,7 +142,9 @@ export function LobbyClient({ debateId }: { debateId: string }) {
             ? `${origin}/join/moderator/${debateId}?s=${moderator.id}`
             : null
       }
-
+      // The same page `summaryHref` points at, made absolute so it survives
+      // being pasted somewhere else. Anonymous by design — no seat in it.
+      observerUrl={`${origin}/debates/${debateId}`}
       routes={MODERATOR_ROUTES}
       summaryHref={`/debates/${debateId}`}
     />

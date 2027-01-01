@@ -14,9 +14,16 @@ import { BTN_PRIMARY, BTN_SECONDARY, MOD_CARD } from './ModeratorFrame';
 // preview both render this.
 //
 // 🔴 The moderator's own link is never shown as a link to copy here, only as
-// the "Start debate" button. Opening the moderator page with a speaker's link
-// is the likeliest mix-up there is (app/join/moderator/[debateId]/page.tsx),
+// the "Enter Debate Room" button. Opening the moderator page with a speaker's
+// link is the likeliest mix-up there is (app/join/moderator/[debateId]/page.tsx),
 // and a speaker link sent to the wrong person gives that seat away for good.
+//
+// 🔴 **Exactly one link on this screen is safe to hand out freely: the observer
+// link.** `/debates/[debateId]` is anonymous by design and carries no seat, so
+// it is the only one with its own copy button and no warning attached. Every
+// other URL here is a capability. Keep that asymmetry obvious — a future
+// "share" control that learned to copy a speaker link would give a seat away
+// with the same gesture.
 
 export type { InviteState } from '@/lib/moderator/types';
 import type { InviteState } from '@/lib/moderator/types';
@@ -39,6 +46,13 @@ interface Props {
   speakers: LobbySpeaker[];
   /** The moderator's own seat link: the debate room. */
   moderatorUrl: string | null;
+  /**
+   * The public observer page, `/debates/[debateId]` — the one URL here that is
+   * not a capability, so the one with a share button. Null when the caller has
+   * no absolute URL to offer; the button is then not rendered at all rather
+   * than copying something relative that would not survive being pasted.
+   */
+  observerUrl?: string | null;
   routes: ModeratorRoutes;
   /** Where "View summary" goes for a finished debate. */
   summaryHref: string;
@@ -63,7 +77,7 @@ export function StatusPill({ status }: { status: DisplayStatus }) {
   );
 }
 
-export function LobbyView({ topic, status, scheduledStart, speakers, moderatorUrl, routes, summaryHref, onRetryInvite }: Props) {
+export function LobbyView({ topic, status, scheduledStart, speakers, moderatorUrl, observerUrl, routes, summaryHref, onRetryInvite }: Props) {
   const now = useNow();
   const zone = useLocalZone();
   const shown = displayStatus(status, scheduledStart, now);
@@ -122,22 +136,36 @@ export function LobbyView({ topic, status, scheduledStart, speakers, moderatorUr
                   : 'Opening the room starts nothing. The clock runs only when you press Start inside.'}
           </p>
         </div>
-        {finished ? (
-          <a href={summaryHref} className={`${BTN_SECONDARY} shrink-0`}>
-            View summary
-          </a>
-        ) : moderatorUrl ? (
-          <a href={moderatorUrl} className={`${BTN_PRIMARY} shrink-0 px-7 py-3 text-base`}>
-            {status === 'live' ? 'Return to debate' : 'Start debate'}
-          </a>
-        ) : (
-          <span
-            title="The debate room is the next screen to design"
-            className={`${BTN_PRIMARY} shrink-0 cursor-not-allowed px-7 py-3 text-base opacity-50`}
-          >
-            {status === 'live' ? 'Return to debate' : 'Start debate'}
-          </span>
-        )}
+        {/* Share first, then the way in: the observer link is the thing a
+            moderator wants *before* they walk into the room, and once they are
+            inside this screen is behind them. */}
+        <div className="flex shrink-0 flex-wrap items-center gap-3">
+          {observerUrl && status !== 'cancelled' && (
+            <CopyLink
+              url={observerUrl}
+              kind="observer"
+              ariaLabel="Copy the link for observers"
+              label="Copy observer link"
+              copiedLabel="Observer link copied"
+            />
+          )}
+          {finished ? (
+            <a href={summaryHref} className={BTN_SECONDARY}>
+              View summary
+            </a>
+          ) : moderatorUrl ? (
+            <a href={moderatorUrl} className={`${BTN_PRIMARY} px-7 py-3 text-base`}>
+              {status === 'live' ? 'Return to debate' : 'Enter Debate Room'}
+            </a>
+          ) : (
+            <span
+              title="The debate room is the next screen to design"
+              className={`${BTN_PRIMARY} cursor-not-allowed px-7 py-3 text-base opacity-50`}
+            >
+              {status === 'live' ? 'Return to debate' : 'Enter Debate Room'}
+            </span>
+          )}
+        </div>
       </section>
 
       <section>
@@ -273,7 +301,23 @@ function InviteLine({ speaker: s, onRetryInvite }: { speaker: LobbySpeaker; onRe
 }
 
 /** "Copy private link"; the confirmation stays, so a moderator can see what they have sent. */
-function CopyLink({ url, name }: { url: string; name: string }) {
+function CopyLink({
+  url,
+  name,
+  kind = 'speaker',
+  ariaLabel,
+  label = 'Copy private link',
+  copiedLabel = 'Link copied',
+}: {
+  url: string;
+  /** Only the speaker variant has one; it names the seat in the aria-label. */
+  name?: string;
+  /** `data-copy`, so a test can tell a seat link from the public one. */
+  kind?: 'speaker' | 'observer';
+  ariaLabel?: string;
+  label?: string;
+  copiedLabel?: string;
+}) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -292,7 +336,8 @@ function CopyLink({ url, name }: { url: string; name: string }) {
       <button
         type="button"
         onClick={copy}
-        aria-label={`Copy ${name}'s private link`}
+        data-copy={kind}
+        aria-label={ariaLabel ?? `Copy ${name}'s private link`}
         className={`${BTN_SECONDARY} ${copied ? 'border-brand text-brand dark:border-brand-light dark:text-brand-light' : ''}`}
       >
         <svg aria-hidden viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2}>
@@ -302,7 +347,7 @@ function CopyLink({ url, name }: { url: string; name: string }) {
             <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
           )}
         </svg>
-        {copied ? 'Link copied' : 'Copy private link'}
+        {copied ? copiedLabel : label}
       </button>
       {failed && (
         <div className="mt-2">

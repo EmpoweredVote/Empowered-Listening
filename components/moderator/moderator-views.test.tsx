@@ -172,17 +172,51 @@ describe('LobbyView', () => {
       <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers()} moderatorUrl="https://x/join/moderator/d?s=mod" routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
     );
     expect(el.textContent).toContain('Email invites aren');
-    expect(el.querySelectorAll('button[aria-label^="Copy"]').length).toBe(2);
+    expect(el.querySelectorAll('button[data-copy="speaker"]').length).toBe(2);
     expect(el.textContent).toContain('Waiting for Aff and Neg');
   });
 
-  it('never offers the moderator link for copying, only as Start debate', async () => {
+  it('never offers the moderator link for copying, only as the way in', async () => {
+    const el = await render(
+      <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers()} moderatorUrl="https://x/join/moderator/d?s=mod" observerUrl="https://x/debates/d" routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
+    );
+    const start = [...el.querySelectorAll('a')].find((a) => a.textContent === 'Enter Debate Room')!;
+    expect(start.getAttribute('href')).toBe('https://x/join/moderator/d?s=mod');
+    expect(el.textContent).not.toContain('s=mod');
+    // The share button exists now, so say the part that matters: no copy
+    // control anywhere on this screen hands out the moderator's seat.
+    const copiers = [...el.querySelectorAll('button[data-copy]')];
+    expect(copiers.length).toBeGreaterThan(0);
+    for (const b of copiers) expect(b.getAttribute('aria-label')).not.toMatch(/moderator/i);
+  });
+
+  it('calls the way in Enter Debate Room, because opening the room starts nothing', async () => {
     const el = await render(
       <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers()} moderatorUrl="https://x/join/moderator/d?s=mod" routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
     );
-    const start = [...el.querySelectorAll('a')].find((a) => a.textContent === 'Start debate')!;
-    expect(start.getAttribute('href')).toBe('https://x/join/moderator/d?s=mod');
+    const start = [...el.querySelectorAll('a')].find((a) => a.textContent === 'Enter Debate Room');
+    expect(start).toBeTruthy();
+    expect(start!.getAttribute('href')).toBe('https://x/join/moderator/d?s=mod');
+    expect(el.textContent).not.toContain('Start debate');
+  });
+
+  it('offers the observer link to share, and it carries no seat token', async () => {
+    const el = await render(
+      <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers()} moderatorUrl="https://x/join/moderator/d?s=mod" observerUrl="https://x/debates/d" routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
+    );
+    const share = el.querySelector<HTMLButtonElement>('button[data-copy="observer"]');
+    expect(share).toBeTruthy();
+    expect(share!.getAttribute('aria-label')).toMatch(/observ/i);
+    // The whole point of the observer link: it is the anonymous page, never a seat.
     expect(el.textContent).not.toContain('s=mod');
+    expect(el.textContent).not.toContain('s=aff-seat');
+  });
+
+  it('offers no observer link when there is not one yet', async () => {
+    const el = await render(
+      <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers()} moderatorUrl="m" observerUrl={null} routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
+    );
+    expect(el.querySelector('button[data-copy="observer"]')).toBeNull();
   });
 
   it('shows Joined and drops the copy button once a speaker has taken their seat', async () => {
@@ -190,7 +224,7 @@ describe('LobbyView', () => {
       <LobbyView topic="T" scheduledStart="2020-01-01T00:00:00.000Z" status="scheduled" speakers={speakers([{ joined: true }])} moderatorUrl="m" routes={MODERATOR_ROUTES} summaryHref="/debates/d" />,
     );
     expect(el.textContent).toContain('Joined');
-    expect(el.querySelectorAll('button[aria-label^="Copy"]').length).toBe(1);
+    expect(el.querySelectorAll('button[data-copy="speaker"]').length).toBe(1);
     expect(el.textContent).toContain('Waiting for Neg');
   });
 
