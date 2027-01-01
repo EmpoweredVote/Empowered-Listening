@@ -17,6 +17,7 @@ const BASE: CockpitHeaderProps = {
   prepMs: null,
   prepSpending: null,
   prepOwner: null,
+  prepLive: null,
   paused: false,
   timerState: 'normal',
   advance: { debateId: 'deb-1', action: null, repeat: null, pause: null },

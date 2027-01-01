@@ -5,6 +5,63 @@ const ROLE_LABEL: Record<BonusPool['role'], string> = {
   negative: 'Negative',
 };
 
+/**
+ * The running segment's bar, moved here from under every rail box (#240).
+ *
+ * 🔴 **There are exactly two lines on the cockpit now, and only one of them
+ * ever moves.** There used to be nine — one under each of the seven segments
+ * plus one in each pool box — and a row of part-filled tracks answers no
+ * question at a glance. The line that is moving now *is* the answer to
+ * "whose turn is it", which is why it is keyed on the floor's side rather
+ * than drawn in both boxes.
+ *
+ * Straight off `RailItem`: `barPercent` already grows left to right through
+ * the allotment and then shrinks as the bonus pool drains, which is exactly
+ * the fill-then-deflate this asks for. `CockpitHeader` reads it off the
+ * running rail item, so there is no second computation of it anywhere.
+ */
+export interface FloorBar {
+  /**
+   * Whose box the line belongs in. The **questioner's** side through a
+   * cross-examination, the same rule the rail tints by (#215) — a CX is the
+   * questioner's to run, so it is their line that moves.
+   */
+  side: BonusPool['role'];
+  /** 0–100, or null when no segment is running. */
+  barPercent: number | null;
+  /** The allotment is spent and the overrun is coming out of a pool. */
+  inBonus: boolean;
+}
+
+/**
+ * Bright, not the rail box's own `*-700`. The line sits on `bg-gray-800`
+ * rather than on a tinted box, so it needs to carry the side on its own.
+ */
+const BAR_TONE: Record<BonusPool['role'], string> = {
+  affirmative: 'bg-blue-500',
+  negative: 'bg-violet-500',
+};
+
+/**
+ * A prep in progress, as the pool boxes need it (#241).
+ *
+ * 🔴 **Both numbers come from `prepPoolsStanding`, which derives them from
+ * `prepStanding` — the single copy of the pivot rule.** The same countdown is
+ * now on screen twice, in the big clock and in the debater's own box, and the
+ * only way two readings of one number stay equal is by not computing it
+ * twice.
+ */
+export interface PrepLive {
+  /** Whose prep it is. Only that debater's box reads live. */
+  speakerId: string;
+  /** Live seconds left of their prep pool; 0 once the bonus has taken over. */
+  prepSeconds: number;
+  /** Live seconds left of their bonus pool; untouched until the pivot. */
+  bonusSeconds: number;
+  /** Which of the two the prep is spending, so the right one lights up. */
+  spending: 'pool' | 'bonus';
+}
+
 /** `m:ss`, floored and clamped — the format the deleted prep controls used. */
 function formatPool(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -38,19 +95,39 @@ function formatPool(seconds: number): string {
 export function BonusPools({
   pools,
   mySpeakerId,
+  floor,
+  prep,
 }: {
   pools: BonusPool[];
   mySpeakerId: string | null;
+  /** The running segment's line, or null when no segment is running. */
+  floor: FloorBar | null;
+  /** A prep in progress, or null. */
+  prep: PrepLive | null;
 }) {
   return (
     <div className="flex gap-3">
       {pools.map(pool => {
-        const seconds = Math.ceil(pool.remainingSeconds);
-        const mm = Math.floor(seconds / 60);
-        const ss = (seconds % 60).toString().padStart(2, '0');
-        const fraction = pool.poolSeconds > 0 ? pool.remainingSeconds / pool.poolSeconds : 0;
-        const percent = Math.min(100, Math.max(0, fraction * 100));
         const spent = pool.remainingSeconds <= 0;
+        // 🔴 This debater's prep, if one is running. While it is, both
+        // readings come from the live standing rather than the stored row:
+        // the server debits neither pool until the prep ends, so the stored
+        // numbers sit still for four minutes while the big clock counts down,
+        // and then jump. The box and the clock now read the same instant.
+        const myPrep = prep && prep.speakerId === pool.speakerId ? prep : null;
+        const prepReading = myPrep ? myPrep.prepSeconds : pool.prepSeconds;
+        const bonusReading = myPrep ? myPrep.bonusSeconds : pool.remainingSeconds;
+        // Lit means "this pool is the one being spent right now" — and the
+        // label lights with the number, because a bright figure under a grey
+        // word is half a signal.
+        const prepLit = myPrep !== null && myPrep.spending === 'pool';
+        const bonusLit = myPrep !== null ? myPrep.spending === 'bonus' : pool.draining && !spent;
+        const seconds = Math.ceil(bonusReading);
+        const bonusMM = Math.floor(seconds / 60);
+        const bonusSS = (seconds % 60).toString().padStart(2, '0');
+        // Only the side holding the floor has a line; the other box keeps the
+        // reserved row and nothing in it.
+        const hasFloor = floor !== null && floor.side === pool.role && floor.barPercent !== null;
         const mine = pool.speakerId === mySpeakerId;
         const tone = spent
           ? 'bg-gray-800 text-gray-400 opacity-60'
@@ -76,23 +153,42 @@ export function BonusPools({
               {/* `shrink-0`, so the name truncates before either number does.
                   Prep first, bonus last: the bonus reading is the one that
                   moves, and it keeps the right-hand edge it has always had. */}
-              <span className="flex shrink-0 items-baseline gap-2">
+              <span className="flex shrink-0 items-baseline gap-3">
                 <span
                   data-prep-remaining
-                  className="font-mono text-[10px] uppercase tracking-wide tabular-nums opacity-70"
+                  className={`font-mono text-sm uppercase tracking-wide tabular-nums ${prepLit ? '' : 'opacity-60'}`}
                 >
-                  Prep {formatPool(pool.prepSeconds)}
+                  Prep {formatPool(prepReading)}
                 </span>
-                <span data-bonus-remaining className="font-mono tabular-nums">
-                  {mm}:{ss}
+                <span
+                  data-bonus-remaining
+                  className={`font-mono text-sm uppercase tracking-wide tabular-nums ${bonusLit ? '' : 'opacity-60'}`}
+                >
+                  Bonus {bonusMM}:{bonusSS}
                 </span>
               </span>
             </div>
             {pool.draining && !spent && (
               <div className="text-[10px] uppercase tracking-wide">using bonus time</div>
             )}
-            <div className="mt-1 h-1 w-full overflow-hidden rounded bg-white/20">
-              <div className="h-full bg-current" style={{ width: `${percent}%` }} />
+            {/* 🔴 Reserved whether or not it holds a line, and that is the
+                whole reason it is a div with a height rather than a
+                conditional. This row is fixed chrome above the stage: a line
+                that appeared at kickoff would push the rail, both clocks and
+                the stage itself down in the middle of a debate. No track
+                behind the bar — it grows from nothing, left to right. */}
+            <div data-pool-track className="mt-1 h-1 w-full overflow-hidden rounded">
+              {hasFloor && (
+                <div
+                  data-pool-bar
+                  // White in bonus, so the line stops reading as the side's
+                  // colour at the moment the box stops being that colour —
+                  // the box is already red by then. Carried over from the
+                  // rail bar this replaces.
+                  className={`h-full rounded ${floor.inBonus ? 'bg-white' : BAR_TONE[pool.role]}`}
+                  style={{ width: `${floor.barPercent}%` }}
+                />
+              )}
             </div>
           </div>
         );

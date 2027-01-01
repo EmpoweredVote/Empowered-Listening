@@ -115,6 +115,34 @@ export function prepPoolNamed(standing: PrepStanding, bonus: number): PrepPool {
 }
 
 /**
+ * Both of a debater's pools as they stand during a running prep, for a
+ * surface that shows the two side by side (#241).
+ *
+ * 🔴 **Derived from `prepStanding`, never recomputed.** The pivot rule has
+ * exactly one copy, and the reason is that the cockpit now shows the same
+ * countdown in two places at once: the big clock top right, and the debater's
+ * own pool box. They have to agree to the second, which they cannot do if
+ * each works out for itself where the prep has got to. Before this the box
+ * showed the stored number and only caught up when the prep ended, so the two
+ * readings disagreed for the whole of every prep.
+ *
+ * `prepStanding` reports the remaining of **one** pool — whichever is being
+ * spent. This says what the other one reads at the same instant: untouched
+ * while the prep pool lasts, and zero for the prep pool once the bonus has
+ * taken over.
+ *
+ * Unit-agnostic, like `prepStanding`: pass and read the same unit.
+ */
+export function prepPoolsStanding(
+  standing: PrepStanding,
+  bonus: number,
+): { pool: number; bonus: number } {
+  return standing.spending === 'pool'
+    ? { pool: standing.remaining, bonus: Math.max(0, bonus) }
+    : { pool: 0, bonus: standing.remaining };
+}
+
+/**
  * How long a prep has actually run, in milliseconds — the client's copy of
  * what `listening.charge_prep` will charge for (#163).
  *

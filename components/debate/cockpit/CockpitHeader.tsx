@@ -1,5 +1,5 @@
 import { AdvanceSlot, type AdvanceSlotProps } from './AdvanceSlot';
-import { BonusPools } from './BonusPools';
+import { BonusPools, type FloorBar, type PrepLive } from './BonusPools';
 import { SegmentRail } from './SegmentRail';
 import type { BonusPool } from '@/lib/debate/bonus-pools';
 import type { PrepPool } from '@/lib/debate/prep-charge';
@@ -40,6 +40,16 @@ const PREP_TONE: Record<SegmentTimerState, string> = {
   red_mode: 'text-red-400',
   expired: 'text-red-400',
 };
+
+/**
+ * The running segment's line, for the pool box of whoever's side holds the
+ * floor. Null when nothing is running, which leaves both boxes with the
+ * reserved row and no line in it.
+ */
+function floorBar(items: RailItem[]): FloorBar | null {
+  const now = items.find(i => i.phase === 'now');
+  return now ? { side: now.side, barPercent: now.barPercent, inBonus: now.inBonus } : null;
+}
 
 function formatMMSS(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
@@ -87,6 +97,16 @@ export interface CockpitHeaderProps {
   /** Whose prep it is, by display name. Null if the seat cannot be found. */
   prepOwner: string | null;
   /**
+   * The same prep, as the two pool readings need it: both pools live, and
+   * which one is being spent. Null when no prep is running.
+   *
+   * 🔴 It is the same countdown `prepMs` shows, derived from the same
+   * `prepStanding` in `CockpitShell` -- not worked out again here. The big
+   * clock and the debater's own box now show one number in two places, and
+   * they have to agree to the second.
+   */
+  prepLive: PrepLive | null;
+  /**
    * The moderator pressed Pause.
    *
    * 🔴 A pause is unbounded and charges nobody, so nothing but the page stops
@@ -119,6 +139,7 @@ export function CockpitHeader({
   prepMs,
   prepSpending,
   prepOwner,
+  prepLive,
   paused,
   timerState,
   advance,
@@ -130,7 +151,11 @@ export function CockpitHeader({
   return (
     <header className="shrink-0 border-b border-slate-800 bg-slate-950 px-4 py-2">
       <div className="flex items-baseline justify-between gap-4">
-        <h1 className="truncate text-sm font-semibold text-slate-200">{topic ?? 'Debate'}</h1>
+        {/* The one line on the cockpit that says what the argument is about,
+            and it used to be smaller than the segment names. Roughly twice
+            the old size (14px → 30px) and bold. `min-w-0` with `truncate`, so
+            a long statement gives up width rather than pushing the clock. */}
+        <h1 className="min-w-0 truncate text-3xl font-bold text-slate-100">{topic ?? 'Debate'}</h1>
         <div className="flex shrink-0 items-baseline gap-3">
           {/* Deliberately not `aria-live`, here or below: these readings change
               five times a second, and a polite region announcing them would
@@ -192,8 +217,12 @@ export function CockpitHeader({
         <AdvanceSlot {...advance} />
       </div>
 
+      {/* 🔴 The floor line is read off the running rail item, not computed
+          again. `barPercent` already fills through the allotment and deflates
+          through the bonus pool, and one source for it is what stops the line
+          and the rail's own clock disagreeing a few inches apart (#215). */}
       <div className="mt-2">
-        <BonusPools pools={pools} mySpeakerId={mySpeakerId} />
+        <BonusPools pools={pools} mySpeakerId={mySpeakerId} floor={floorBar(railItems)} prep={prepLive} />
       </div>
     </header>
   );

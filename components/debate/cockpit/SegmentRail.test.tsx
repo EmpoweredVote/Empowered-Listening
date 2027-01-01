@@ -162,9 +162,22 @@ describe('SegmentRail — the active box', () => {
     expect(nowBox(live()).querySelector('[data-rail-clock]')!.textContent).toBe('3:49');
   });
 
-  it('draws the bar at the share of the segment that has gone', () => {
-    const bar = nowBox(live()).querySelector<HTMLElement>('[data-rail-bar]')!;
-    expect(bar.style.width).toBe('45%');
+  /**
+   * #240. Seven tracks under seven boxes answered nothing at a glance. The
+   * segment's progress is now the line in the speaking debater's pool box —
+   * one of exactly two lines on the cockpit — and `BonusPools` owns the
+   * tests for it. The rail keeps the name and the clock.
+   */
+  it('draws no line under any segment', () => {
+    const el = live({ barPercent: 45 });
+    expect(el.querySelector('[data-rail-track]')).toBeNull();
+    expect(el.querySelector('[data-rail-bar]')).toBeNull();
+  });
+
+  it('gives the space the line vacated to the segment name', () => {
+    const name = nowBox(live()).querySelector<HTMLElement>('[data-rail-name]')!;
+    expect(name.className).toContain('text-base');
+    expect(name.className).not.toContain('text-sm');
   });
 
   /** "There should be no line if you are not speaking." */
@@ -176,26 +189,25 @@ describe('SegmentRail — the active box', () => {
     }
   });
 
-  it('turns the box red and the bar white once the bonus is being spent', () => {
+  /** The bar half of this moved to BonusPools with #240; the box is still red. */
+  it('turns the box red once the bonus is being spent', () => {
     const el = live({ inBonus: true, remainingSeconds: 44, barPercent: 73 });
     const box = nowBox(el);
     expect(box.getAttribute('data-in-bonus')).toBe('true');
     expect(box.className).toContain('red');
     expect(box.querySelector('[data-rail-clock]')!.textContent).toBe('0:44');
-    expect(box.querySelector<HTMLElement>('[data-rail-bar]')!.className).toContain('white');
   });
 
   /**
    * 🔴 The rail sits above the stage. A box that grows when its clock
    * appears shoves everything under it down, mid-debate.
    */
-  it('reserves the clock and the bar on every box, running or not', () => {
+  it('reserves the clock row on every box, running or not', () => {
     const el = live();
     const boxes = el.querySelectorAll<HTMLElement>('[data-phase]');
     expect(boxes.length).toBe(7);
     for (const box of boxes) {
       expect(box.querySelector('[data-rail-figure]')).not.toBeNull();
-      expect(box.querySelector('[data-rail-track]')).not.toBeNull();
     }
   });
 

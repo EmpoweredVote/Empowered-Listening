@@ -98,7 +98,9 @@ export function SegmentRail({ items }: { items: RailItem[] }) {
                   : UPCOMING_TONE
             }`}
           >
-            <div className="truncate text-sm font-semibold uppercase tracking-wide">
+            {/* Larger since #240 took the track out from under it: the name
+                is what the box is for, and it now has the room. */}
+            <div data-rail-name className="truncate text-base font-semibold uppercase tracking-wide">
               {now ? item.displayName : item.abbreviation}
             </div>
             {/* Reserved on every item so a segment completing does not reflow the rail. */}
@@ -108,24 +110,16 @@ export function SegmentRail({ items }: { items: RailItem[] }) {
             >
               {clock !== null ? <span data-rail-clock>{clock}</span> : (elapsed ?? ' ')}
             </div>
-            {/* 🔴 Reserved on every box for the same reason the figure
-                is: the rail sits above the stage, and a box that grew when
-                its clock appeared would shove the whole page down
-                mid-debate. Only the running box has anything in it --
-                "there should be no line if you are not speaking". */}
-            <div data-rail-track className="mt-1 h-1 w-full overflow-hidden rounded bg-white/20">
-              {now && item.barPercent !== null && (
-                <div
-                  data-rail-bar
-                  // White in bonus, so the bar stops reading as the section's
-                  // colour at the moment the box stops being that colour.
-                  // `bg-current` otherwise: the box already carries the
-                  // side's tint, so the bar cannot drift from it.
-                  className={`h-full ${item.inBonus ? 'bg-white' : 'bg-current'}`}
-                  style={{ width: `${item.barPercent}%` }}
-                />
-              )}
-            </div>
+            {/* 🔴 No track here since #240. Seven of these, each part-filled,
+                read as seven competing answers to one question. The segment's
+                progress is now the line in the speaking debater's pool box —
+                `FloorBar` in BonusPools.tsx — and `item.barPercent` still
+                feeds it, through `CockpitHeader`. One line, one meaning.
+
+                Removing it shortens every box by the same 8px, so nothing
+                reflows relative to anything else; the figure above stays
+                reserved, which is what keeps a completing segment from
+                shoving the stage down. */}
           </li>
         );
       })}
