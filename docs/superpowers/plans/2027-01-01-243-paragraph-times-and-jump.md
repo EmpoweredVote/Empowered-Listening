@@ -24,6 +24,9 @@
 - **Highlight duration is 2500ms**, exported as `REVEAL_HIGHLIGHT_MS`.
 - **Do not make `lib/transcript/*` import `lib/notes/*`.**
 - Vitest component tests follow the existing idiom: `// @vitest-environment jsdom`, `createRoot` + `act`, no Testing Library.
+- 🔴 **Do not touch #223, #219, #231 or #242.** #223 is designed but not approved; #242 needs #231 first. None of them is in scope and none is blocked by this work.
+- A dev server may already be on port 3000 — check before starting another.
+- The repo is public, and a speaker slot id (`?s=<uuid>`) **is the capability to claim that seat**. Nothing carrying one goes into a test fixture, a commit, an issue or a PR. The uuids in these tests are invented row ids, which is safe; a real slot id is not.
 
 ## Review Focus
 
