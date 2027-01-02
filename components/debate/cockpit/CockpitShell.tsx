@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { onTranscriptReveal } from '@/lib/transcript/reveal';
 import type { PrepLive } from './BonusPools';
 import { CockpitHeader } from './CockpitHeader';
 import { IdleCheckIn } from './IdleCheckIn';
@@ -139,6 +140,21 @@ export function CockpitShell({
     },
     [segmentStatus],
   );
+
+  // 🔴 #243. A rebuttal item can ask the transcript to show the line it
+  // quotes, and a folded transcript zone would swallow that silently: the
+  // fold keeps its children *mounted, clipped and `inert`*
+  // (`h-0 w-0 overflow-hidden opacity-0`), not unmounted, so the panel's
+  // `querySelector` finds the row and `scrollIntoView` runs against a
+  // zero-size box. The speaker sees nothing change — on the main debater
+  // surface.
+  //
+  // This is the payoff of `reveal.ts` being a window event rather than a
+  // store or a prop chain: a second consumer is a subscription.
+  //
+  // It opens the zone for an id the panel will not find, too. That is the
+  // right failure: the speaker asked to see the transcript.
+  useEffect(() => onTranscriptReveal(() => setZoneOpen('transcript', true)), [setZoneOpen]);
 
   // 🔴 When a zone folds itself, focus has to go somewhere deliberate.
   //
