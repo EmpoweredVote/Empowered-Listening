@@ -19,6 +19,12 @@ interface TranscriptEntryProps {
     displayName: string;
     role: 'affirmative' | 'negative' | 'moderator';
   } | undefined;
+  /**
+   * The row a rebuttal item has just jumped to, lit while the reader finds
+   * it (#243). `TranscriptPanel` owns it and clears it after
+   * `REVEAL_HIGHLIGHT_MS`.
+   */
+  revealedEntryId?: string | null;
 }
 
 const ROLE_LABELS: Record<'affirmative' | 'negative' | 'moderator', string> = {
@@ -75,7 +81,7 @@ function isUuid(value: string | undefined): value is string {
  * front of the quoted text. The cost, accepted: times cannot be copied out
  * of the transcript by hand.
  */
-export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
+export function TranscriptEntry({ entry, speaker, revealedEntryId }: TranscriptEntryProps) {
   const role = speaker?.role ?? 'moderator';
   const roleLabel = ROLE_LABELS[role];
   const labelColor = speaker ? ROLE_COLORS[role] : 'text-slate-400';
@@ -109,6 +115,16 @@ export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
                 key={part.id ?? `${entry.speakerId}-${part.debateTimeMmss}-${idx}`}
                 data-transcript-entry-time={part.debateTimeMmss}
                 {...(isUuid(part.id) ? { 'data-transcript-entry-id': part.id } : {})}
+                // A wash, not a ring: a row is an inline span, and a ring on
+                // one that wraps across three lines draws three boxes.
+                // 🔴 Gold on the background only — `text-amber-400` is
+                // `ROLE_COLORS.negative` above, so amber body text inside an
+                // Affirmative card would read as the wrong speaker.
+                className={
+                  part.id && part.id === revealedEntryId
+                    ? 'rounded-sm bg-amber-400/10 transition-colors'
+                    : undefined
+                }
               >
                 {idx > 0 ? ' ' : ''}
                 {part.text}

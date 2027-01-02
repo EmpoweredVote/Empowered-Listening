@@ -12,7 +12,11 @@ const ROW_2 = '2e259fe0-5f74-4f57-bf5e-db10083b27df';
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
-function renderCard(paragraphs: TranscriptPart[][], headingTime = '00:05') {
+function renderCard(
+  paragraphs: TranscriptPart[][],
+  headingTime = '00:05',
+  revealedEntryId: string | null = null,
+) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -21,10 +25,18 @@ function renderCard(paragraphs: TranscriptPart[][], headingTime = '00:05') {
       <TranscriptEntry
         entry={{ speakerId: 'aff', debateTimeMmss: headingTime, paragraphs }}
         speaker={SPEAKER}
+        revealedEntryId={revealedEntryId}
       />,
     );
   });
   return container;
+}
+
+/** The rendered span for one row. */
+function rowEl(el: HTMLElement, id: string): HTMLElement {
+  const node = el.querySelector<HTMLElement>(`[data-transcript-entry-id="${id}"]`);
+  if (!node) throw new Error(`no row for ${id}`);
+  return node;
 }
 
 function attrs(el: HTMLElement, name: string): (string | null)[] {
@@ -175,5 +187,46 @@ describe('TranscriptEntry paragraph times', () => {
     ]);
 
     expect(el.querySelector('[data-paragraph-time]')?.className).toContain('select-none');
+  });
+});
+
+/**
+ * #243. A rebuttal item's timestamp jumps to the line it quotes, and the
+ * line is lit when the reader arrives.
+ */
+describe('TranscriptEntry revealed row', () => {
+  const TWO_ROWS: TranscriptPart[][] = [[
+    { id: ROW_1, text: 'first part', debateTimeMmss: '00:05' },
+    { id: ROW_2, text: 'second part', debateTimeMmss: '00:20' },
+  ]];
+
+  it('washes the revealed row in gold', () => {
+    const el = renderCard(TWO_ROWS, '00:05', ROW_2);
+
+    expect(rowEl(el, ROW_2).className).toContain('bg-amber-400/10');
+  });
+
+  it('leaves every other row alone', () => {
+    const el = renderCard(TWO_ROWS, '00:05', ROW_2);
+
+    expect(rowEl(el, ROW_1).className).not.toContain('bg-amber-400');
+  });
+
+  /**
+   * 🔴 The wash is gold; the text is not. `text-amber-400` is the gold the
+   * issue asked for — and it is also ROLE_COLORS.negative in this very file,
+   * so amber body text inside an Affirmative card would read as the wrong
+   * speaker.
+   */
+  it('keeps the revealed row neutral text', () => {
+    const el = renderCard(TWO_ROWS, '00:05', ROW_2);
+
+    expect(rowEl(el, ROW_2).className).not.toContain('text-amber-400');
+  });
+
+  it('washes nothing when no row is revealed', () => {
+    const el = renderCard(TWO_ROWS);
+
+    expect(el.innerHTML).not.toContain('bg-amber-400');
   });
 });
