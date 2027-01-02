@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { CockpitShell } from './CockpitShell';
+import { requestTranscriptReveal } from '@/lib/transcript/reveal';
 import {
   useDebateStore,
   type DebateSegmentRow,
@@ -798,5 +799,53 @@ describe('CockpitShell', () => {
       seedDebate('live', null);
       expect(render('moderator').querySelector('[data-idle-check-in]')).toBeNull();
     });
+  });
+});
+
+/**
+ * #243. A rebuttal item can ask the transcript to show the line it quotes.
+ * A folded zone stays mounted, clipped and inert, so the scroll succeeds
+ * against a zero-size box and the speaker sees nothing happen -- on the main
+ * debater surface. The shell listens for the same event the panel does.
+ */
+describe('CockpitShell transcript reveal', () => {
+  const ENTRY_ID = 'aaaaaaaa-5f74-4f57-bf5e-db10083b27df';
+
+  function runningSegment() {
+    seedSegment({
+      segmentType: 'affirmative_constructive',
+      sequenceOrder: 1,
+      allocatedSeconds: 360,
+      endsInMs: 300_000,
+    });
+  }
+
+  it('opens a folded transcript zone when a line is revealed', () => {
+    runningSegment();
+    const el = render('affirmative');
+
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-zone-toggle="transcript"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('true');
+
+    act(() => {
+      requestTranscriptReveal(ENTRY_ID);
+    });
+
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+  });
+
+  it('leaves an open transcript zone open', () => {
+    runningSegment();
+    const el = render('affirmative');
+
+    act(() => {
+      requestTranscriptReveal(ENTRY_ID);
+    });
+
+    expect(zone(el, 'transcript').getAttribute('data-collapsed')).toBe('false');
+    expect(zone(el, 'notes').getAttribute('data-collapsed')).toBe('false');
   });
 });

@@ -21,6 +21,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useNotesStore, type NoteRow } from '@/store/notesStore';
+import { requestTranscriptReveal } from '@/lib/transcript/reveal';
 
 interface RebuttalChecklistProps {
   debateId: string;
@@ -213,6 +214,51 @@ function SortableRebuttalItem({
   );
 }
 
+/**
+ * The `@mm:ss ❝` of a quoted note, as the way back to the line it quotes.
+ *
+ * Until #243 this was decoration: you could read the fragment you kept but
+ * not go and see what was said either side of it, which is exactly what you
+ * need while deciding how to answer it. The anchor was already recorded
+ * (#132, #133); this makes it reachable.
+ *
+ * Rendered only when `source_transcript_entry_id` is set — with no anchor
+ * there is nowhere to go, and the time stays a plain span as before.
+ *
+ * 🔴 Safe inside the sortable row: drag is bound to the `⠿` handle alone and
+ * `PointerSensor` has a 4px activation constraint, so this button does not
+ * fight the sort. It renders inside `DragOverlay` too, where it is inert and
+ * harmless.
+ */
+function JumpToQuotedLine({ note }: { note: NoteRow }) {
+  const entryId = note.source_transcript_entry_id!;
+
+  return (
+    <button
+      type="button"
+      data-jump-to-entry={entryId}
+      onClick={() => requestTranscriptReveal(entryId)}
+      title="Show this line in the transcript"
+      aria-label={
+        note.debate_time_mmss
+          ? `Jump to the transcript at ${note.debate_time_mmss}`
+          : 'Jump to the quoted line'
+      }
+      // 🔴 `min-h-6 min-w-6` is the target, not the decoration. A note with
+      // no time — a row from before #101's fix, or one quoted from a line
+      // that was never persisted — renders this control as the `❝` glyph
+      // alone, about 12x16 CSS px at `text-xs`, well under WCAG 2.2 SC
+      // 2.5.8's 24x24. It is a new control a speaker hits mid-debate.
+      className="mr-1 inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-1 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+    >
+      {note.debate_time_mmss && (
+        <span className="font-mono text-xs text-slate-500">@{note.debate_time_mmss}</span>
+      )}
+      <span className="ml-1 text-xs text-amber-400">❝</span>
+    </button>
+  );
+}
+
 function RebuttalItemBody({
   note,
   checked,
@@ -230,17 +276,12 @@ function RebuttalItemBody({
         dragging ? 'rounded-md border border-amber-400/40 bg-slate-900 p-2 shadow-lg' : '',
       ].join(' ')}
     >
-      {note.debate_time_mmss && (
-        <span className="mr-1 font-mono text-xs text-slate-500">@{note.debate_time_mmss}</span>
-      )}
-      {note.source_transcript_entry_id && (
-        <span
-          title="From the transcript"
-          aria-label="From the transcript"
-          className="mr-1 text-xs text-amber-400"
-        >
-          ❝
-        </span>
+      {note.source_transcript_entry_id ? (
+        <JumpToQuotedLine note={note} />
+      ) : (
+        note.debate_time_mmss && (
+          <span className="mr-1 font-mono text-xs text-slate-500">@{note.debate_time_mmss}</span>
+        )
       )}
       <span className="whitespace-pre-wrap leading-relaxed">{note.content}</span>
       {note.is_edited && <span className="ml-1 text-xs italic text-slate-500">(edited)</span>}

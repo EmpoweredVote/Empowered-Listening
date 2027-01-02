@@ -38,13 +38,16 @@ vi.mock('./TranscriptSelectionPopup', () => ({
 import { TranscriptPanel } from './TranscriptPanel';
 import { PlaybackOffsetProvider } from '@/hooks/usePlaybackOffset';
 import { resetClock } from '@/lib/debate/clock';
+import { REVEAL_HIGHLIGHT_MS, requestTranscriptReveal } from '@/lib/transcript/reveal';
 import { INTERIM_STALE_MS } from '@/lib/transcript/interim-state';
 
 const NOW = Date.parse('2026-12-16T19:00:00.000Z');
 const SPEAKER = 'speaker-aff';
+const MODERATOR = 'speaker-mod';
 
 const speakers = {
   [SPEAKER]: { displayName: 'Ada', role: 'affirmative' as const },
+  [MODERATOR]: { displayName: 'Mo', role: 'moderator' as const },
 };
 
 let container: HTMLDivElement;
@@ -460,5 +463,190 @@ describe('TranscriptPanel snapshot load', () => {
     advance(9_500);
 
     expect(container.innerHTML).toContain('cdd3f0f4-0e04-4a6e-9a0e-3a1d6c5a7b21');
+  });
+});
+
+/**
+ * #243. A rebuttal item's timestamp jumps to the line it quotes. The panel
+ * has to take the reader there, light the row, and then leave them where
+ * they landed — the last part being the one that is easy to get wrong.
+ */
+describe('TranscriptPanel reveal', () => {
+  const ROW_A = 'aaaaaaaa-5f74-4f57-bf5e-db10083b27df';
+  const ROW_B = 'bbbbbbbb-5f74-4f57-bf5e-db10083b27df';
+  const ROW_MOD = 'cccccccc-5f74-4f57-bf5e-db10083b27df';
+  const ABSENT = 'dddddddd-5f74-4f57-bf5e-db10083b27df';
+
+  let scrollIntoView: ReturnType<typeof vi.fn>;
+
+  function row(id: string, text: string, speakerId = SPEAKER, minutesIn = 0) {
+    return {
+      id,
+      speaker_id: speakerId,
+      spoken_at: new Date(NOW + minutesIn * 60_000).toISOString(),
+      ended_at: null,
+      debate_time_mmss: `0${minutesIn}:05`,
+      text,
+      confidence_score: 0.9,
+    };
+  }
+
+  /** Mount with a snapshot already answered, so every row carries a real id. */
+  async function mountWithRows(rows: unknown[]) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({ entries: rows }) })),
+    );
+    mount(null);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  function reveal(entryId: string) {
+    act(() => {
+      requestTranscriptReveal(entryId);
+    });
+  }
+
+  function classesOf(id: string) {
+    return container.querySelector(`[data-transcript-entry-id="${id}"]`)?.className ?? '';
+  }
+
+  beforeEach(() => {
+    // jsdom does not implement scrollIntoView.
+    scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView as unknown as Element['scrollIntoView'];
+  });
+
+  it('scrolls the quoted row into view', async () => {
+    await mountWithRows([row(ROW_A, 'first line'), row(ROW_B, 'second line', SPEAKER, 2)]);
+
+    reveal(ROW_B);
+
+    // 🔴 Assert the receiver, not merely that something scrolled. The stub is
+    // on Element.prototype, so "was called" is satisfied by a scroll to ANY
+    // element: the one behaviour that matters — landing on the right line,
+    // centred — would stay green through a wrong selector or a dropped option.
+    expect(scrollIntoView.mock.contexts[0]).toBe(
+      container.querySelector(`[data-transcript-entry-id="${ROW_B}"]`),
+    );
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+  });
+
+  it('washes the quoted row', async () => {
+    await mountWithRows([row(ROW_A, 'first line'), row(ROW_B, 'second line', SPEAKER, 2)]);
+
+    reveal(ROW_B);
+
+    expect(classesOf(ROW_B)).toContain('bg-amber-400/10');
+    expect(classesOf(ROW_A)).not.toContain('bg-amber-400');
+  });
+
+  /**
+   * 🔴 The failure this exists to prevent. The panel auto-scrolls to the
+   * bottom on every new row and every interim, so a jump that leaves follow
+   * live on throws the reader back to the live edge a moment after they
+   * arrive. "Back to live" appearing is how the panel says it let go.
+   */
+  it('releases follow-live so the next line does not drag the reader away', async () => {
+    await mountWithRows([row(ROW_A, 'first line'), row(ROW_B, 'second line', SPEAKER, 2)]);
+
+    expect(container.textContent).not.toContain('Back to live');
+
+    reveal(ROW_B);
+
+    expect(container.textContent).toContain('Back to live');
+  });
+
+  it('clears the wash after the highlight has had its time', async () => {
+    await mountWithRows([row(ROW_A, 'first line'), row(ROW_B, 'second line', SPEAKER, 2)]);
+
+    reveal(ROW_B);
+    expect(classesOf(ROW_B)).toContain('bg-amber-400/10');
+
+    advance(REVEAL_HIGHLIGHT_MS + 50);
+
+    expect(classesOf(ROW_B)).not.toContain('bg-amber-400');
+  });
+
+  it('keeps the second of two reveals lit past the first one deadline', async () => {
+    await mountWithRows([row(ROW_A, 'first line'), row(ROW_B, 'second line', SPEAKER, 2)]);
+
+    reveal(ROW_A);
+    advance(REVEAL_HIGHLIGHT_MS - 500);
+    reveal(ROW_B);
+
+    // Past the moment A's timer was originally due to fire.
+    advance(600);
+
+    expect(classesOf(ROW_B)).toContain('bg-amber-400/10');
+  });
+
+  /**
+   * A note can anchor to a moderator line — the quote popup anchors on any
+   * row carrying `data-transcript-entry-id`, and the moderator's rows carry
+   * one. With "Hide moderator" on, that row is not in the DOM at all, so the
+   * target has to be resolved in the data and the filter turned back on.
+   */
+  it('turns the moderator back on to reach a moderator line', async () => {
+    await mountWithRows([
+      row(ROW_A, 'a speaker line'),
+      row(ROW_MOD, 'a moderator line', MODERATOR, 1),
+    ]);
+
+    const toggle = [...container.querySelectorAll('button')].find(b =>
+      b.textContent?.includes('Hide moderator'),
+    )!;
+    act(() => {
+      toggle.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(container.textContent).not.toContain('a moderator line');
+
+    reveal(ROW_MOD);
+
+    expect(container.textContent).toContain('a moderator line');
+    expect(classesOf(ROW_MOD)).toContain('bg-amber-400/10');
+    expect(scrollIntoView.mock.contexts[0]).toBe(
+      container.querySelector(`[data-transcript-entry-id="${ROW_MOD}"]`),
+    );
+  });
+
+  /**
+   * 🔴 Does nothing means changes nothing. Releasing follow-live here would
+   * drop the reader out of live AND move nothing, which is worse than the
+   * no-op this is meant to be.
+   */
+  it('does nothing at all for an id that is in no row', async () => {
+    await mountWithRows([row(ROW_A, 'first line')]);
+
+    reveal(ABSENT);
+
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(container.textContent).not.toContain('Back to live');
+    expect(container.innerHTML).not.toContain('bg-amber-400');
+  });
+
+  /**
+   * The highlight timer must die with the panel. Measured on the timer
+   * count rather than on a console warning: React 19 removed the
+   * setState-after-unmount warning, so a console spy proves nothing here.
+   * Dropping the clearTimeout cleanup leaves one timer behind and fails
+   * this; nothing else in the panel differs between the two mounts.
+   */
+  it('leaves no timer behind when it unmounts mid-highlight', async () => {
+    await mountWithRows([row(ROW_A, 'first line')]);
+    act(() => root.unmount());
+    const baseline = vi.getTimerCount();
+
+    await mountWithRows([row(ROW_A, 'first line')]);
+    reveal(ROW_A);
+    act(() => root.unmount());
+
+    expect(vi.getTimerCount()).toBe(baseline);
+
+    // The shared afterEach unmounts again; make that a no-op, not a throw.
+    root = createRoot(document.createElement('div'));
   });
 });
