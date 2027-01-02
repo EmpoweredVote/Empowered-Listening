@@ -1,6 +1,7 @@
 'use client';
 
 import type { TranscriptPart } from '@/lib/transcript/render-items';
+import { paragraphTimeMarks } from '@/lib/transcript/paragraph-times';
 
 interface TranscriptEntryProps {
   entry: {
@@ -59,12 +60,27 @@ function isUuid(value: string | undefined): value is string {
  * paragraphs while every row stays separately addressable. Where the breaks
  * go is `lib/transcript/paragraphs.ts` (#217); this component only draws
  * them.
+ *
+ * A paragraph also carries its own faded time once a minute has passed
+ * (#243) — which paragraphs is `lib/transcript/paragraph-times.ts`, and this
+ * component only draws that too.
+ *
+ * 🔴 The time mark is `select-none`, and that is load-bearing rather than
+ * tidy. It sits inside the `<p>` but outside every row span, so a selection
+ * that *starts* on it resolves both `closest('[data-transcript-entry-id]')`
+ * and `closest('[data-transcript-entry-time]')` to null in
+ * `TranscriptSelectionPopup`: the note is filed with no anchor and no time,
+ * which is #101 and #133 over again, and with no jump button on the note
+ * most likely to want one. Selecting it would also drop "3:10" into the
+ * front of the quoted text. The cost, accepted: times cannot be copied out
+ * of the transcript by hand.
  */
 export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
   const role = speaker?.role ?? 'moderator';
   const roleLabel = ROLE_LABELS[role];
   const labelColor = speaker ? ROLE_COLORS[role] : 'text-slate-400';
   const displayName = speaker?.displayName ?? 'Unknown';
+  const timeMarks = paragraphTimeMarks(entry.paragraphs, entry.debateTimeMmss);
 
   return (
     <div className="px-3 py-2 space-y-0.5">
@@ -80,6 +96,14 @@ export function TranscriptEntry({ entry, speaker }: TranscriptEntryProps) {
             }
             className="text-sm text-slate-100 leading-snug"
           >
+            {timeMarks[pIdx] && (
+              <span
+                data-paragraph-time={timeMarks[pIdx]}
+                className="mr-1.5 select-none font-mono text-xs text-slate-500"
+              >
+                {timeMarks[pIdx]}
+              </span>
+            )}
             {paragraph.map((part, idx) => (
               <span
                 key={part.id ?? `${entry.speakerId}-${part.debateTimeMmss}-${idx}`}

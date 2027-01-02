@@ -119,3 +119,61 @@ describe('TranscriptEntry', () => {
     expect(attrs(el, 'data-transcript-entry-time')).toEqual(['00:05', '07:31']);
   });
 });
+
+/**
+ * #243. A seven-minute constructive arrived under one timestamp in the
+ * sitting of 2026-12-31, so a paragraph now carries its own time once a
+ * minute has passed. Which paragraphs get one is `paragraph-times.ts`; this
+ * component only draws them.
+ */
+describe('TranscriptEntry paragraph times', () => {
+  it('draws no mark on the first paragraph, whose time is the heading', () => {
+    const el = renderCard([[{ id: ROW_1, text: 'opening words', debateTimeMmss: '00:05' }]]);
+
+    expect(attrs(el, 'data-paragraph-time')).toEqual([]);
+  });
+
+  it('draws a mark on a paragraph a minute later', () => {
+    const el = renderCard([
+      [{ id: ROW_1, text: 'opening words', debateTimeMmss: '00:05' }],
+      [{ id: ROW_2, text: 'a minute on', debateTimeMmss: '01:05' }],
+    ]);
+
+    expect(attrs(el, 'data-paragraph-time')).toEqual(['01:05']);
+    expect(el.textContent).toContain('01:05');
+  });
+
+  /**
+   * 🔴 The #101 / #133 guard. `TranscriptSelectionPopup` resolves a quote's
+   * anchor and its time by walking up from the selection with
+   * `closest('[data-transcript-entry-id]')` and
+   * `closest('[data-transcript-entry-time]')`. A mark rendered *inside* a row
+   * would put both on a node that is not the speaker's words; a selection
+   * starting on one that is outside every row resolves both to null, which is
+   * why the mark is also `select-none` below.
+   */
+  it('keeps the mark outside every transcript-entry span', () => {
+    const el = renderCard([
+      [{ id: ROW_1, text: 'opening words', debateTimeMmss: '00:05' }],
+      [{ id: ROW_2, text: 'a minute on', debateTimeMmss: '01:05' }],
+    ]);
+
+    for (const row of el.querySelectorAll('[data-transcript-entry-id]')) {
+      expect(row.querySelector('[data-paragraph-time]')).toBeNull();
+    }
+
+    const mark = el.querySelector('[data-paragraph-time]');
+    expect(mark).not.toBeNull();
+    expect(mark!.closest('[data-transcript-entry-id]')).toBeNull();
+    expect(mark!.closest('[data-transcript-entry-time]')).toBeNull();
+  });
+
+  it('makes the mark unselectable', () => {
+    const el = renderCard([
+      [{ id: ROW_1, text: 'opening words', debateTimeMmss: '00:05' }],
+      [{ id: ROW_2, text: 'a minute on', debateTimeMmss: '01:05' }],
+    ]);
+
+    expect(el.querySelector('[data-paragraph-time]')?.className).toContain('select-none');
+  });
+});
