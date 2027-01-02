@@ -98,8 +98,6 @@ export function TranscriptPanel({
   /** True while a transcript selection is being dragged or waits to be filed. */
   const [selectionHeld, setSelectionHeld] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** A reveal accepted but not yet scrolled to — see the reveal effects below. */
-  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
   /** The row currently lit by a reveal. */
   const [revealedId, setRevealedId] = useState<string | null>(null);
 
@@ -192,30 +190,29 @@ export function TranscriptPanel({
 
       isFollowingLiveRef.current = false;
       setIsFollowingLive(false);
-      setPendingReveal(entryId);
+      setRevealedId(entryId);
     });
   }, [entries, speakers, showModerator]);
 
-  // The scroll waits for a render, rather than happening in the handler
-  // above: turning the moderator back on only puts the row in the DOM on the
-  // next pass, and scrolling to a row that does not exist yet finds nothing.
+  // The scroll and the fade both hang off the lit row, in one effect that
+  // sets no state of its own — `react-hooks/set-state-in-effect` refuses the
+  // two-state version, and this is the better shape anyway.
+  //
+  // It has to be an effect rather than part of the handler above: turning the
+  // moderator back on only puts that row in the DOM on the next render, and
+  // scrolling to a row that does not exist yet finds nothing.
+  //
+  // The timeout's cleanup is what both re-arms the fade for a second reveal
+  // and cancels it on unmount. Revealing the row that is already lit does not
+  // re-scroll, because `revealedId` has not changed — by then the reader is
+  // looking at it.
   useLayoutEffect(() => {
-    if (!pendingReveal) return;
-
-    const row = scrollRef.current?.querySelector(
-      `[data-transcript-entry-id="${pendingReveal}"]`,
-    );
-    setPendingReveal(null);
-    if (!row) return;
-
-    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    setRevealedId(pendingReveal);
-  }, [pendingReveal]);
-
-  // One timer, owned by the lit row. Its cleanup is what both re-arms it for
-  // a second reveal and cancels it on unmount.
-  useEffect(() => {
     if (!revealedId) return;
+
+    scrollRef.current
+      ?.querySelector(`[data-transcript-entry-id="${revealedId}"]`)
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+
     const id = setTimeout(() => setRevealedId(null), REVEAL_HIGHLIGHT_MS);
     return () => clearTimeout(id);
   }, [revealedId]);
