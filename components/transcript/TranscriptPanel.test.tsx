@@ -525,7 +525,14 @@ describe('TranscriptPanel reveal', () => {
 
     reveal(ROW_B);
 
-    expect(scrollIntoView).toHaveBeenCalled();
+    // 🔴 Assert the receiver, not merely that something scrolled. The stub is
+    // on Element.prototype, so "was called" is satisfied by a scroll to ANY
+    // element: the one behaviour that matters — landing on the right line,
+    // centred — would stay green through a wrong selector or a dropped option.
+    expect(scrollIntoView.mock.contexts[0]).toBe(
+      container.querySelector(`[data-transcript-entry-id="${ROW_B}"]`),
+    );
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
   });
 
   it('washes the quoted row', async () => {
@@ -601,7 +608,9 @@ describe('TranscriptPanel reveal', () => {
 
     expect(container.textContent).toContain('a moderator line');
     expect(classesOf(ROW_MOD)).toContain('bg-amber-400/10');
-    expect(scrollIntoView).toHaveBeenCalled();
+    expect(scrollIntoView.mock.contexts[0]).toBe(
+      container.querySelector(`[data-transcript-entry-id="${ROW_MOD}"]`),
+    );
   });
 
   /**

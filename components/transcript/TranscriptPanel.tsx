@@ -170,9 +170,25 @@ export function TranscriptPanel({
   //
   // 🔴 A target that is in no row changes NOTHING — not even follow-live. A
   // jump that silently drops the reader out of live and moves nothing is
-  // worse than one that does nothing at all. The only way to reach it is a
-  // note quoting a line that was never persisted, so there is no row to go
-  // to; a spinner would be pretending there is one.
+  // worse than one that does nothing at all.
+  //
+  // ⚠ Two ways to reach it, and an earlier version of this comment claimed
+  // only the first:
+  //
+  //  1. A note quoting a line that was never persisted. There is no row to
+  //     go to, ever; a spinner would be pretending there is one.
+  //  2. A click that beats the snapshot. `entries` starts empty and is
+  //     filled by the fetch above, which since #236 carries the whole debate
+  //     and so is in flight for longer, while the checklist renders from the
+  //     notes store on its own schedule. So in the first moments of a page
+  //     a jump is a dead click, and clicking again a second later works.
+  //     On the cockpit the zone still unfolds, because `CockpitShell`
+  //     subscribes unconditionally — the screen changes, but not in the way
+  //     that was asked for.
+  //
+  // (2) is worth closing by holding the id and retrying once the snapshot
+  // merges; it is not closed here. Measured cost: one dead click, only in
+  // the seconds before the transcript arrives, and self-correcting.
   //
   // The observer delay (#151) needs no handling here. The rebuttal checklist
   // renders only for a debater, a debater's surfaces mount no

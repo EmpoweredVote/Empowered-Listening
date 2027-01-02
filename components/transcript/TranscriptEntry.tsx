@@ -77,9 +77,15 @@ function isUuid(value: string | undefined): value is string {
  * and `closest('[data-transcript-entry-time]')` to null in
  * `TranscriptSelectionPopup`: the note is filed with no anchor and no time,
  * which is #101 and #133 over again, and with no jump button on the note
- * most likely to want one. Selecting it would also drop "3:10" into the
- * front of the quoted text. The cost, accepted: times cannot be copied out
+ * most likely to want one. The cost, accepted: times cannot be copied out
  * of the transcript by hand.
+ *
+ * ⚠ The anchor half of that guard is about DOM position, so it holds
+ * everywhere. The other half — keeping "3:10" out of the quoted text — is
+ * browser-specific: Chrome and WebKit leave `user-select: none` text out of
+ * `Selection.toString()`, Gecko historically does not. So on Firefox a
+ * selection dragged across a paragraph boundary can still carry the mark
+ * into the quote. Cosmetic, and the note still anchors correctly.
  */
 export function TranscriptEntry({ entry, speaker, revealedEntryId }: TranscriptEntryProps) {
   const role = speaker?.role ?? 'moderator';

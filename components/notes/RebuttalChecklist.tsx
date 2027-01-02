@@ -244,7 +244,12 @@ function JumpToQuotedLine({ note }: { note: NoteRow }) {
           ? `Jump to the transcript at ${note.debate_time_mmss}`
           : 'Jump to the quoted line'
       }
-      className="mr-1 rounded-sm hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
+      // 🔴 `min-h-6 min-w-6` is the target, not the decoration. A note with
+      // no time — a row from before #101's fix, or one quoted from a line
+      // that was never persisted — renders this control as the `❝` glyph
+      // alone, about 12x16 CSS px at `text-xs`, well under WCAG 2.2 SC
+      // 2.5.8's 24x24. It is a new control a speaker hits mid-debate.
+      className="mr-1 inline-flex min-h-6 min-w-6 items-center justify-center rounded-sm px-1 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-amber-400"
     >
       {note.debate_time_mmss && (
         <span className="font-mono text-xs text-slate-500">@{note.debate_time_mmss}</span>

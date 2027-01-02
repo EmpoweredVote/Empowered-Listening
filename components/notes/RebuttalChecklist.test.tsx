@@ -96,3 +96,20 @@ describe('RebuttalChecklist jump to the quoted line', () => {
     expect(revealed).toHaveBeenCalledWith({ entryId: ENTRY_ID });
   });
 });
+
+/**
+ * WCAG 2.2 SC 2.5.8 wants a 24x24 CSS px target. With no time on the note
+ * the whole control is the ❝ glyph at text-xs, roughly 12x16 — and this is a
+ * new control a speaker clicks under time pressure, mid-debate.
+ */
+describe('RebuttalChecklist jump target size', () => {
+  it('gives the jump button a target big enough to hit', () => {
+    mount([
+      note({ source_transcript_entry_id: ENTRY_ID, debate_time_mmss: null }),
+    ]);
+
+    const cls = jumpButton()!.className;
+    expect(cls).toContain('min-h-6');
+    expect(cls).toContain('min-w-6');
+  });
+});
