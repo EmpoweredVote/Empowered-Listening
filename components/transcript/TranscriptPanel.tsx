@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState } from 'react';
+import { onTranscriptReveal, REVEAL_HIGHLIGHT_MS } from '@/lib/transcript/reveal';
 import { useTranscriptSync, type FinalEntry, type InterimEntry } from '@/hooks/useTranscriptSync';
 import { TranscriptEntry } from './TranscriptEntry';
 import { TranscriptSelectionPopup } from './TranscriptSelectionPopup';
@@ -97,6 +98,10 @@ export function TranscriptPanel({
   /** True while a transcript selection is being dragged or waits to be filed. */
   const [selectionHeld, setSelectionHeld] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** A reveal accepted but not yet scrolled to — see the reveal effects below. */
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
+  /** The row currently lit by a reveal. */
+  const [revealedId, setRevealedId] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const isFollowingLiveRef = useRef(true);
@@ -150,6 +155,70 @@ export function TranscriptPanel({
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [selectionHeld]);
+
+  // 🔴 #243. A rebuttal item's timestamp asks the transcript to show the line
+  // it quotes. Three things have to happen in this order, and the order is
+  // the whole of it.
+  //
+  // The target is resolved in `entries`, never in the DOM: with "Hide
+  // moderator" on, a moderator row — which a note can perfectly well anchor
+  // to — is not rendered at all, so the DOM cannot be asked what it is.
+  //
+  // Follow-live is released BEFORE the scroll, because the panel chases every
+  // new row and every interim to the bottom; leaving it on throws the reader
+  // back to the live edge a moment after they arrive, which is worse than not
+  // moving them. Releasing it also raises "Back to live ↓", which is the way
+  // back.
+  //
+  // 🔴 A target that is in no row changes NOTHING — not even follow-live. A
+  // jump that silently drops the reader out of live and moves nothing is
+  // worse than one that does nothing at all. The only way to reach it is a
+  // note quoting a line that was never persisted, so there is no row to go
+  // to; a spinner would be pretending there is one.
+  //
+  // The observer delay (#151) needs no handling here. The rebuttal checklist
+  // renders only for a debater, a debater's surfaces mount no
+  // `PlaybackOffsetProvider`, and the snapshot fetch is not delayed in any
+  // case — so a persisted row, the only kind a note can anchor to, is always
+  // already present. See the design doc, §7.2.
+  useEffect(() => {
+    return onTranscriptReveal(({ entryId }) => {
+      const target = entries.find(e => e.id === entryId);
+      if (!target) return;
+
+      if (!showModerator && speakers[target.speaker_id]?.role === 'moderator') {
+        setShowModerator(true);
+      }
+
+      isFollowingLiveRef.current = false;
+      setIsFollowingLive(false);
+      setPendingReveal(entryId);
+    });
+  }, [entries, speakers, showModerator]);
+
+  // The scroll waits for a render, rather than happening in the handler
+  // above: turning the moderator back on only puts the row in the DOM on the
+  // next pass, and scrolling to a row that does not exist yet finds nothing.
+  useLayoutEffect(() => {
+    if (!pendingReveal) return;
+
+    const row = scrollRef.current?.querySelector(
+      `[data-transcript-entry-id="${pendingReveal}"]`,
+    );
+    setPendingReveal(null);
+    if (!row) return;
+
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setRevealedId(pendingReveal);
+  }, [pendingReveal]);
+
+  // One timer, owned by the lit row. Its cleanup is what both re-arms it for
+  // a second reveal and cancels it on unmount.
+  useEffect(() => {
+    if (!revealedId) return;
+    const id = setTimeout(() => setRevealedId(null), REVEAL_HIGHLIGHT_MS);
+    return () => clearTimeout(id);
+  }, [revealedId]);
 
   // Handle scroll: pause auto-scroll when user scrolls up
   const handleScroll = useCallback(() => {
@@ -322,6 +391,7 @@ export function TranscriptPanel({
                 paragraphs: item.paragraphs,
               }}
               speaker={speaker}
+              revealedEntryId={revealedId}
             />
           );
         })}
