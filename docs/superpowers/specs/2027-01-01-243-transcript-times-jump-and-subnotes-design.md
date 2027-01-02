@@ -3,7 +3,10 @@
 Date: 2027-01-01
 Issue: [#243](https://github.com/EmpoweredVote/empowered-listening/issues/243)
 Source: the sitting of 2026-12-31
-Status: design, awaiting Chris's approval
+Status: APPROVED by Chris, 2027-01-01. Items 1 and 2 are being built now
+(plan: `docs/superpowers/plans/2027-01-01-243-paragraph-times-and-jump.md`);
+item 3 is deferred until after the 2027-01-05 playtest because it needs
+production DDL.
 
 Revised 2027-01-01 after a builder check, which found three gaps in the first
 draft: the demote path (§7.3), a jump into a folded or filtered panel (§7.2),
